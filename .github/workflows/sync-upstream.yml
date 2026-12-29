@@ -1,0 +1,121 @@
+name: Sync upstream
+
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Get latest upstream release
+        id: release
+        run: |
+          TAG="$(gh api repos/shibukawa-pc/Flutto/releases/latest --jq .tag_name)"
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Unexpected tag: $TAG" >&2
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Check if already imported
+        id: imported
+        run: |
+          if git ls-remote --exit-code --tags origin "refs/tags/upstream/${{ steps.release.outputs.tag }}" >/dev/null; then
+            echo "already=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "already=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Download and verify source archive
+        if: steps.imported.outputs.already != 'true'
+        run: |
+          VERSION="${{ steps.release.outputs.version }}"
+          TMP="$(mktemp -d)"
+          gh release download "${{ steps.release.outputs.tag }}" \
+            --repo shibukawa-pc/Flutto \
+            --dir "$TMP" \
+            -p "flutto-${VERSION}-source.zip" \
+            -p "flutto-${VERSION}-source.zip.sha256"
+          (cd "$TMP" && sha256sum -c "flutto-${VERSION}-source.zip.sha256")
+          echo "ARCHIVE_DIR=$TMP" >> "$GITHUB_ENV"
+
+      - name: Replace upstream branch
+        if: steps.imported.outputs.already != 'true'
+        run: |
+          TAG="${{ steps.release.outputs.tag }}"
+          VERSION="${{ steps.release.outputs.version }}"
+          if git ls-remote --exit-code --heads origin upstream >/dev/null; then
+            git fetch origin upstream
+            git checkout -B upstream origin/upstream
+          else
+            git checkout --orphan upstream
+          fi
+          find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          python3 - "$ARCHIVE_DIR/flutto-${VERSION}-source.zip" "$VERSION" "$PWD" <<'PY'
+          import os
+          import sys
+          import zipfile
+
+          zip_path, version, dst = sys.argv[1], sys.argv[2], sys.argv[3]
+          root = f"flutto-{version}/"
+          with zipfile.ZipFile(zip_path) as archive:
+              for info in archive.infolist():
+                  name = info.filename
+                  if not name.startswith(root):
+                      raise SystemExit(f"Unexpected entry: {name}")
+                  rel = name[len(root):]
+                  if not rel:
+                      continue
+                  if rel.startswith("/") or ".." in rel.split("/"):
+                      raise SystemExit(f"Unsafe path: {rel}")
+                  target = os.path.join(dst, rel)
+                  if info.is_dir():
+                      os.makedirs(target, exist_ok=True)
+                  else:
+                      os.makedirs(os.path.dirname(target), exist_ok=True)
+                      with archive.open(info) as src, open(target, "wb") as out:
+                          out.write(src.read())
+                      mode = (info.external_attr >> 16) & 0o777
+                      if mode:
+                          os.chmod(target, mode)
+          PY
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [ -n "$(git status --porcelain)" ]; then
+            git add -A
+            git commit -m "chore(upstream): Flutto ${TAG} のソースコードを取り込み"
+          fi
+          git tag "upstream/${TAG}"
+          git push origin upstream
+          git push origin "upstream/${TAG}"
+
+      - name: Create merge pull request
+        if: steps.imported.outputs.already != 'true'
+        run: |
+          TAG="${{ steps.release.outputs.tag }}"
+          EXISTING="$(gh pr list --base main --head upstream --state open --json number --jq '.[0].number')"
+          if [ -z "$EXISTING" ]; then
+            gh pr create \
+              --base main \
+              --head upstream \
+              --title "chore(upstream): 上流リリース ${TAG} のソースコードを取り込み" \
+              --body "上流リリース ${TAG} のソースを upstream ブランチに取り込みました。自動マージは行いません。差分とコンフリクトを確認してからマージしてください。"
+          fi
+
+      - name: Clean up
+        if: always() && env.ARCHIVE_DIR != ''
+        run: rm -rf "$ARCHIVE_DIR"
