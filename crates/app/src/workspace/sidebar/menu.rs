@@ -165,6 +165,7 @@ pub(super) const fn menu_glyph(action: &SidebarAction) -> Option<Icon> {
         | A::CloseSide(_)
         | A::DeleteGroup(_) => Icon::Close,
         A::DuplicateTab(_) => Icon::TabNew,
+        A::DuplicateTabInNewWindow(_) => Icon::External,
         #[cfg(windows)]
         A::Profile(command) => match command {
             ProfileAction::Switch { .. } => return None,
@@ -321,7 +322,9 @@ fn access_name(label: &str, action: &SidebarAction) -> Option<&'static str> {
         #[cfg(windows)]
         A::Profile(_) => return None,
         A::OpenSettings => "settings",
-        A::OpenInNewWindow(_) | A::WorkspaceWindow(_) => "new_window",
+        A::DuplicateTabInNewWindow(_) | A::OpenInNewWindow(_) | A::WorkspaceWindow(_) => {
+            "new_window"
+        }
         A::OpenInSplit(_) => "open_split",
         A::MoreOptions(_) => "more",
         A::HidePlace(_) => "hide_place",
@@ -484,7 +487,10 @@ const fn menu_group(action: &SidebarAction) -> u8 {
             super::super::tab_tools::Op::Save => 19,
             _ => 4,
         },
-        A::TogglePinTab(_) | A::RenameTab(_) | A::DuplicateTab(_) => 4,
+        A::TogglePinTab(_)
+        | A::RenameTab(_)
+        | A::DuplicateTab(_)
+        | A::DuplicateTabInNewWindow(_) => 4,
         A::CloseTab(_)
         | A::CloseOtherTabs(_)
         | A::CloseTabsAfter(_)
@@ -2110,6 +2116,10 @@ impl Workspace {
         items.push((
             t!("sidebar.duplicate_tab").to_string().into(),
             SidebarAction::DuplicateTab(ix),
+        ));
+        items.push((
+            t!("sidebar.duplicate_tab_new_window").to_string().into(),
+            SidebarAction::DuplicateTabInNewWindow(ix),
         ));
         items.extend(folder);
         // Its key (Ctrl+W) is on the right of the row (`menu_shortcut`).

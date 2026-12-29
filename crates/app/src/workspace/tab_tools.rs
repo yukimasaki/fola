@@ -312,6 +312,10 @@ impl Workspace {
                 t!("sidebar.duplicate_tab").into_owned().into(),
                 A::DuplicateTab(ix),
             ));
+            rows.push((
+                t!("sidebar.duplicate_tab_new_window").into_owned().into(),
+                A::DuplicateTabInNewWindow(ix),
+            ));
         }
         if n == 2 && folders && indices.iter().all(|&i| !self.tabs[i].is_split()) {
             rows.push(item(t!("menu.open_in_split"), Op::Split));

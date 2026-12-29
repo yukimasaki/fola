@@ -14,10 +14,10 @@ use rust_i18n::t;
 use super::sidebar::SidebarAction;
 use super::tooltips::note_menu_open;
 use super::{
-    ClearShelf, CompareFolders, DraggedTab, DuplicateTab, GoHome, OpenPalette, OpenSetupGuide,
-    OpenTerminal, OpenWorkspaces, SameFolderInOtherPane, SelectDifferences, ShelfCopyHere,
-    ShelfMoveHere, SwapPanes, ToggleSplit, ToggleSyncBrowsing, Workspace, drag_area, sidebar,
-    strip_drag_area, tabmove, tabstrip,
+    ClearShelf, CompareFolders, DraggedTab, DuplicateTab, DuplicateTabInNewWindow, GoHome,
+    OpenPalette, OpenSetupGuide, OpenTerminal, OpenWorkspaces, SameFolderInOtherPane,
+    SelectDifferences, ShelfCopyHere, ShelfMoveHere, SwapPanes, ToggleSplit, ToggleSyncBrowsing,
+    Workspace, drag_area, sidebar, strip_drag_area, tabmove, tabstrip,
 };
 use crate::a11y::A11yExt as _;
 use crate::settings::SettingsStore;
@@ -200,6 +200,11 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &DuplicateTab, window, cx| {
                 this.duplicate_tab(this.active, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &DuplicateTabInNewWindow, _, cx| {
+                if this.picker.is_none() {
+                    this.duplicate_tab_in_new_window(this.active, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &OpenTerminal, _, cx| {
                 let view = this.active_view().clone();

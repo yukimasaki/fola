@@ -145,6 +145,8 @@ pub(super) enum SidebarAction {
     },
     CloseTab(usize),
     DuplicateTab(usize),
+    /// This tab's folder in another window, leaving this tab in place (#27).
+    DuplicateTabInNewWindow(usize),
     CloseOtherTabs(usize),
     CloseAllTabs,
     /// Closes the unpinned tabs after this one (to its right, or below it in the vertical list).
