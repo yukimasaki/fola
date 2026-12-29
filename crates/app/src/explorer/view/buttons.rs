@@ -8,7 +8,8 @@
 use rust_i18n::t;
 
 use gpui::{
-    App, ClickEvent, Context, SharedString, Window, WindowControlArea, div, prelude::*, px, svg,
+    AnyElement, App, ClickEvent, Context, SharedString, Window, WindowControlArea, div, prelude::*,
+    px, svg,
 };
 
 use super::super::toolbar::ToolbarStop as _;
