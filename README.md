@@ -28,6 +28,6 @@
 
 | パス | 役割 |
 | --- | --- |
-| `docs/adr/` | 設計・運用方針の意思決定記録（ADR） |
+| `docs/adr/` | 設計・運用方針の意思決定記録（ADR）。[ADR-0001](docs/adr/0001-upstream-and-branding.md) |
 | `LICENSE` | AGPL-3.0-only ライセンス本文 |
 | `AGENTS.md` | 本リポジトリで開発する人・AI エージェント向けの規約 |
