@@ -118,6 +118,16 @@ impl Selection {
         self.bump_revision();
     }
 
+    /// Replaces the selected names while keeping the cursor and range anchor.
+    pub fn replace_names(&mut self, names: impl IntoIterator<Item = Arc<str>>) {
+        let names: HashSet<Arc<str>> = names.into_iter().collect();
+        if *self.names == names {
+            return;
+        }
+        self.names = Arc::new(names);
+        self.bump_revision();
+    }
+
     /// Gives names that aren't in `entries` as spelled, but are there in another case, the entry's
     /// spelling. Windows names ignore case, and a name taken from a typed path or one another
     /// program passed may not match the folder's (#7). Returns whether anything changed.
@@ -488,5 +498,22 @@ mod tests {
         let mut fresh = Selection::default();
         fresh.extend_to(&list, 2, false);
         assert_eq!(selected(&fresh, &list), ["c"]);
+    }
+
+    #[test]
+    fn replace_names_keeps_cursor_and_anchor() {
+        let list = entries(&["a.png", "b.png", "c.txt"]);
+        let mut sel = Selection::default();
+        sel.select_only(&list, 0);
+        sel.move_cursor(&list, 2);
+        let anchor = sel.anchor.clone();
+        let cursor = sel.cursor.clone();
+        sel.replace_names(["a.png".into(), "b.png".into()]);
+        assert_eq!(selected(&sel, &list), ["a.png", "b.png"]);
+        assert_eq!(sel.anchor, anchor);
+        assert_eq!(sel.cursor, cursor);
+        let after = sel.revision();
+        sel.replace_names(["b.png".into(), "a.png".into()]);
+        assert_eq!(sel.revision(), after, "an unchanged set keeps its revision");
     }
 }
