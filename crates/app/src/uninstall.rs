@@ -154,7 +154,7 @@ impl Machine {
 }
 
 /// The installer's entry in Settings > Apps (`AppId` in `installer/arke.iss`).
-const SETUP_UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{6BAEF36B-0B5D-46A4-A37A-624A185D4B81}_is1";
+const SETUP_UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{36A86E80-9099-4DB1-B7EF-AB10B3FC89B2}_is1";
 
 /// Other copies of Arke this user has: installed by the installer (for this user or for all
 /// users), by winget or by Scoop, in the usual per-user folder, or running now in this session
