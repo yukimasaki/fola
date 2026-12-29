@@ -253,7 +253,7 @@ settings! {
         tab_layout tab_strip_place new_tab last_tab tab_middle_click density search_default theme dark_shade file_icons accent
         background_anchor title_highlight
         tint material copy_path_style start_location sort_by folders default_view nav_scope
-        language drag_default update_channel_choice group_by;
+        favorites_button language drag_default update_channel_choice group_by;
     lists:
         pinned favorite_groups favorite_files search_network search_network_excluded
         search_skipped_drives search_excluded search_defaults_added_back net_places_removed

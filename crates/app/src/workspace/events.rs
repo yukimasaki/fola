@@ -336,6 +336,9 @@ impl Workspace {
             ExplorerEvent::HistoryMenu { back, position } => {
                 self.open_history_menu(source, *back, *position, cx);
             }
+            ExplorerEvent::FavoritesButton { position } => {
+                self.open_favorites_popup(*position, window, cx);
+            }
             ExplorerEvent::SideMenu(row) => self.run_side_menu_row(source, *row, window, cx),
             ExplorerEvent::ImportSettings(path) => {
                 self.import_settings_from_menu(path.clone(), window, cx);

@@ -214,7 +214,9 @@ pub(super) fn edit_row() -> SidebarRow {
 pub(super) fn pane_bar_menu(item: Option<Item>, shown: &[Item], cx: &App) -> Vec<SidebarRow> {
     match item {
         // Refresh and the pen, in the pane bar: the navigation group's menu.
-        Some(item) if item.region() == Region::Nav => nav_item_menu(item, cx),
+        Some(item) if item.region() == Region::Nav && item != Item::FavoritesButton => {
+            nav_item_menu(item, cx)
+        }
         _ => {
             let mut rows = item.map_or_else(Vec::new, |item| item_rows(item, shown));
             rows.extend(area_rows(Area::PaneBar, cx));
@@ -369,7 +371,11 @@ impl Workspace {
     /// Tells screen readers `text` about `item`, from the region it is in: the sidebar's sections
     /// from the sidebar, the rest from the active pane's bar.
     pub(super) fn tell(&self, item: Item, text: String, cx: &mut Context<Self>) {
-        if item.region() == Region::Sidebar {
+        let region = SettingsStore::try_global(cx).map_or_else(
+            || item.region(),
+            |s| item.region_of(&s.read(cx).settings),
+        );
+        if region == Region::Sidebar {
             self.sidebar.update(cx, |sidebar, cx| {
                 sidebar.keys.tell(text);
                 cx.notify();

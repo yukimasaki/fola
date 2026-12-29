@@ -177,6 +177,7 @@ impl Workspace {
                     .tooltip(crate::workspace::tooltip(t!(kind.title()).into_owned()))
                     .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
                         let same = this.history_menu.as_ref().is_some_and(|m| m.kind == kind);
+                        this.dismiss_favorites_popup(cx);
                         this.dismiss_history(cx);
                         if !same {
                             let rows = kind.rows(SettingsStore::global(cx).read(cx));

@@ -1060,6 +1060,22 @@ impl Sidebar {
                         places.extend(drives);
                     }
                 }
+                Item::FavoritesButton => {
+                    places.push(
+                        rail_button(
+                            "rail-favorites-button",
+                            icon(Icon::Pin, false),
+                            &t!("layout.favorites_button"),
+                            false,
+                        )
+                        .on_click(self.on_window(
+                            |this, _: &ClickEvent, window, cx| {
+                                this.open_favorites_popup(window.mouse_position(), window, cx);
+                            },
+                        ))
+                        .into_any_element(),
+                    );
+                }
                 _ => {}
             }
         }
