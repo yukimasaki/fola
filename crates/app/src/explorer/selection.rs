@@ -576,51 +576,6 @@ impl Explorer {
         }
     }
 
-    /// Lowercase (ASCII) extension of `name`, `None` for dotfiles and extensionless names.
-    fn ascii_extension(name: &str) -> Option<String> {
-        let ext = Path::new(name).extension()?.to_str()?;
-        (!ext.is_empty()).then(|| ext.to_ascii_lowercase())
-    }
-
-    /// Visible file names to select for "Select same extension": every file whose extension
-    /// matches one of the extensions in `selection` (or the file at `cursor` when nothing is
-    /// selected). An empty result means there is no target extension, so the selection stays.
-    fn same_extension_names(
-        entries: &[Entry],
-        selection: &Selection,
-        cursor: Option<&str>,
-    ) -> Vec<Arc<str>> {
-        let mut exts: Vec<String> = Vec::new();
-        for entry in entries {
-            if entry.kind == EntryKind::File
-                && selection.contains(&entry.name)
-                && let Some(ext) = ascii_extension(&entry.name)
-                && !exts.contains(&ext)
-            {
-                exts.push(ext);
-            }
-        }
-        if exts.is_empty()
-            && let Some(name) = cursor
-            && let Some(entry) = entries.iter().find(|e| &*e.name == name)
-            && entry.kind == EntryKind::File
-            && let Some(ext) = ascii_extension(&entry.name)
-        {
-            exts.push(ext);
-        }
-        if exts.is_empty() {
-            return Vec::new();
-        }
-        entries
-            .iter()
-            .filter(|e| {
-                e.kind == EntryKind::File
-                    && ascii_extension(&e.name).is_some_and(|ext| exts.contains(&ext))
-            })
-            .map(|e| Arc::clone(&e.name))
-            .collect()
-    }
-
     /// "Invert selection" (#879): every item that isn't selected, and none of the ones that are.
     pub(super) fn invert_selection(
         &mut self,
@@ -1571,6 +1526,51 @@ impl Explorer {
         }
         true
     }
+}
+
+/// Lowercase (ASCII) extension of `name`, `None` for dotfiles and extensionless names.
+fn ascii_extension(name: &str) -> Option<String> {
+    let ext = Path::new(name).extension()?.to_str()?;
+    (!ext.is_empty()).then(|| ext.to_ascii_lowercase())
+}
+
+/// Visible file names to select for "Select same extension": every file whose extension
+/// matches one of the extensions in `selection` (or the file at `cursor` when nothing is
+/// selected). An empty result means there is no target extension, so the selection stays.
+fn same_extension_names(
+    entries: &[Entry],
+    selection: &Selection,
+    cursor: Option<&str>,
+) -> Vec<Arc<str>> {
+    let mut exts: Vec<String> = Vec::new();
+    for entry in entries {
+        if entry.kind == EntryKind::File
+            && selection.contains(&entry.name)
+            && let Some(ext) = ascii_extension(&entry.name)
+            && !exts.contains(&ext)
+        {
+            exts.push(ext);
+        }
+    }
+    if exts.is_empty()
+        && let Some(name) = cursor
+        && let Some(entry) = entries.iter().find(|e| &*e.name == name)
+        && entry.kind == EntryKind::File
+        && let Some(ext) = ascii_extension(&entry.name)
+    {
+        exts.push(ext);
+    }
+    if exts.is_empty() {
+        return Vec::new();
+    }
+    entries
+        .iter()
+        .filter(|e| {
+            e.kind == EntryKind::File
+                && ascii_extension(&e.name).is_some_and(|ext| exts.contains(&ext))
+        })
+        .map(|e| Arc::clone(&e.name))
+        .collect()
 }
 
 #[cfg(test)]
