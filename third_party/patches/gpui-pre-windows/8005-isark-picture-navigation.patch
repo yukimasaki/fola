@@ -1,0 +1,73 @@
+diff --git a/src/events.rs b/src/events.rs
+index c02aca2f..a27b6b1e 100644
+--- a/src/events.rs
++++ b/src/events.rs
+@@ -1222,6 +1222,21 @@ impl WindowsWindowInner {
+             if self.state.is_maximized() {
+                 let dpi = GetDpiForWindow(handle);
+                 (*params).rgrc[0].top += get_frame_thicknessx(dpi);
++                // A maximized owned tool window can cover the taskbar. Keep its
++                // client area inside the destination monitor's work area.
++                if GetWindowLongW(handle, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW.0 != 0 {
++                    let client = &mut (*params).rgrc[0];
++                    let monitor = MonitorFromRect(client, MONITOR_DEFAULTTONEAREST);
++                    let mut info = MONITORINFO::default();
++                    info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
++                    if GetMonitorInfoW(monitor, &mut info).as_bool() {
++                        let work = info.rcWork;
++                        client.left = client.left.max(work.left);
++                        client.top = client.top.max(work.top);
++                        client.right = client.right.min(work.right);
++                        client.bottom = client.bottom.min(work.bottom);
++                    }
++                }
+             }
+             Some(result.0 as isize)
+         }
+diff --git a/src/util.rs b/src/util.rs
+index 68fd7df5..15954f97 100644
+--- a/src/util.rs
++++ b/src/util.rs
+@@ -131,6 +131,42 @@ pub(crate) fn windows_credentials_target_name(url: &str) -> String {
+ }
+ 
+ pub(crate) fn load_cursor(style: CursorStyle) -> Option<HCURSOR> {
++    if matches!(style, CursorStyle::PicturePrevious | CursorStyle::PictureNext) {
++        use windows::Win32::UI::WindowsAndMessaging::CreateCursor;
++        static PREV: OnceLock<Option<SafeCursor>> = OnceLock::new();
++        static NEXT: OnceLock<Option<SafeCursor>> = OnceLock::new();
++        let next = style == CursorStyle::PictureNext;
++        let slot = if next { &NEXT } else { &PREV };
++        if let Some(cursor) = slot.get_or_init(|| {
++            // Black arrow with a white outline for both photographs and line art.
++            let mut and_mask = [0xffu8; 128];
++            let mut xor_mask = [0u8; 128];
++            let arrow = |x: i32, y: i32| {
++                (5..=25).contains(&x) && (y.abs() <= 2 || (x >= 16 && y.abs() <= 25 - x))
++            };
++            for y in 0..32 {
++                for x in 0..32 {
++                    let i = y * 4 + x / 8;
++                    let bit = 128u8 >> (x % 8);
++                    let x = if next { x as i32 } else { 31 - x as i32 };
++                    let y = y as i32 - 16;
++                    if arrow(x, y) {
++                        and_mask[i] &= !bit;
++                    } else if (-1..=1).any(|dx| (-1..=1).any(|dy| arrow(x + dx, y + dy))) {
++                        and_mask[i] &= !bit;
++                        xor_mask[i] |= bit;
++                    }
++                }
++            }
++            // SAFETY: both 32x32 one-bit masks live through the call. Cached for process lifetime.
++            unsafe {
++                CreateCursor(None, if next { 25 } else { 6 }, 16, 32, 32,
++                    and_mask.as_ptr().cast(), xor_mask.as_ptr().cast())
++            }.ok().map(SafeCursor::from)
++        }) {
++            return Some(**cursor);
++        }
++    }
+     static ARROW: OnceLock<SafeCursor> = OnceLock::new();
+     static IBEAM: OnceLock<SafeCursor> = OnceLock::new();
+     static CROSS: OnceLock<SafeCursor> = OnceLock::new();

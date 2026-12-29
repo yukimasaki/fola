@@ -1,0 +1,30 @@
+name: Flutto GPUI patch integrity
+on:
+  push:
+    paths:
+      - 'third_party/**'
+      - 'tools/xtask/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/flutto-gpui.yml'
+      - '.gitea/workflows/flutto-gpui.yml'
+  pull_request:
+    paths:
+      - 'third_party/**'
+      - 'tools/xtask/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/flutto-gpui.yml'
+      - '.gitea/workflows/flutto-gpui.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  patches:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Reconstruct vendored GPUI packages and compare sources
+        run: cargo xtask gpui-patches check

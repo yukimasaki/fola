@@ -1,0 +1,83 @@
+Isark: reuse the system font collection at startup and refresh it in the background.
+
+diff --git a/src/direct_write.rs b/src/direct_write.rs
+index 448dedf69a423d48318798a380da6fb0447c88c3..87928067602938e99a6258a2271166113664813c 100644
+--- a/src/direct_write.rs
++++ b/src/direct_write.rs
+@@ -35,7 +35,7 @@ struct FontInfo {
+
+ pub(crate) struct DirectWriteTextSystem {
+     components: DirectWriteComponents,
+-    state: RwLock<DirectWriteState>,
++    state: std::sync::Arc<RwLock<DirectWriteState>>,
+ }
+
+ struct DirectWriteComponents {
+@@ -138,7 +138,7 @@ impl DirectWriteTextSystem {
+             let mut result = None;
+             components
+                 .factory
+-                .GetSystemFontCollection(false, &mut result, true)?;
++                .GetSystemFontCollection(false, &mut result, false)?;
+             result.context("Failed to get system font collection")?
+         };
+         let custom_font_set = unsafe { components.builder.CreateFontSet()? };
+@@ -153,20 +153,44 @@ impl DirectWriteTextSystem {
+             DirectWriteState::generate_symbol_fallback(&components.factory, &layout_locale)
+                 .log_err()
+                 .flatten();
+-        Ok(Self {
+-            components,
+-            state: RwLock::new(DirectWriteState {
+-                system_font_collection,
+-                custom_font_collection,
+-                fonts: Vec::new(),
+-                font_to_font_id: HashMap::default(),
+-                font_info_cache: HashMap::default(),
+-                picked_faces: Vec::new(),
+-                layout_line_scratch: Vec::new(),
+-                layout_locale,
+-                symbol_fallback,
+-            }),
+-        })
++        let state = std::sync::Arc::new(RwLock::new(DirectWriteState {
++            system_font_collection,
++            custom_font_collection,
++            fonts: Vec::new(),
++            font_to_font_id: HashMap::default(),
++            font_info_cache: HashMap::default(),
++            picked_faces: Vec::new(),
++            layout_line_scratch: Vec::new(),
++            layout_locale,
++            symbol_fallback,
++        }));
++        // Isark: start from DirectWrite's existing snapshot. Revalidate off the UI
++        // thread, without holding the layout lock during the system font scan.
++        // A font missing before this finishes still uses the normal on-miss retry.
++        let weak = std::sync::Arc::downgrade(&state);
++        let factory = components.factory.clone();
++        std::thread::Builder::new()
++            .name("font-refresh".into())
++            .spawn(move || {
++                std::thread::sleep(std::time::Duration::from_secs(1));
++                if weak.strong_count() == 0 {
++                    return;
++                }
++                let mut updated = None;
++                // SAFETY: DirectWrite's shared factory is free-threaded.
++                if unsafe { factory.GetSystemFontCollection(false, &mut updated, true) }
++                    .log_err()
++                    .is_some()
++                    && let (Some(collection), Some(state)) = (updated, weak.upgrade())
++                {
++                    log::debug!("refreshed system fonts: {} families", unsafe {
++                        collection.GetFontFamilyCount()
++                    });
++                    state.write().system_font_collection = collection;
++                }
++            })
++            .log_err();
++        Ok(Self { components, state })
+     }
+ }
+

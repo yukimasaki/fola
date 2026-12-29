@@ -1,0 +1,57 @@
+name: 不具合の報告 / Bug report
+description: Fluttoで期待どおりに動かない操作を教えてください。 / Report a problem in Flutto.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        [脆弱性は非公開で報告してください / Report vulnerabilities privately](https://github.com/shibukawa-pc/Flutto/security/policy)
+
+        この内容は公開されます。個人名、実際のパス、社内資料、認証情報が残っていないか、入力済みの欄と添付画像も確認してください。脆弱性の詳細は公開しないでください。
+
+        Reports are public. Check the prefilled fields and attachments for private information. Do not post vulnerability details here.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: 操作と結果 / What happened?
+      description: どの画面で何をすると、何が起きますか。想定した動作と再現頻度もあると助かります。
+      placeholder: |
+        1. サンプルのフォルダーを開く
+        2. 別のタブを追加してすぐ閉じる
+        想定した動作と実際の結果、何回中何回起こったか
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Fluttoのバージョン / Flutto version
+      description: 設定のバージョン情報を確認してください。分からない場合は「不明」と記入できます。
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: System version / Windowsのバージョン
+      placeholder: Windows 11
+  - type: dropdown
+    id: arch
+    attributes:
+      label: ビルド / Build
+      options:
+        - x64
+        - ARM64
+        - 不明 / Unknown
+  - type: textarea
+    id: log
+    attributes:
+      label: 診断情報 / Log
+      description: |
+        必要な箇所だけを残し、個人情報は取り除いてください。全文が必要な場合は内容を確認してから Ctrl+V で貼り付けるか、確認済みのファイルをドラッグできます。
+        Share only relevant, redacted details. To include a reviewed report, use Ctrl+V or drag the file here.
+      render: text
+  - type: checkboxes
+    id: searched
+    attributes:
+      label: 送信前の確認 / Before submitting
+      options:
+        - label: 入力欄と添付に公開できない情報が含まれていないことを確認しました。 / I have checked for private information.
+          required: true

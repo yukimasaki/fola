@@ -1,0 +1,27 @@
+diff --git a/src/util.rs b/src/util.rs
+index 15954f97..57c977b7 100644
+--- a/src/util.rs
++++ b/src/util.rs
+@@ -138,11 +138,11 @@ pub(crate) fn load_cursor(style: CursorStyle) -> Option<HCURSOR> {
+         let next = style == CursorStyle::PictureNext;
+         let slot = if next { &NEXT } else { &PREV };
+         if let Some(cursor) = slot.get_or_init(|| {
+-            // Black arrow with a white outline for both photographs and line art.
++            // Black chevron with a white outline for both photographs and line art.
+             let mut and_mask = [0xffu8; 128];
+             let mut xor_mask = [0u8; 128];
+             let arrow = |x: i32, y: i32| {
+-                (5..=25).contains(&x) && (y.abs() <= 2 || (x >= 16 && y.abs() <= 25 - x))
++                y.abs() <= 10 && (x + y.abs() - 22).abs() <= 2
+             };
+             for y in 0..32 {
+                 for x in 0..32 {
+@@ -160,7 +160,7 @@ pub(crate) fn load_cursor(style: CursorStyle) -> Option<HCURSOR> {
+             }
+             // SAFETY: both 32x32 one-bit masks live through the call. Cached for process lifetime.
+             unsafe {
+-                CreateCursor(None, if next { 25 } else { 6 }, 16, 32, 32,
++                CreateCursor(None, if next { 24 } else { 7 }, 16, 32, 32,
+                     and_mask.as_ptr().cast(), xor_mask.as_ptr().cast())
+             }.ok().map(SafeCursor::from)
+         }) {
