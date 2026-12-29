@@ -1,10 +1,17 @@
 # Builds a Windows x64 executable for each PR to main and uploads it as an artifact.
+# A push to main saves the Rust cache so PR builds can restore it (FOLA #20).
 # rust-toolchain.toml pins Rust 1.100.0 and x86_64-pc-windows-msvc, as in ci.yml and release.yml;
 # BUILD-FLUTTO.md lists the runner prerequisites (MSVC C++ Build Tools, Windows SDK,
 # .NET Framework 4.x, Python 3.10+), which windows-latest provides.
 name: build windows
 
 on:
+  # FOLA: main への push でキャッシュを保存し、PR では復元する（#20）
+  push:
+    branches: [main]
+    paths-ignore:
+      - "docs/**"
+      - "**.md"
   pull_request:
     branches: [main]
     paths-ignore:
@@ -31,8 +38,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # PR runs restore only: PR caches can't be shared and would push main's out of the 10 GB
-      # limit (see ci.yml). sccache keeps what rust-cache drops (third_party's GPUI).
+      # PR runs restore only: a push to main saves the cache; PR caches can't be shared and would
+      # push main's out of the 10 GB limit (see ci.yml). sccache keeps what rust-cache drops
+      # (third_party's GPUI).
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: build-windows
@@ -42,7 +50,9 @@ jobs:
       # binary name that exists today (BUILD-FLUTTO.md).
       - name: build
         run: cargo build --release --locked --target x86_64-pc-windows-msvc -p arke-app --bin flutto
+      # FOLA: main への push では Artifact を保存しない（#20）
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
         with:
           name: fola-windows-x64-pr-${{ github.event.pull_request.number || github.run_number }}
           path: |
