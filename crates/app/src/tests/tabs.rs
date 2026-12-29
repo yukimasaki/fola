@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use super::*;
 use crate::saved_workspaces::WorkspaceStore;
+use crate::settings::TabMiddleClick;
 use crate::workspace::{CompareFolders, SelectDifferences, ToggleSyncBrowsing};
 
 fn active(ws: &Entity<Workspace>, cx: &mut VisualTestContext) -> usize {
@@ -172,6 +173,74 @@ fn the_space_between_two_sidebar_tabs_is_the_upper_ones(cx: &mut TestAppContext)
         Some(p(r"C:\b")),
         "the one above it was closed, the next took its place"
     );
+}
+
+#[gpui::test]
+fn tab_middle_click_can_close_duplicate_or_do_nothing(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    for dir in [r"C:\a", r"C:\b", r"C:\c"] {
+        fs.insert_many(dir, 1);
+    }
+    let (ws, cx) = setup_workspace(cx, fs, r"C:\a");
+    let first = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &first, "load", loaded(r"C:\a"));
+    open_tabs(&ws, cx, &[r"C:\b", r"C:\c"]);
+
+    let middle_click = |cx: &mut VisualTestContext, ix: usize| {
+        let id: &'static str = format!("tab-{ix}").leak();
+        let at = cx.debug_bounds(id).expect("the tab is drawn").center();
+        cx.simulate_mouse_down(at, gpui::MouseButton::Middle, gpui::Modifiers::none());
+        cx.simulate_mouse_up(at, gpui::MouseButton::Middle, gpui::Modifiers::none());
+        cx.run_until_parked();
+    };
+
+    // Close is the default: a middle click on an unpinned tab closes that tab.
+    middle_click(&mut cx, 1);
+    ws.update(cx, |ws, cx| {
+        assert_eq!(tab_paths(ws, cx), [Some(p(r"C:\a")), Some(p(r"C:\c"))]);
+    });
+
+    // Duplicate uses the clicked tab, not the active one, and doesn't hold the strip's widths.
+    change(cx, |s| s.tab_middle_click = TabMiddleClick::Duplicate);
+    middle_click(&mut cx, 0);
+    ws.update(cx, |ws, cx| {
+        assert_eq!(
+            tab_paths(ws, cx),
+            [Some(p(r"C:\a")), Some(p(r"C:\a")), Some(p(r"C:\c"))]
+        );
+        assert_eq!(ws.active, 1, "the duplicate is active");
+    });
+
+    // A pinned tab is still duplicated, and the copy lands after the pinned group.
+    ws.update(cx, |ws, cx| ws.toggle_pin(0, cx));
+    cx.run_until_parked();
+    middle_click(&mut cx, 0);
+    ws.update(cx, |ws, cx| {
+        assert_eq!(
+            tab_paths(ws, cx),
+            [
+                Some(p(r"C:\a")),
+                Some(p(r"C:\a")),
+                Some(p(r"C:\a")),
+                Some(p(r"C:\c"))
+            ]
+        );
+        assert_eq!(pinned_tabs(ws, cx), [true, false, false, false]);
+    });
+
+    // Close protects the pinned tab.
+    change(cx, |s| s.tab_middle_click = TabMiddleClick::Close);
+    middle_click(&mut cx, 0);
+    ws.update(cx, |ws, cx| {
+        assert_eq!(ws.tab_views().count(), 4, "the pinned tab stays");
+    });
+
+    // None leaves every tab alone.
+    change(cx, |s| s.tab_middle_click = TabMiddleClick::None);
+    middle_click(&mut cx, 3);
+    ws.update(cx, |ws, cx| {
+        assert_eq!(ws.tab_views().count(), 4, "nothing is closed");
+    });
 }
 
 #[gpui::test]

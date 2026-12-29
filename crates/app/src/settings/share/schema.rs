@@ -254,7 +254,7 @@ extensions [
 ]
 local_only [
     version, pinned, favorite_groups, favorite_files, favorites, quick_access_seen,
-    recycle_pinned, history_files, history_file_times, history_tabs, history_policy, masking,
+    recycle_pinned, tab_middle_click, history_files, history_file_times, history_tabs, history_policy, masking,
     history_limit, picker_places, picker_exclude, disabled_plugins, confirm_organize,
     jump_explorer, top_ui, new_tab_folder, external_preview, external_preview_switch,
     search_default, global_search, search_skip_build_dirs, search_history, remember_folders,

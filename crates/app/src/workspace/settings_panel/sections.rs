@@ -79,6 +79,7 @@ pub(super) fn destination(key: &str) -> Option<(PageId, usize, bool)> {
         "nav-scope"
         | "double-click-closes-tab"
         | "middle-click-foreground"
+        | "tab-middle-click"
         | "one-tab-per-folder"
         | "group-duplicates"
         | "group-children"

@@ -14,7 +14,7 @@ use gpui::{App, Context, Entity, Focusable, KeyDownEvent, Window};
 use super::sides::{Pair, Slot};
 use super::{CloseTab, NewTab, NewWindow, NextTab, PrevTab, ReopenClosedTab, Tab, Workspace, home};
 use crate::explorer::Explorer;
-use crate::settings::{SessionPage, SessionSearch, SessionTab, SettingsStore};
+use crate::settings::{SessionPage, SessionSearch, SessionTab, SettingsStore, TabMiddleClick};
 
 /// Closed tabs remembered for Ctrl+Shift+T. Tabs closed together count as one.
 const CLOSED_TABS_MAX: usize = 50;
@@ -551,6 +551,29 @@ impl Workspace {
             .page_focus(cx)
             .unwrap_or_else(|| self.active_view().read(cx).focus_handle(cx));
         window.focus(&focus, cx);
+    }
+
+    /// A middle click on tab `ix` (#23). What it does comes from `tab_middle_click`; closing keeps
+    /// the old protection for pinned tabs, while duplicating a pinned tab is allowed.
+    pub(crate) fn tab_middle_click(
+        &mut self,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let action = SettingsStore::try_global(cx)
+            .map(|s| s.read(cx).settings.tab_middle_click)
+            .unwrap_or_default();
+        match action {
+            TabMiddleClick::Close => {
+                // Pinned tabs don't close by accident; unpin first.
+                if !self.tabs.get(ix).is_some_and(|t| t.pinned) {
+                    self.close_tab_with_mouse(ix, window, cx);
+                }
+            }
+            TabMiddleClick::Duplicate => self.duplicate_tab(ix, window, cx),
+            TabMiddleClick::None => {}
+        }
     }
 
     /// A tab closed with the mouse (its close button, a middle click). On the horizontal strip

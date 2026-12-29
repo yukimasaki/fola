@@ -1315,20 +1315,31 @@ pub(super) static ROWS: &[Row] = &[
     registration::MIDDLE,
     Row::new(
         (P::TabsWindows, G::Tabs, 25),
+        "tab-middle-click",
+        "settings.tab_middle_click",
+        tabs_sidebar::tab_middle_click,
+    )
+    .words(&["middle", "duplicate", "close"])
+    .holds(plain!(tab_middle_click, |s| label_of(
+        &tabs_sidebar::tab_middle_click_options(),
+        &s.tab_middle_click
+    ))),
+    Row::new(
+        (P::TabsWindows, G::Tabs, 26),
         "one-tab-per-folder",
         "settings.one_tab_per_folder",
         tabs_sidebar::one_tab_per_folder,
     )
     .holds(on_off!(one_tab_per_folder)),
     Row::new(
-        (P::TabsWindows, G::Tabs, 26),
+        (P::TabsWindows, G::Tabs, 27),
         "group-duplicates",
         "tg.scope",
         tabs_sidebar::group_duplicates,
     )
     .holds(on_off!(group_duplicates)),
     Row::new(
-        (P::TabsWindows, G::Tabs, 27),
+        (P::TabsWindows, G::Tabs, 28),
         "group-children",
         "tg.children",
         tabs_sidebar::group_children,
