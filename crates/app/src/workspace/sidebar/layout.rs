@@ -442,6 +442,7 @@ impl Sidebar {
                             div(),
                             crate::layout::marks::Mark::Item(*section),
                         )
+                            .id("favorites-button-row")
                             .debug_selector(|| "favorites-button-row".to_owned())
                             .flex_none()
                             .h(theme::h_row_side())

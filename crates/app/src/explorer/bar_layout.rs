@@ -160,7 +160,7 @@ impl Explorer {
             return None;
         }
         let (can_back, can_forward, can_refresh) = self.nav_state();
-        let history = |back: bool| {
+        let history = |back: bool, cx: &mut Context<Self>| {
             cx.listener(move |_, e: &MouseDownEvent, _, cx| {
                 cx.stop_propagation();
                 cx.emit(ExplorerEvent::HistoryMenu {
@@ -179,7 +179,7 @@ impl Explorer {
                 let el = match item {
                     Item::Back => self
                         .mark_here(div(), Mark::Item(Item::Back))
-                        .on_mouse_down(MouseButton::Right, history(true))
+                        .on_mouse_down(MouseButton::Right, history(true, cx))
                         .child(ghost_button(
                             "back",
                             Icon::ArrowLeft,
@@ -194,7 +194,7 @@ impl Explorer {
                         .into_any_element(),
                     Item::Forward => self
                         .mark_here(div(), Mark::Item(Item::Forward))
-                        .on_mouse_down(MouseButton::Right, history(false))
+                        .on_mouse_down(MouseButton::Right, history(false, cx))
                         .child(ghost_button(
                             "forward",
                             Icon::ArrowRight,
@@ -222,7 +222,8 @@ impl Explorer {
                         cx,
                     ),
                     Item::FavoritesButton => {
-                        self.bar_item(Item::FavoritesButton, favorites_button(cx), cx)
+                        let button = favorites_button(cx);
+                        self.bar_item(Item::FavoritesButton, button, cx)
                     }
                     _ => self.bar_item(Item::EditLayout, edit_layout_button(), cx),
                 };

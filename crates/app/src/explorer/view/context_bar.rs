@@ -353,7 +353,8 @@ impl Explorer {
                     buttons.push(self.bar_item(Item::NewFolder, button, cx));
                 }
                 Item::FavoritesButton => {
-                    buttons.push(self.bar_item(Item::FavoritesButton, favorites_button(cx), cx));
+                    let button = favorites_button(cx);
+                    buttons.push(self.bar_item(Item::FavoritesButton, button, cx));
                 }
                 _ => {}
             }
@@ -424,7 +425,8 @@ impl Explorer {
                     tools.push(self.bar_item(Item::Preview, preview, cx));
                 }
                 Item::FavoritesButton if shown => {
-                    tools.push(self.bar_item(Item::FavoritesButton, favorites_button(cx), cx));
+                    let button = favorites_button(cx);
+                    tools.push(self.bar_item(Item::FavoritesButton, button, cx));
                 }
                 Item::Split if shown => {
                     let pane = cx.entity().downgrade();
@@ -585,7 +587,8 @@ impl Explorer {
                     row = row.child(self.bar_item(Item::Peer, peer, cx));
                 }
             } else if *item == Item::FavoritesButton {
-                row = row.child(self.bar_item(*item, favorites_button(cx), cx));
+                let button = favorites_button(cx);
+                row = row.child(self.bar_item(*item, button, cx));
             } else if let Some(button) = Act::of(*item)
                 .filter(|act| shows(*act))
                 .and_then(|act| self.selection_button(act, cx))

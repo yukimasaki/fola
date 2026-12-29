@@ -1072,7 +1072,8 @@ impl Sidebar {
                             |this, _: &ClickEvent, window, cx| {
                                 this.open_favorites_popup(window.mouse_position(), window, cx);
                             },
-                        )),
+                        ))
+                        .into_any_element(),
                     );
                 }
                 _ => {}

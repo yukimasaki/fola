@@ -16,6 +16,7 @@ use gpui::{
 use rust_i18n::t;
 
 use super::Workspace;
+use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
 use crate::theme;
 
