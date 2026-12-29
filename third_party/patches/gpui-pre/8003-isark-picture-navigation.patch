@@ -1,0 +1,17 @@
+diff --git a/src/platform.rs b/src/platform.rs
+index cab215ea..0dcafdef 100644
+--- a/src/platform.rs
++++ b/src/platform.rs
+@@ -3248,6 +3248,12 @@ impl From<&str> for PromptButton {
+     Copy, Clone, Default, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema, EnumIter,
+ )]
+ pub enum CursorStyle {
++    /// Navigate to the previous picture.
++    #[cfg(target_os = "windows")]
++    PicturePrevious,
++    /// Navigate to the next picture.
++    #[cfg(target_os = "windows")]
++    PictureNext,
+     /// The default cursor
+     #[default]
+     Arrow,

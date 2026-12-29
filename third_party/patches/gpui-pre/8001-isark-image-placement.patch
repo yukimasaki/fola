@@ -1,0 +1,69 @@
+Arke: position and scale a fitted background inside its original clip.
+
+diff --git a/src/elements/img.rs b/src/elements/img.rs
+index 6cc5db89ab0e80be3440b9b1c3883fae563a245a..e2dc7ba72f3f5c63e3936fed4d5921063d3fb67e 100644
+--- a/src/elements/img.rs
++++ b/src/elements/img.rs
+@@ -125,6 +125,7 @@ where
+ pub struct ImageStyle {
+     grayscale: bool,
+     object_fit: ObjectFit,
++    placement: Option<(f32, f32, f32)>,
+     loading: Option<Box<dyn Fn() -> AnyElement>>,
+     fallback: Option<Box<dyn Fn() -> AnyElement>>,
+ }
+@@ -134,6 +135,7 @@ impl Default for ImageStyle {
+         Self {
+             grayscale: false,
+             object_fit: ObjectFit::Contain,
++            placement: None,
+             loading: None,
+             fallback: None,
+         }
+@@ -157,6 +159,15 @@ pub trait StyledImage: Sized {
+         self
+     }
+
++    /// Position the fitted image at a fractional anchor (0 = start, 1 = end)
++    /// and zoom about that anchor, keeping the element as its clipping box.
++    fn object_placement(mut self, x: f32, y: f32, zoom: f32) -> Self {
++        if x.is_finite() && y.is_finite() && zoom.is_finite() && zoom > 0. {
++            self.image_style().placement = Some((x.clamp(0., 1.), y.clamp(0., 1.), zoom));
++        }
++        self
++    }
++
+     /// Set a fallback function that will be invoked to render an error view should
+     /// the image fail to load.
+     fn with_fallback(mut self, fallback: impl Fn() -> AnyElement + 'static) -> Self {
+@@ -343,7 +354,9 @@ impl Element for Img {
+
+                             let image_size = data.render_size(frame_index);
+
+-                            if style.aspect_ratio.is_none() {
++                            // An explicitly placed image uses the parent as its viewport.
++                            // Intrinsic aspect belongs to the fitted pixels, not this box.
++                            if style.aspect_ratio.is_none() && self.style.placement.is_none() {
+                                 style.aspect_ratio = Some(image_size.width / image_size.height);
+                             }
+
+@@ -483,10 +496,18 @@ impl Element for Img {
+                     if data.frame_count() == 0 {
+                         return;
+                     }
+-                    let new_bounds = self
++                    let mut new_bounds = self
+                         .style
+                         .object_fit
+                         .get_bounds(bounds, data.size(layout_state.frame_index));
++                    if let Some((x, y, zoom)) = self.style.placement {
++                        new_bounds.size.width *= zoom;
++                        new_bounds.size.height *= zoom;
++                        new_bounds.origin.x =
++                            bounds.left() + (bounds.size.width - new_bounds.size.width) * x;
++                        new_bounds.origin.y =
++                            bounds.top() + (bounds.size.height - new_bounds.size.height) * y;
++                    }
+                     let corner_radii = style.corner_radii.to_pixels(window.rem_size());
+                     window
+                         .paint_image(

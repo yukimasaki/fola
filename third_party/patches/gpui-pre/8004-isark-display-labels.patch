@@ -1,0 +1,43 @@
+Isark: apply the display filter before wrapping labels.
+
+diff --git a/src/elements/text.rs b/src/elements/text.rs
+index 1c9f660dcebec1cb19b1353dd703e25e7d8d86ae..ab8f98ab047f6538325b3ca2115a034883444e52 100644
+--- a/src/elements/text.rs
++++ b/src/elements/text.rs
+@@ -598,13 +598,19 @@ struct TextLayoutInner {
+     bounds: Option<Bounds<Pixels>>,
+ }
+
++/// Optional application policy for non-editable labels. Apply before wrapping
++/// and ellipsis, with style ranges remapped by the policy. Inputs shape their
++/// own buffers and keep their original cursor and selection offsets.
++pub struct DisplayLabelFilter(pub fn(&App, &str, &mut Vec<TextRun>) -> Option<SharedString>);
++impl crate::Global for DisplayLabelFilter {}
++
+ impl TextLayout {
+     fn layout(
+         &self,
+         text: SharedString,
+         runs: Option<Vec<TextRun>>,
+         window: &mut Window,
+-        _: &mut App,
++        cx: &mut App,
+     ) -> LayoutId {
+         let text_style = window.text_style();
+         let font_size = text_style.font_size.to_pixels(window.rem_size());
+@@ -614,10 +620,14 @@ impl TextLayout {
+                 .to_pixels(font_size.into(), window.rem_size()),
+         );
+
+-        let runs = if let Some(runs) = runs {
++        let mut runs = if let Some(runs) = runs {
+             runs
+         } else {
+             vec![text_style.to_run(text.len())]
+         };
++        let text = cx
++            .try_global::<DisplayLabelFilter>()
++            .and_then(|filter| (filter.0)(cx, &text, &mut runs))
++            .unwrap_or(text);
+         window.request_measured_layout(Default::default(), {
+             let element_state = self.clone();

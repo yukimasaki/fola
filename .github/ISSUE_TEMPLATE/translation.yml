@@ -1,0 +1,36 @@
+name: 表記・翻訳の修正 / Translation
+description: Fluttoの画面やマニュアルで分かりにくい表現を教えてください。 / Suggest a wording correction.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        [脆弱性は非公開で報告してください / Report vulnerabilities privately](https://github.com/shibukawa-pc/Flutto/security/policy)
+
+        入力内容と添付画像は公開されます。実際のパスや個人情報は取り除いてください。
+        Reports are public. Remove personal information and real file paths before submitting.
+  - type: input
+    id: language
+    attributes:
+      label: 表示言語 / Language
+      placeholder: 日本語
+    validations:
+      required: true
+  - type: input
+    id: location
+    attributes:
+      label: バージョンと表示場所 / Version and location
+      placeholder: Fluttoのバージョンと設定ページ名、またはマニュアルの見出し
+    validations:
+      required: true
+  - type: textarea
+    id: original
+    attributes:
+      label: 現在の表記 / Current wording
+    validations:
+      required: true
+  - type: textarea
+    id: suggestion
+    attributes:
+      label: 修正案と理由 / Suggested wording and reason
+    validations:
+      required: true

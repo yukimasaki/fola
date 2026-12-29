@@ -1,0 +1,42 @@
+Flutto Filer
+Renamed from Isark by Flutto contributors on 2026-12-28.
+Modified by Isark contributors on 2026-12-26, based on Arke v0.15.0-rc.1.
+Changes include profile management, tab layout, previews, Windows integration and branding.
+Flutto is distributed under the GNU Affero General Public License, version 3 only
+(AGPL-3.0-only), without warranty. See LICENSE for the full terms.
+
+Corresponding source: obtain the flutto-<version>-source.zip archive alongside the
+matching Flutto executable or installer. It includes build instructions, the modified
+MPL-2.0 matcher and the patched Apache-2.0 GPUI files under third_party/.
+
+Original notice follows.
+
+Arke
+Copyright (C) 2026 Koimsurai
+
+This program is free software: you can redistribute it and/or modify it under the terms of the
+GNU Affero General Public License, version 3 only, as published by the Free Software Foundation.
+See LICENSE for the full text.
+
+Additional terms under section 7 of the license
+
+These terms apply to the material in Arke written by Koimsurai. Third-party material keeps its own
+license (see THIRD_PARTY_NOTICES.md).
+
+1. Attribution (section 7(b)). Keep the notice "Copyright (C) 2026 Koimsurai" in the source, and in
+   the Appropriate Legal Notices of any version with an interactive user interface. You choose where
+   and how it is shown, and you can add your own copyright notice for your changes.
+
+2. Origin (section 7(c)). Do not misrepresent where this material comes from. Mark a modified version
+   in a reasonable way as different from the original, for example by saying that it is a modified
+   version of Arke.
+
+3. Names (section 7(d)). Do not use the name Koimsurai to promote a modified version. The notices
+   above, and a true statement of origin, are always allowed.
+
+4. Trademarks (section 7(e)). No rights are granted to use the Arke name or logo as the name or logo
+   of a modified version. True statements such as "based on Arke" are always allowed. See
+   TRADEMARK.md.
+
+Section 5 of the license also requires a modified version to carry prominent notices saying that you
+changed it, with a relevant date.
