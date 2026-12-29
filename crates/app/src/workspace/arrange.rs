@@ -373,7 +373,7 @@ impl Workspace {
     pub(super) fn tell(&self, item: Item, text: String, cx: &mut Context<Self>) {
         let region = SettingsStore::try_global(cx).map_or_else(
             || item.region(),
-            |s| layout::region_of(item, &s.read(cx).settings),
+            |s| item.region_of(&s.read(cx).settings),
         );
         if region == Region::Sidebar {
             self.sidebar.update(cx, |sidebar, cx| {
