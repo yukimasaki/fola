@@ -1,11 +1,7 @@
 name: ci
 
+# FOLA では上流由来の PR ゲートを手動実行に変更（#20）
 on:
-  push:
-    branches: [main]
-  pull_request:
-  schedule:
-    - cron: "0 19 * * *" # nightly run catches new advisories and records coverage
   workflow_dispatch:
 
 permissions:

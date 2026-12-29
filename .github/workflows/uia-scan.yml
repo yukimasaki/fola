@@ -5,6 +5,7 @@ name: uia-scan
 # and a Tab walk that must move focus and come back round (no keyboard trap), on a folder page and
 # on Home. Findings are annotated and listed in the job summary. Run by hand they fail the job
 # (unless "enforce" is off); on pull requests they are only reported until the known ones are fixed.
+# FOLA では上流由来の PR ゲートを手動実行に変更（#20）
 on:
   workflow_dispatch:
     inputs:
@@ -12,14 +13,6 @@ on:
         description: Fail the job on findings
         type: boolean
         default: true
-  pull_request:
-    branches: [main]
-    paths:
-      - "crates/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "tools/uia-scan.ps1"
-      - ".github/workflows/uia-scan.yml"
 
 permissions:
   contents: read
