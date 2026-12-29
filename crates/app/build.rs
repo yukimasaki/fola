@@ -351,9 +351,9 @@ fn delay_load() {
         return;
     }
     for dll in DELAY_LOADED {
-        println!("cargo:rustc-link-arg-bin=flutto=/DELAYLOAD:{dll}");
+        println!("cargo:rustc-link-arg-bin=fola=/DELAYLOAD:{dll}");
     }
-    println!("cargo:rustc-link-arg-bin=flutto=delayimp.lib");
+    println!("cargo:rustc-link-arg-bin=fola=delayimp.lib");
 }
 
 /// The checkout's git directory: `.git` itself, or in a linked worktree the folder its `.git` file

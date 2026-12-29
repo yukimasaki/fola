@@ -222,7 +222,7 @@ impl Explorer {
                 .or_else(|| known_tab_label(p, &self.places).map(str::to_owned))
                 .unwrap_or_else(|| tab_title_for(p))
                 .into(),
-            None => "Flutto".into(),
+            None => "FOLA".into(),
         }
     }
 

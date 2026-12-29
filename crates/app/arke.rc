@@ -16,11 +16,11 @@ BEGIN
     BEGIN
       VALUE "CompanyName", "Flutto and Arke contributors"
       VALUE "LegalCopyright", "Copyright (C) 2026 Koimsurai and Flutto contributors"
-      VALUE "FileDescription", "Flutto Filer"
+      VALUE "FileDescription", "FOLA"
       VALUE "FileVersion", "@VERSION@"
-      VALUE "InternalName", "flutto"
-      VALUE "OriginalFilename", "flutto.exe"
-      VALUE "ProductName", "Flutto Filer"
+      VALUE "InternalName", "fola"
+      VALUE "OriginalFilename", "fola.exe"
+      VALUE "ProductName", "FOLA"
       VALUE "ProductVersion", "@VERSION@"
     END
   END
