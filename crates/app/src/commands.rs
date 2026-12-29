@@ -553,6 +553,12 @@ pub(crate) static COMMANDS: &[Command] = &[
         crate::explorer::InvertSelection
     ),
     command!(
+        "select_same_extension",
+        LIST,
+        [],
+        crate::explorer::SelectSameExtension
+    ),
+    command!(
         "quick_look",
         LIST,
         ["space", "shift-space"],

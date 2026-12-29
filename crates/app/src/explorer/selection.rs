@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-use arke_core::{Entry, NavKind, SearchHit, Selection};
+use arke_core::{Entry, EntryKind, NavKind, SearchHit, Selection};
 use gpui::{App, Context, KeyDownEvent, MouseDownEvent, Pixels, ScrollStrategy, Window};
 
 use super::enter::{EnterIn, as_folder, folder_shortcut_target, is_shortcut_file, opens_here};
@@ -18,8 +18,8 @@ use super::{
     Explorer, ExplorerEvent, ExtendFirst, ExtendLast, ExtendLeft, ExtendNext, ExtendPageDown,
     ExtendPageUp, ExtendPrev, ExtendRight, GoUp, InvertSelection, MoveLeft, MoveRight,
     OpenInNewTab, OpenInSplit, OpenLocation, OpenSelected, SelectAll, SelectFirst, SelectLast,
-    SelectNext, SelectPageDown, SelectPageUp, SelectPrev, ShowProperties, SpacePreview, Step,
-    ToggleCursor, ViewColumns, ViewDetails, ViewMode, preview, spawn_thread,
+    SelectNext, SelectPageDown, SelectPageUp, SelectPrev, SelectSameExtension, ShowProperties,
+    SpacePreview, Step, ToggleCursor, ViewColumns, ViewDetails, ViewMode, preview, spawn_thread,
 };
 use crate::press_guard::is_double_click;
 use crate::settings::Density;
@@ -596,6 +596,44 @@ impl Explorer {
             self.drop_hidden_selection();
             cx.notify();
         }
+    }
+
+    /// "Select same extension": every visible file whose extension matches one of the selected
+    /// files (or the file under the cursor when nothing is selected), ignoring ASCII case.
+    pub(super) fn select_same_extension(
+        &mut self,
+        _: &SelectSameExtension,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.search.mode {
+            if let Some(keys) = self.search_keys() {
+                let cursor = self
+                    .search_hit(self.search.cursor)
+                    .map(|hit| Arc::clone(&hit.rel));
+                let names =
+                    same_extension_names(&keys, &self.search_pick.selection, cursor.as_deref());
+                if names.is_empty() {
+                    return;
+                }
+                self.search_pick.picked = true;
+                self.search_pick.selection.replace_names(names);
+                cx.notify();
+            }
+            return;
+        }
+        let Some(view) = self.view() else { return };
+        let names = same_extension_names(
+            &view,
+            &self.selection,
+            self.selection.cursor().map(|c| c.as_ref()),
+        );
+        if names.is_empty() {
+            return;
+        }
+        self.selection.replace_names(names);
+        self.drop_hidden_selection();
+        cx.notify();
     }
 
     pub(super) fn toggle_cursor(
@@ -1487,5 +1525,142 @@ impl Explorer {
             self.services.shell.beep();
         }
         true
+    }
+}
+
+/// Lowercase (ASCII) extension of `name`, `None` for dotfiles and extensionless names.
+fn ascii_extension(name: &str) -> Option<String> {
+    let ext = Path::new(name).extension()?.to_str()?;
+    (!ext.is_empty()).then(|| ext.to_ascii_lowercase())
+}
+
+/// Visible file names to select for "Select same extension": every file whose extension
+/// matches one of the extensions in `selection` (or the file at `cursor` when nothing is
+/// selected). An empty result means there is no target extension, so the selection stays.
+fn same_extension_names(
+    entries: &[Entry],
+    selection: &Selection,
+    cursor: Option<&str>,
+) -> Vec<Arc<str>> {
+    let mut exts: Vec<String> = Vec::new();
+    for entry in entries {
+        if entry.kind == EntryKind::File
+            && selection.contains(&entry.name)
+            && let Some(ext) = ascii_extension(&entry.name)
+            && !exts.contains(&ext)
+        {
+            exts.push(ext);
+        }
+    }
+    if exts.is_empty()
+        && let Some(name) = cursor
+        && let Some(entry) = entries.iter().find(|e| &*e.name == name)
+        && entry.kind == EntryKind::File
+        && let Some(ext) = ascii_extension(&entry.name)
+    {
+        exts.push(ext);
+    }
+    if exts.is_empty() {
+        return Vec::new();
+    }
+    entries
+        .iter()
+        .filter(|e| {
+            e.kind == EntryKind::File
+                && ascii_extension(&e.name).is_some_and(|ext| exts.contains(&ext))
+        })
+        .map(|e| Arc::clone(&e.name))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn files(names: &[&str]) -> Vec<Entry> {
+        names
+            .iter()
+            .map(|n| Entry::new(*n, EntryKind::File, 0, None, 0))
+            .collect()
+    }
+
+    fn dirs(names: &[&str]) -> Vec<Entry> {
+        names
+            .iter()
+            .map(|n| Entry::new(*n, EntryKind::Dir, 0, None, 0))
+            .collect()
+    }
+
+    fn selected_names(entries: &[Entry], selection: &Selection) -> Vec<String> {
+        entries
+            .iter()
+            .filter(|e| selection.contains(&e.name))
+            .map(|e| e.name.to_string())
+            .collect()
+    }
+
+    #[test]
+    fn ascii_extension_follows_path_rules() {
+        assert_eq!(ascii_extension("a.PNG").as_deref(), Some("png"));
+        assert_eq!(ascii_extension("foo.tar.gz").as_deref(), Some("gz"));
+        assert_eq!(ascii_extension(".gitignore"), None);
+        assert_eq!(ascii_extension("noext"), None);
+        assert_eq!(ascii_extension("trailing."), None);
+    }
+
+    #[test]
+    fn same_extension_ignores_case_and_skips_directories() {
+        let mut list = files(&[
+            "a.PNG",
+            "b.png",
+            "c.txt",
+            "d.PNG",
+            ".gitignore",
+            "noext",
+            "foo.tar.gz",
+        ]);
+        list.extend(dirs(&["folder.png"]));
+        let mut selection = Selection::default();
+        selection.select_names(["a.PNG".into()]);
+        let names = same_extension_names(&list, &selection, None);
+        selection.replace_names(names);
+        assert_eq!(selected_names(&list, &selection), ["a.PNG", "b.png", "d.PNG"]);
+    }
+
+    #[test]
+    fn same_extension_collects_every_selected_file_extension() {
+        let list = files(&["a.png", "b.txt", "c.PNG", "d.txt", "e.jpg"]);
+        let mut selection = Selection::default();
+        selection.select_names(["a.png".into(), "b.txt".into()]);
+        let names = same_extension_names(&list, &selection, None);
+        selection.replace_names(names);
+        assert_eq!(
+            selected_names(&list, &selection),
+            ["a.png", "b.txt", "c.PNG", "d.txt"]
+        );
+    }
+
+    #[test]
+    fn same_extension_falls_back_to_cursor_file() {
+        let mut list = files(&["a.png", "b.txt", "c.PNG"]);
+        list.extend(dirs(&["folder.txt"]));
+        let selection = Selection::default();
+        let names = same_extension_names(&list, &selection, Some("b.txt"));
+        assert_eq!(names, ["b.txt"]);
+        // A cursor on a directory gives no extension either.
+        assert!(same_extension_names(&list, &selection, Some("folder.txt")).is_empty());
+    }
+
+    #[test]
+    fn same_extension_empty_without_a_target_extension() {
+        let mut list = files(&["noext", ".gitignore", "a.png"]);
+        list.extend(dirs(&["folder"]));
+        let mut selection = Selection::default();
+        selection.select_names(["noext".into()]);
+        assert!(same_extension_names(&list, &selection, None).is_empty());
+        selection.select_names([".gitignore".into()]);
+        assert!(same_extension_names(&list, &selection, None).is_empty());
+        selection.clear();
+        assert!(same_extension_names(&list, &selection, None).is_empty());
     }
 }

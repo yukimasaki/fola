@@ -4065,6 +4065,22 @@ cmd.invert_selection:
   uk: Інвертувати виділення
   sk: Invertovať výber
   cs: Invertovat výběr
+cmd.select_same_extension:
+  en: Select same extension
+  zh-TW: 選取相同副檔名
+  zh-CN: 选择相同扩展名
+  de: Gleiche Erweiterung auswählen
+  es: Seleccionar la misma extensión
+  pt-BR: Selecionar a mesma extensão
+  ja: 同じ拡張子を選択
+  ru: Выделить файлы с тем же расширением
+  fr: Sélectionner la même extension
+  ko: 같은 확장자 선택
+  th: เลือกไฟล์ที่มีนามสกุลเดียวกัน
+  vi: Chọn cùng phần mở rộng
+  it: Seleziona la stessa estensione
+  pl: Zaznacz to samo rozszerzenie
+  uk: Виділити з таким самим розширенням
 cmd.open_in_split:
   en: Open folder in split pane
   zh-TW: 在分割窗格開啟資料夾
