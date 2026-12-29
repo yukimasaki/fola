@@ -293,7 +293,7 @@ fn about_legal() -> AnyElement {
 fn open_licenses(cx: &mut gpui::App) {
     let written = cx.background_spawn(async {
         let dir = crate::paths::local_dir()?;
-        let path = dir.join("Flutto-LICENSES.txt");
+        let path = dir.join("FOLA-LICENSES.txt");
         let written = std::fs::create_dir_all(&dir)
             .and_then(|()| std::fs::write(&path, crate::build_info::licenses_text()));
         if let Err(err) = written {
@@ -359,7 +359,7 @@ pub(super) fn logs(_: &Page<'_>, cx: &mut Context<SettingsPanel>) -> AnyElement 
 }
 pub(super) fn diagnostics(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> AnyElement {
     let info = format!(
-        "Flutto {} · {} {} · {:.0}% · Labs {}",
+        "FOLA {} · {} {} · {:.0}% · Labs {}",
         crate::build_info::VERSION,
         std::env::consts::OS,
         std::env::consts::ARCH,

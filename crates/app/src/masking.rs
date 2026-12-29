@@ -315,7 +315,7 @@ pub(crate) fn masked(s: &str, cx: &App) -> Option<String> {
 }
 pub(crate) fn title(s: String, cx: &App) -> String {
     if !active(cx) && cx.try_global::<DisplayLabelFilter>().is_some() {
-        return "Flutto".into();
+        return "FOLA".into();
     }
     masked(&s, cx).unwrap_or(s)
 }

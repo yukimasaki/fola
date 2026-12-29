@@ -65,10 +65,7 @@ fn profile_pipe(id: &str) -> Vec<u16> {
     } else {
         format!("{portable}-{id}")
     };
-    let name = format!(
-        r"\\.\pipe\{}{profile}{portable}.{session}.{user}",
-        arke_core::identity::STEM
-    );
+    let name = format!(r"\\.\pipe\fola{profile}{portable}.{session}.{user}");
     arke_core::wide(name)
 }
 

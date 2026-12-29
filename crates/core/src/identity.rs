@@ -4,7 +4,7 @@
 
 //! Windows product identity. Keep Cargo crate names and persisted settings keys upstream-compatible.
 /// Full product name for About and Windows version information.
-pub const PRODUCT_NAME: &str = "Flutto Filer";
+pub const PRODUCT_NAME: &str = "FOLA";
 /// Short display and profile directory name.
 pub const NAME: &str = "Flutto";
 /// Command name without extension.

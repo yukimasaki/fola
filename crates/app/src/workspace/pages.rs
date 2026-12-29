@@ -618,18 +618,18 @@ impl Workspace {
             })
             .map(|(title, _)| title);
         if let Some(page) = page {
-            return format!("{page} - Flutto");
+            return format!("{page} - FOLA");
         }
         let explorer = view.read(cx);
         if explorer.display_path().is_some() || explorer.shows_shelf() {
-            format!("{} - Flutto", explorer.tab_title())
+            format!("{} - FOLA", explorer.tab_title())
         } else {
-            "Flutto".into()
+            "FOLA".into()
         }
     }
 
     pub(super) fn sync_window_title(&mut self, window: &mut Window, cx: &App) {
-        let title = self.picker.as_ref().map_or_else(||self.window_title(cx),|p|format!("{} — {} — Flutto",p.req.dialog.button,p.req.caption()).into());
+        let title = self.picker.as_ref().map_or_else(||self.window_title(cx),|p|format!("{} — {} — FOLA",p.req.dialog.button,p.req.caption()).into());
         let title=crate::masking::title(title,cx);
         if title != self.window_title {
             window.set_window_title(&title);

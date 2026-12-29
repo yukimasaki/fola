@@ -15,7 +15,7 @@ path = "src/lib.rs"
 doctest = false
 
 [[bin]]
-name = "flutto"
+name = "fola"
 path = "src/main.rs"
 
 [dependencies]

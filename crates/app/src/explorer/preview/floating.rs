@@ -111,7 +111,7 @@ impl Explorer {
                     );
                 }
             }
-            w.set_window_title("Flutto");
+            w.set_window_title("FOLA");
             cx.new(|cx: &mut Context<Floating>| {
                 cx.observe(&pane, |_, _, cx| cx.notify()).detach();
                 cx.observe_release_in(&token, w, |_, _, w, _| w.remove_window())

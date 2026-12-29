@@ -162,7 +162,7 @@ pub(crate) fn run() -> ExitCode {
                     titlebar: Some(gpui::TitlebarOptions {
                         appears_transparent: true,
                         title: Some(
-                            format!("Flutto   /   {}", rust_i18n::t!("plugins.profiles")).into(),
+                            format!("FOLA   /   {}", rust_i18n::t!("plugins.profiles")).into(),
                         ),
                         ..Default::default()
                     }),
