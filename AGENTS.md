@@ -36,3 +36,22 @@
 2. **ADR を残す**：設計・ブランド・上流取り込み方針などの重要な判断は `docs/adr/NNNN-<slug>.md` に記録する。
 3. **コミット規約**：コミットメッセージは日本語の Conventional Commits 形式で書く。`Co-Authored-By:` などのエージェント署名フッターは付けない。
 4. **公開前検査**：PR 本文・Issue・ドキュメントを書き込む前に、公開できない情報が含まれていないか確認する。検査 hook に止められた場合は `--no-verify` 等で迂回せず、文面を直してからやり直す。
+
+## 上流（Flutto / 旧 Isark）の開発規約
+
+以下は Flutto v0.9.0 の `AGENTS.md` から引き継いだ実装上の規約です。
+
+### 多言語対応（15 言語）
+
+表示テキストを追加・変更するときは、同じ変更で全 15 言語を揃える。
+
+- UI 文字列は `crates/app/locales/*.yml` と `t!` を使う（1 行 1 訳、置換子を保つ。ツールチップ・エラー・アクセシビリティラベル・確認ダイアログを含む）。
+- プロファイル補助ツールの文字列は `profiles.yml` の `profile.*` に置き、C# 側は `Program.T` を使う（`#p` はプロファイル名、`#n` は件数）。
+- インストーラー文字列は `installer/arke.iss` の全言語へ追加する（`[name]` とダウンロードファイル名を保つ）。
+- チェック：`python tools/check-isark-i18n.py` と `cargo xtask i18n check`。
+
+### 内部プラグインのキャッシュ（`crate::plugins::cache`）
+
+- 再構築可能なデータには `crate::plugins::cache::Cache<T>::new("Isark <unique label>")` を使う（最終ウィンドウ閉鎖時・低メモリ時の解放に自動参加する）。
+- 所有者ごとのキャッシュは `Arc<Local<T>>` を `Instances` と `Local::discard` に登録する。
+- 重い処理の前に `generation()` を取得し、完了時のみ `publish(generation)` で書き込む。I/O や `await` をまたいでガードを保持しない。未保存の編集・実行中の操作・永続データはキャッシュに置かない。

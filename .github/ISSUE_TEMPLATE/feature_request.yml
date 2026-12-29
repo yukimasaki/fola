@@ -1,0 +1,35 @@
+name: 改善の提案 / Feature request
+description: Fluttoで使いにくい点と、望んでいる操作を共有してください。 / Suggest an improvement.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        [脆弱性は非公開で報告してください / Report vulnerabilities privately](https://github.com/shibukawa-pc/Flutto/security/policy)
+
+        この内容は公開されます。説明には架空のファイル名やフォルダー名を使ってください。
+        This is public. Please use fictional file and folder names.
+  - type: textarea
+    id: problem
+    attributes:
+      label: 今困っていること / Problem
+      description: どの操作をどんなときに繰り返すか、現在の手順も教えてください。
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: できるとうれしいこと / Desired behavior
+      description: 実現したい結果や、意図と異なる動作が起きそうな例があれば記入してください。
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: 利用環境 / Environment
+      placeholder: Windows 11、2画面、表示倍率125％
+  - type: checkboxes
+    id: searched
+    attributes:
+      label: 関連する提案 / Related requests
+      options:
+        - label: 同じ提案が登録されていないか確認しました。 / I checked for similar requests.

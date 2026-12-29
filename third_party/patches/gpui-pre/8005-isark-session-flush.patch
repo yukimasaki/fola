@@ -1,0 +1,17 @@
+Isark: give pending session and history writes a bounded shutdown grace period.
+
+diff --git a/src/app.rs b/src/app.rs
+index 4488b0631d78366abe6e9b5d774c10c6399c6ec7..3145bca79eab0679bbe184318a5959386a1cf15a 100644
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -77,7 +77,9 @@ mod visual_test_context;
+
+ /// The duration for which native applications wait for futures returned from
+ /// [Context::on_app_quit] before fully quitting.
+-pub const SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(200);
++/// Isark flushes session and history files here. Allow for a short filesystem
++/// stall, but keep shutdown bounded. Completed handlers never wait out the budget.
++pub const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
+
+ /// Temporary(?) wrapper around [`RefCell<App>`] to help us debug any double borrows.
+ /// Strongly consider removing after stabilization.

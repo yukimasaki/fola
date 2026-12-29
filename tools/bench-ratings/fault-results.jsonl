@@ -1,0 +1,18 @@
+{"mode": "text", "test": "partial", "samples": ["verify-prev", "verify-prev", "verify-prev"]}
+{"mode": "text", "test": "committed", "samples": ["verify-all", "verify-all", "verify-all"]}
+{"mode": "text", "test": "maintenance", "samples": ["verify-prev", "verify-prev", "verify-prev"]}
+{"mode": "text", "test": "truncate", "samples": ["verify-prev", "verify-prev", "verify-prev"]}
+{"mode": "text", "test": "flip", "samples": ["detected-refused", "detected-refused", "detected-refused"]}
+{"mode": "text", "test": "stress", "samples": [{"after": 4974038, "again": 22.7891, "bytes": 6008038, "clean": 15.799299999999999, "reopen": 17.753700000000002, "total": 309.2099, "p50": 0.27, "p95": 0.4014}, {"after": 4974038, "again": 18.7159, "bytes": 6008038, "clean": 16.5516, "reopen": 19.2899, "total": 273.8052, "p50": 0.25844999999999996, "p95": 0.33740000000000003}, {"after": 4974038, "again": 18.944499999999998, "bytes": 6008038, "clean": 16.1998, "reopen": 17.2505, "total": 268.5358, "p50": 0.25344999999999995, "p95": 0.3342}]}
+{"mode": "bin", "test": "partial", "samples": ["verify-prev", "verify-prev", "verify-prev"]}
+{"mode": "bin", "test": "committed", "samples": ["verify-all", "verify-all", "verify-all"]}
+{"mode": "bin", "test": "maintenance", "samples": ["verify-prev", "verify-prev", "verify-prev"]}
+{"mode": "bin", "test": "truncate", "samples": ["verify-prev", "verify-prev", "verify-prev"]}
+{"mode": "bin", "test": "flip", "samples": ["detected-refused", "detected-refused", "detected-refused"]}
+{"mode": "bin", "test": "stress", "samples": [{"after": 1613166, "again": 14.026399999999999, "bytes": 2008166, "clean": 11.641200000000001, "reopen": 12.5199, "total": 287.7863, "p50": 0.26215, "p95": 0.3857}, {"after": 1613166, "again": 14.8108, "bytes": 2008166, "clean": 11.1772, "reopen": 13.1204, "total": 264.0374, "p50": 0.24919999999999998, "p95": 0.32220000000000004}, {"after": 1613166, "again": 15.290099999999999, "bytes": 2008166, "clean": 11.939200000000001, "reopen": 12.9417, "total": 269.21250000000003, "p50": 0.2565, "p95": 0.3356}]}
+{"mode": "small", "test": "partial", "samples": ["verify-prev", "verify-prev", "verify-prev"]}
+{"mode": "small", "test": "committed", "samples": ["verify-all", "verify-all", "verify-all"]}
+{"mode": "small", "test": "maintenance", "samples": ["verify-prev", "verify-prev", "verify-prev"]}
+{"mode": "small", "test": "truncate", "samples": ["verify-prev", "verify-prev", "verify-prev"]}
+{"mode": "small", "test": "flip", "samples": ["verify-prev", "verify-prev", "verify-prev"]}
+{"mode": "small", "test": "stress", "samples": [{"after": 10608640, "again": 1.9694, "bytes": 11743232, "clean": 92.1866, "reopen": 2.0036, "total": 480.6759, "p50": 0.4374, "p95": 0.6177}, {"after": 10608640, "again": 1.6367, "bytes": 11743232, "clean": 95.4499, "reopen": 1.838, "total": 486.77160000000003, "p50": 0.44235, "p95": 0.6249}, {"after": 10608640, "again": 1.8734, "bytes": 11743232, "clean": 99.3844, "reopen": 1.8474, "total": 677.5847, "p50": 0.45155, "p95": 0.6778}]}

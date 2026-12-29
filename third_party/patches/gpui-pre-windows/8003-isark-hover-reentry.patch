@@ -1,0 +1,28 @@
+Isark: deliver the first client mouse move on re-entry even at the previous coordinates.
+
+diff --git a/src/events.rs b/src/events.rs
+index c80ae9793874255ecd7449817d5c87ec10113bb8..c02aca2f822a8310cb990f7b889c14d99969f739 100644
+--- a/src/events.rs
++++ b/src/events.rs
+@@ -441,6 +441,9 @@ impl WindowsWindowInner {
+     }
+
+     fn handle_mouse_move_msg(&self, handle: HWND, lparam: LPARAM, wparam: WPARAM) -> Option<isize> {
++        // A real entry can have the same coordinates as the last move before
++        // WM_MOUSELEAVE (e.g. another window uncovered a stationary pointer).
++        let was_hovered = self.state.hovered.get();
+         self.start_tracking_mouse(handle, TME_LEAVE);
+         self.restore_cursor_after_hide();
+
+@@ -479,8 +482,9 @@ impl WindowsWindowInner {
+         // Suppress synthetic WM_MOUSEMOVE events that Windows fires when a window
+         // repaints under the cursor (e.g. command palette opening). These are not
+         // real mouse movements and should not move the editor cursor or clobber
+-        // selections. A real move always has a different position OR a button held.
+-        if pressed_button.is_none() && new_position == self.state.mouse_position.get() {
++        // selections. Only deduplicate within one uninterrupted hover.
++        if was_hovered && pressed_button.is_none() && new_position == self.state.mouse_position.get()
++        {
+             return Some(1);
+         }
+         self.state.mouse_position.set(new_position);

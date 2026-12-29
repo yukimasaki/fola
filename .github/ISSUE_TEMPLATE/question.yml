@@ -1,0 +1,19 @@
+name: 使い方の質問 / Usage question
+description: Fluttoの操作や設定について質問します。 / Ask about using Flutto.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        この質問は公開されます。個人情報や実際のパスは伏せてください。
+        Questions are public. Remove personal information and real paths.
+        [脆弱性の非公開報告 / Report vulnerabilities privately](https://github.com/shibukawa-pc/Flutto/security/policy)
+  - type: textarea
+    id: question
+    attributes:
+      label: やりたいことと試した操作 / Goal and steps tried
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Flutto と Windows のバージョン / Flutto and Windows versions
