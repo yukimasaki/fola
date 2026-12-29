@@ -67,6 +67,32 @@ pub(super) fn tab_double_click(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> 
     )
 }
 
+/// What a middle click on a tab does (#23). Closing is the default, as before.
+pub(super) fn tab_middle_click_options()
+-> [(crate::settings::TabMiddleClick, Cow<'static, str>); 3] {
+    use crate::settings::TabMiddleClick;
+    [
+        (TabMiddleClick::Close, t!("sidebar.close_tab")),
+        (TabMiddleClick::Duplicate, t!("sidebar.duplicate_tab")),
+        (TabMiddleClick::None, t!("xt.do_nothing")),
+    ]
+}
+
+pub(super) fn tab_middle_click(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> AnyElement {
+    card(
+        Icon::TabOpen,
+        t!("settings.tab_middle_click"),
+        None,
+        choice(
+            "tab-middle-click",
+            &tab_middle_click_options(),
+            p.s.tab_middle_click,
+            |s, v| s.tab_middle_click = v,
+            p.ui,
+        ),
+    )
+}
+
 pub(super) fn group_children(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> AnyElement {
     card(
         Icon::TabOpen,

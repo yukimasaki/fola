@@ -3793,6 +3793,22 @@ settings.middle_click_ctrl:
   it: Ctrl + clic centrale fa il contrario.
   pl: Ctrl + środkowy przycisk myszy działa odwrotnie.
   uk: Ctrl + середня кнопка миші діє навпаки.
+settings.tab_middle_click:
+  en: "Middle click on a tab"
+  ja: "タブをミドルクリックしたときの動作"
+  zh-TW: "中鍵點擊分頁時的行為"
+  zh-CN: "中键点击标签页时的行为"
+  de: "Aktion bei Mittelklick auf einen Tab"
+  es: "Acción al hacer clic central en una pestaña"
+  pt-BR: "Ação ao clicar com o botão do meio em uma aba"
+  ru: "Действие при среднем клике по вкладке"
+  fr: "Action lors d'un clic central sur un onglet"
+  ko: "탭을 가운데 클릭했을 때 동작"
+  th: "การทำงานเมื่อคลิกกลางบนแท็บ"
+  vi: "Hành động khi nhấp chuột giữa vào thẻ"
+  it: "Azione al clic centrale su una scheda"
+  pl: "Działanie przy środkowym kliknięciu karty"
+  uk: "Дія під час середнього кліку по вкладці"
 settings.one_tab_per_folder:
   en: One tab per folder
   zh-TW: 每個資料夾只開一個分頁

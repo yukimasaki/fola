@@ -619,6 +619,16 @@ impl From<TabDoubleClick> for serde_json::Value {
     }
 }
 
+/// What a middle click on a tab does (#23). Closing stays the default, so existing tab clicks
+/// behave as before until the user chooses otherwise.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum TabMiddleClick {
+    #[default]
+    Close,
+    Duplicate,
+    None,
+}
 
 /// What a pane of a saved tab was searched for: the conditions only, never what was found, which
 /// the search finds again once the tab is shown.
@@ -1331,6 +1341,8 @@ pub(crate) struct Settings {
     pub(crate) show_top_pin: bool,
     pub(crate) remember_top: bool,
     pub(crate) middle_click_foreground: bool,
+    /// What a middle click on a tab does (#23).
+    pub(crate) tab_middle_click: TabMiddleClick,
     pub(crate) group_children: bool,
     pub(crate) group_duplicates: bool,
     /// Opening a folder in a new tab switches to a tab already showing it instead.
@@ -1886,6 +1898,7 @@ impl Default for Settings {
             show_top_pin: true,
             remember_top: false,
             middle_click_foreground: false,
+            tab_middle_click: TabMiddleClick::default(),
             group_children: true,
             group_duplicates: false,
             one_tab_per_folder: true,

@@ -689,8 +689,8 @@ impl Sidebar {
             }))
     }
 
-    /// What a press on tab `ix` does, wherever on it: go to it, close it (middle button) or open
-    /// its menu.
+    /// What a press on tab `ix` does, wherever on it: go to it, what `tab_middle_click` says
+    /// (middle button), or open its menu.
     fn tab_presses(&self, ix: usize, el: Stateful<Div>) -> Stateful<Div> {
         el.on_click(self.on_window(move |this, e: &ClickEvent, window, cx| {
             this.tab_clicked(ix, None, e.click_count(), window, cx);
@@ -698,10 +698,7 @@ impl Sidebar {
         .on_mouse_down(
             MouseButton::Middle,
             self.on_window(move |this, _: &MouseDownEvent, window, cx| {
-                // Pinned tabs don't close by accident; unpin first.
-                if !this.tabs.get(ix).is_some_and(|t| t.pinned) {
-                    this.close_tab_with_mouse(ix, window, cx);
-                }
+                this.tab_middle_click(ix, window, cx);
             }),
         )
         .on_mouse_down(
@@ -940,10 +937,7 @@ impl Sidebar {
                 self.on_window(move |this, _: &MouseDownEvent, window, cx| {
                     this.cancel_tab_hover(cx);
                     cx.stop_propagation();
-                    // Pinned tabs don't close by accident; unpin first.
-                    if !this.tabs.get(ix).is_some_and(|t| t.pinned) {
-                        this.close_tab_with_mouse(ix, window, cx);
-                    }
+                    this.tab_middle_click(ix, window, cx);
                 }),
             )
             .on_mouse_down(
