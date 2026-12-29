@@ -263,6 +263,33 @@ pub(crate) enum NavPlace {
     PaneBar,
 }
 
+/// Where the Favorites button is drawn ([`crate::layout::Item::FavoritesButton`]). Hidden as
+/// built so existing windows keep their arrangement; shown again from "Show hidden items" or the
+/// layout editor.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum FavoritesButtonPlace {
+    #[default]
+    Hidden,
+    SidebarTop,
+    PaneBar,
+    PaneActions,
+    PaneTools,
+    Sidebar,
+}
+
+impl FavoritesButtonPlace {
+    /// The region the button belongs to while it is shown.
+    pub(crate) const fn region(self) -> Option<crate::layout::Region> {
+        match self {
+            Self::Hidden | Self::SidebarTop | Self::PaneBar => None,
+            Self::PaneActions => Some(crate::layout::Region::PaneActions),
+            Self::PaneTools => Some(crate::layout::Region::PaneTools),
+            Self::Sidebar => Some(crate::layout::Region::Sidebar),
+        }
+    }
+}
+
 /// Where the tab strip is drawn while the tabs are on top ([`TabLayout::Horizontal`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1463,6 +1490,8 @@ pub(crate) struct Settings {
     pub(crate) nav_sidebar_top: Vec<String>,
     /// The navigation group's buttons at the start of each pane's bar, in their order.
     pub(crate) nav_pane_bar: Vec<String>,
+    /// Where the Favorites button is drawn; `Hidden` until the user shows it.
+    pub(crate) favorites_button: FavoritesButtonPlace,
     /// The layout editor has shown, once, the tip on how it works (`workspace/edit_layout.rs`).
     pub(crate) layout_tip_seen: bool,
     pub(crate) accent: Accent,
@@ -1947,6 +1976,7 @@ impl Default for Settings {
             nav_hidden: Vec::new(),
             nav_sidebar_top: Vec::new(),
             nav_pane_bar: Vec::new(),
+            favorites_button: FavoritesButtonPlace::default(),
             layout_tip_seen: false,
             font: String::new(),
             font_fallback: String::new(),

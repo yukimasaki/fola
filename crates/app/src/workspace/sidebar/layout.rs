@@ -433,6 +433,44 @@ impl Sidebar {
                         items.push(hidden_section_row(Item::Network));
                     }
                 }
+                Item::FavoritesButton => {
+                    if rule {
+                        items.push(section_rule("favorites-button"));
+                    }
+                    items.push(
+                        crate::layout::marks::mark(
+                            div(),
+                            crate::layout::marks::Mark::Item(*section),
+                        )
+                            .debug_selector(|| "favorites-button-row".to_owned())
+                            .flex_none()
+                            .h(theme::h_row_side())
+                            .mx(theme::s_8())
+                            .px(theme::s_8())
+                            .flex()
+                            .items_center()
+                            .gap(theme::s_8())
+                            .rounded(theme::r_8())
+                            .cursor_pointer()
+                            .hover(|d| d.bg(theme::wash()))
+                            .on_click(self.on_window(|this, _: &ClickEvent, window, cx| {
+                                this.open_favorites_popup(window.mouse_position(), window, cx);
+                            }))
+                            .child(
+                                gpui::svg()
+                                    .path(Icon::Pin.path())
+                                    .flex_none()
+                                    .size(theme::icon())
+                                    .text_color(theme::text_muted()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(theme::fs_13())
+                                    .child(Item::FavoritesButton.name()),
+                            )
+                            .into_any_element(),
+                    );
+                }
                 _ => {}
             }
             if items.len() > drawn_before {

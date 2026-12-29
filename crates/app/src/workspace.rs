@@ -35,6 +35,7 @@ mod dialogs;
 mod drag_watch;
 mod edit_layout;
 mod events;
+mod favorites_popup;
 mod follow_rename;
 mod fresh;
 mod grain;
@@ -473,6 +474,8 @@ pub(crate) struct Workspace {
     tools: tab_tools::TabTools,
     closed: Vec<tabs::ClosedTab>,
     history_menu: Option<history::Menu>,
+    /// The Favorites button's popup while open (`favorites_popup.rs`).
+    favorites_popup: Option<favorites_popup::Popup>,
     /// The sidebar's own state: trees, menu, scrolling, keyboard, peek (`sidebar.rs` keeps it).
     sidebar: Entity<sidebar::Sidebar>,
     /// The window's small menu while open: a heading's or a bar's, a tab's, or the
@@ -871,6 +874,7 @@ impl Workspace {
             tools: tab_tools::TabTools::default(),
             closed: Vec::new(),
             history_menu: None,
+            favorites_popup: None,
             services,
             tabs: Vec::new(),
             active: 0,

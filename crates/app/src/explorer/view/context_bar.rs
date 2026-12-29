@@ -29,7 +29,7 @@ use super::super::{
     OpenSelected, PasteFiles, RenameFile, TakesDrops as _, ViewColumns, ViewDetails, ViewMode,
 };
 use super::Tone;
-use super::buttons::{vertical_divider, view_segment as segment};
+use super::buttons::{favorites_button, vertical_divider, view_segment as segment};
 use super::cells::lists_shares;
 use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
@@ -352,6 +352,9 @@ impl Explorer {
                     let button = new_folder_button(compact, cx);
                     buttons.push(self.bar_item(Item::NewFolder, button, cx));
                 }
+                Item::FavoritesButton => {
+                    buttons.push(self.bar_item(Item::FavoritesButton, favorites_button(cx), cx));
+                }
                 _ => {}
             }
         }
@@ -419,6 +422,9 @@ impl Explorer {
                 Item::Preview if shown => {
                     let preview = preview_button(self.display.preview_pane, cx);
                     tools.push(self.bar_item(Item::Preview, preview, cx));
+                }
+                Item::FavoritesButton if shown => {
+                    tools.push(self.bar_item(Item::FavoritesButton, favorites_button(cx), cx));
                 }
                 Item::Split if shown => {
                     let pane = cx.entity().downgrade();
@@ -578,6 +584,8 @@ impl Explorer {
                 ) {
                     row = row.child(self.bar_item(Item::Peer, peer, cx));
                 }
+            } else if *item == Item::FavoritesButton {
+                row = row.child(self.bar_item(*item, favorites_button(cx), cx));
             } else if let Some(button) = Act::of(*item)
                 .filter(|act| shows(*act))
                 .and_then(|act| self.selection_button(act, cx))

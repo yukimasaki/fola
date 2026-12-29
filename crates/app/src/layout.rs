@@ -38,7 +38,7 @@ use std::cell::RefCell;
 use rust_i18n::t;
 
 use crate::key_reorder::KeyMove;
-use crate::settings::{NavPlace, Settings, SidebarSection, TabStripPlace};
+use crate::settings::{FavoritesButtonPlace, NavPlace, Settings, SidebarSection, TabStripPlace};
 
 pub(crate) mod marks;
 pub(crate) mod places;
@@ -119,6 +119,8 @@ pub(crate) enum Item {
     Network,
     /// The vertical tabs (with the tabs on top, the sidebar has none).
     Tabs,
+    /// The button that opens the favorites popup, wherever the user put it.
+    FavoritesButton,
 }
 
 impl Region {
@@ -204,7 +206,7 @@ impl Area {
 
 impl Item {
     /// Every item.
-    pub(crate) const ALL: [Self; 26] = [
+    pub(crate) const ALL: [Self; 27] = [
         Self::Back,
         Self::Forward,
         Self::Refresh,
@@ -231,6 +233,7 @@ impl Item {
         Self::ThisPc,
         Self::Network,
         Self::Tabs,
+        Self::FavoritesButton,
     ];
 
     /// Its stable key in the settings.
@@ -262,15 +265,20 @@ impl Item {
             Self::ThisPc => "this_pc",
             Self::Network => "network",
             Self::Tabs => "tabs",
+            Self::FavoritesButton => "favorites_button",
         }
     }
 
     /// The region it is in.
     pub(crate) const fn region(self) -> Region {
         match self {
-            Self::Back | Self::Forward | Self::Refresh | Self::EditLayout | Self::SidebarToggle => {
-                Region::Nav
-            }
+            Self::Back
+            | Self::Forward
+            | Self::Refresh
+            | Self::EditLayout
+            | Self::SidebarToggle
+            // Its region depends on `Settings::favorites_button`; see `region_of`.
+            | Self::FavoritesButton => Region::Nav,
             Self::Paste
             | Self::NewFolder
             | Self::Peer
@@ -289,6 +297,35 @@ impl Item {
             | Self::ThisPc
             | Self::Network
             | Self::Tabs => Region::Sidebar,
+        }
+    }
+
+    /// The region `item` is in now. The Favorites button's region follows its saved place.
+    pub(crate) const fn region_of(self, s: &Settings) -> Region {
+        match self {
+            Self::FavoritesButton => match s.favorites_button.region() {
+                Some(region) => region,
+                None => Region::Nav,
+            },
+            _ => self.region(),
+        }
+    }
+
+    /// The area `item` belongs to now, for its menus and screen reader announcements.
+    pub(crate) const fn area_of(self, s: &Settings) -> Area {
+        match self {
+            Self::FavoritesButton => match s.favorites_button {
+                FavoritesButtonPlace::Hidden | FavoritesButtonPlace::SidebarTop => Area::Nav,
+                FavoritesButtonPlace::PaneBar
+                | FavoritesButtonPlace::PaneActions
+                | FavoritesButtonPlace::PaneTools => Area::PaneBar,
+                FavoritesButtonPlace::Sidebar => Area::Sidebar,
+            },
+            _ => match self.region() {
+                Region::Nav => Area::Nav,
+                Region::PaneActions | Region::PaneTools => Area::PaneBar,
+                Region::Sidebar => Area::Sidebar,
+            },
         }
     }
 
@@ -336,6 +373,7 @@ impl Item {
             Self::ThisPc => t!("sidebar.this_pc"),
             Self::Network => t!("sidebar.network"),
             Self::Tabs => t!("sidebar.tabs"),
+            Self::FavoritesButton => t!("layout.favorites_button"),
         }
     }
 
@@ -388,6 +426,7 @@ impl Item {
             "toggle-compare" => Self::Compare,
             "toggle-preview" => Self::Preview,
             "toggle-split" => Self::Split,
+            "favorites-button" => Self::FavoritesButton,
             _ => return None,
         })
     }
@@ -439,31 +478,46 @@ thread_local! {
     static ORDERS: RefCell<Vec<KnownOrder>> = const { RefCell::new(Vec::new()) };
 }
 
-/// A region, its stored order and the items it works out to.
-type KnownOrder = (Region, Vec<String>, Vec<Item>);
+/// A region, its stored order, where the Favorites button is, and the items it works out to.
+type KnownOrder = (Region, Vec<String>, FavoritesButtonPlace, Vec<Item>);
 
-/// The items of `region` in the order arranged.
+/// The items of `region` in the order arranged, with the Favorites button at its end when placed
+/// in this region.
 pub(crate) fn order(region: Region, s: &Settings) -> Vec<Item> {
     let stored = stored(region, s);
-    if stored.is_empty() {
-        return region.items().to_vec();
+    let place = s.favorites_button;
+    let mut items = if stored.is_empty() {
+        region.items().to_vec()
+    } else {
+        ORDERS.with_borrow_mut(|cache| {
+            if let Some((_, _, seen_place, items)) = cache
+                .iter()
+                .find(|(r, seen, p, _)| *r == region && seen.as_slice() == stored && *p == place)
+            {
+                return items.clone();
+            }
+            let items = resolve(region.items(), stored);
+            cache.retain(|(r, ..)| *r != region);
+            cache.push((region, stored.to_vec(), place, items.clone()));
+            items
+        })
+    };
+    if Item::FavoritesButton.region_of(s) == region {
+        items.push(Item::FavoritesButton);
     }
-    ORDERS.with_borrow_mut(|cache| {
-        if let Some((_, _, items)) = cache
-            .iter()
-            .find(|(r, seen, _)| *r == region && seen.as_slice() == stored)
-        {
-            return items.clone();
-        }
-        let items = resolve(region.items(), stored);
-        cache.retain(|(r, ..)| *r != region);
-        cache.push((region, stored.to_vec(), items.clone()));
-        items
-    })
+    items
 }
 
 /// Saves `order` as the order of `region`, nothing while it is the built-in one.
 fn store(s: &mut Settings, region: Region, order: &[Item]) {
+    // The Favorites button's place lives in its own setting, never in the region's stored keys.
+    let clean = |items: &[Item]| -> Vec<Item> {
+        items
+            .iter()
+            .copied()
+            .filter(|i| *i != Item::FavoritesButton)
+            .collect()
+    };
     let keys =
         |items: &[Item]| -> Vec<String> { items.iter().map(|i| i.key().to_owned()).collect() };
     match region {
@@ -471,12 +525,13 @@ fn store(s: &mut Settings, region: Region, order: &[Item]) {
         Region::Sidebar => {
             let foot = self::foot(s);
             // Where the ones in the bottom row stand among the sections isn't seen.
-            let seen = |i: &&Item| !foot.contains(i);
+            let seen = |i: &&Item| !foot.contains(i) && **i != Item::FavoritesButton;
             let built_in = region.items().iter().filter(seen);
+            let order = clean(order);
             s.sidebar_order = if order.iter().filter(seen).eq(built_in) {
                 Vec::new()
             } else {
-                keys(order)
+                keys(&order)
             };
             // Moving a section of the list moves none in or out of the bottom row.
             if self::foot(s) != foot {
@@ -485,9 +540,9 @@ fn store(s: &mut Settings, region: Region, order: &[Item]) {
         }
         Region::PaneActions | Region::PaneTools => {
             let (actions, tools) = if region == Region::PaneActions {
-                (order.to_vec(), self::order(Region::PaneTools, s))
+                (clean(order), clean(&self::order(Region::PaneTools, s)))
             } else {
-                (self::order(Region::PaneActions, s), order.to_vec())
+                (clean(&self::order(Region::PaneActions, s)), clean(order))
             };
             let builtin =
                 actions == Region::PaneActions.items() && tools == Region::PaneTools.items();
@@ -560,6 +615,9 @@ pub(crate) fn move_foot(s: &mut Settings, item: Item, to_foot: bool) -> bool {
 
 /// Whether `item` was taken off.
 pub(crate) fn is_hidden(item: Item, s: &Settings) -> bool {
+    if item == Item::FavoritesButton {
+        return s.favorites_button == FavoritesButtonPlace::Hidden;
+    }
     if item == Item::Open
         && !s.top_ui.show_open
         && crate::plugins::TAB_LAYOUT.enabled(s)
@@ -590,7 +648,7 @@ pub(crate) fn nav_order(place: NavPlace, s: &Settings) -> Vec<Item> {
             pane.push(item);
         }
     }
-    match place {
+    let mut items = match place {
         NavPlace::PaneBar => pane,
         NavPlace::SidebarTop => {
             let rest: Vec<Item> = builtin
@@ -600,7 +658,16 @@ pub(crate) fn nav_order(place: NavPlace, s: &Settings) -> Vec<Item> {
                 .collect();
             resolve(&rest, &s.nav_sidebar_top)
         }
+    };
+    if s.favorites_button
+        == match place {
+            NavPlace::PaneBar => FavoritesButtonPlace::PaneBar,
+            NavPlace::SidebarTop => FavoritesButtonPlace::SidebarTop,
+        }
+    {
+        items.push(Item::FavoritesButton);
     }
+    items
 }
 
 /// Where `item` of the navigation group is drawn.
@@ -628,7 +695,11 @@ pub(crate) fn move_nav(
     place: NavPlace,
     before: Option<Item>,
 ) -> bool {
-    if item.region() != Region::Nav || !item.orderable() || before == Some(item) {
+    if item == Item::FavoritesButton
+        || item.region() != Region::Nav
+        || !item.orderable()
+        || before == Some(item)
+    {
         return false;
     }
     let was = (
@@ -678,6 +749,14 @@ pub(crate) fn put_nav_at(s: &mut Settings, place: NavPlace) {
 /// Takes `item` off (`true`) or puts it back. Items that can't be hidden stay.
 pub(crate) fn set_hidden(s: &mut Settings, item: Item, hidden: bool) {
     if hidden && !item.hideable() {
+        return;
+    }
+    if item == Item::FavoritesButton {
+        s.favorites_button = if hidden {
+            FavoritesButtonPlace::Hidden
+        } else {
+            FavoritesButtonPlace::PaneTools
+        };
         return;
     }
     if item == Item::Open {
@@ -730,6 +809,11 @@ pub(crate) fn move_to(
     if !item.orderable() {
         return None;
     }
+    if item == Item::FavoritesButton {
+        let target = favorites_place_for(s, shown.get(place).copied());
+        return place_favorites_button(s, target)
+            .then_some((place.min(shown.len().saturating_sub(1)), shown.len()));
+    }
     let at = shown.iter().position(|i| *i == item)?;
     if place == at || place >= shown.len() {
         return None;
@@ -755,6 +839,32 @@ pub(crate) fn move_to(
     order.insert(if place > at { beside + 1 } else { beside }, item);
     store(s, region, &order);
     Some((place, shown.len()))
+}
+
+/// Puts the Favorites button at `place`; returns whether anything changed.
+pub(crate) fn place_favorites_button(s: &mut Settings, place: FavoritesButtonPlace) -> bool {
+    if s.favorites_button == place {
+        return false;
+    }
+    s.favorites_button = place;
+    true
+}
+
+/// The place for the Favorites button that lands on `other` (or stays where it is at an end).
+fn favorites_place_for(s: &Settings, other: Option<Item>) -> FavoritesButtonPlace {
+    match other {
+        Some(item) if item.region() == Region::Nav => match nav_item_place(item, s) {
+            NavPlace::PaneBar => FavoritesButtonPlace::PaneBar,
+            NavPlace::SidebarTop => FavoritesButtonPlace::SidebarTop,
+        },
+        Some(item) => match item.region() {
+            Region::PaneActions => FavoritesButtonPlace::PaneActions,
+            Region::PaneTools => FavoritesButtonPlace::PaneTools,
+            Region::Sidebar => FavoritesButtonPlace::Sidebar,
+            Region::Nav => FavoritesButtonPlace::SidebarTop,
+        },
+        None => s.favorites_button,
+    }
 }
 
 /// What screen readers are told once `item` moved to `place` of `count`: "Network, 3 of 5".
@@ -790,18 +900,30 @@ pub(crate) fn hidden_text(item: Item, hidden: bool) -> String {
 
 /// The items of `area` taken off, in their order (the Shelf after the favorites).
 pub(crate) fn hidden_items(area: Area, s: &Settings) -> Vec<Item> {
-    area.hideable().filter(|item| is_hidden(*item, s)).collect()
+    let mut items: Vec<Item> = area.hideable().filter(|item| is_hidden(*item, s)).collect();
+    if is_hidden(Item::FavoritesButton, s) && Item::FavoritesButton.area_of(s) == area {
+        items.push(Item::FavoritesButton);
+    }
+    items
 }
 
 /// Whether `area` is arranged as built in: nothing moved, nothing hidden.
 pub(crate) fn is_builtin(area: Area, s: &Settings) -> bool {
+    let favorites_changed = s.favorites_button != FavoritesButtonPlace::Hidden
+        && Item::FavoritesButton.area_of(s) == area;
     match area {
         Area::Nav => {
-            s.nav_hidden.is_empty() && s.nav_sidebar_top.is_empty() && s.nav_pane_bar.is_empty()
+            !favorites_changed
+                && s.nav_hidden.is_empty()
+                && s.nav_sidebar_top.is_empty()
+                && s.nav_pane_bar.is_empty()
         }
-        Area::PaneBar => s.pane_bar_order.is_empty() && s.pane_bar_hidden.is_empty(),
+        Area::PaneBar => {
+            !favorites_changed && s.pane_bar_order.is_empty() && s.pane_bar_hidden.is_empty()
+        }
         Area::Sidebar => {
-            s.sidebar_order.is_empty()
+            !favorites_changed
+                && s.sidebar_order.is_empty()
                 && s.sidebar_foot.is_none()
                 && s.hidden_sections.is_empty()
                 && s.hidden_places.is_empty()
@@ -829,11 +951,14 @@ pub(crate) struct Saved {
     places: Vec<std::path::PathBuf>,
     /// The order of its places (`Settings::place_order`).
     place_order: Vec<std::path::PathBuf>,
+    /// Where the Favorites button was (`Settings::favorites_button`).
+    favorites_button: FavoritesButtonPlace,
 }
 
 impl Saved {
     /// Puts the area back as it was.
     pub(crate) fn restore(&self, s: &mut Settings) {
+        s.favorites_button = self.favorites_button;
         match self.area {
             Area::Nav => {
                 s.nav_hidden.clone_from(&self.hidden);
@@ -871,6 +996,7 @@ pub(crate) fn reset(s: &mut Settings, area: Area) -> Saved {
         foot: None,
         places: Vec::new(),
         place_order: Vec::new(),
+        favorites_button: FavoritesButtonPlace::default(),
     }
     .restore(s);
     saved
@@ -914,6 +1040,7 @@ fn save(s: &Settings, area: Area) -> Saved {
         } else {
             Vec::new()
         },
+        favorites_button: s.favorites_button,
     }
 }
 
@@ -1037,7 +1164,7 @@ mod tests {
                 1,
                 "{item:?}"
             );
-            if item.orderable() {
+            if item.orderable() && item != Item::FavoritesButton {
                 assert!(item.region().items().contains(&item), "{item:?}");
             }
         }
@@ -1522,6 +1649,56 @@ mod tests {
         saved.restore(&mut s);
         sidebar.restore(&mut s);
         nav.restore(&mut s);
+        assert_eq!(s, before);
+    }
+
+    /// The Favorites button is hidden as built, shows in the place chosen, never enters the
+    /// region's stored keys, and comes back with a snapshot and a reset.
+    #[test]
+    fn the_favorites_button_has_its_own_place() {
+        let mut s = Settings::default();
+        assert!(is_hidden(Item::FavoritesButton, &s));
+        assert_eq!(hidden_items(Area::Nav, &s), [Item::FavoritesButton]);
+        assert!(is_builtin(Area::Nav, &s));
+        assert!(!order(Region::PaneTools, &s).contains(&Item::FavoritesButton));
+
+        set_hidden(&mut s, Item::FavoritesButton, false);
+        assert_eq!(s.favorites_button, FavoritesButtonPlace::PaneTools);
+        assert_eq!(
+            order(Region::PaneTools, &s).last(),
+            Some(&Item::FavoritesButton)
+        );
+        assert!(!s.pane_bar_order.contains(&"favorites_button".to_owned()));
+        assert!(!is_builtin(Area::PaneBar, &s));
+        assert!(is_builtin(Area::Nav, &s), "the other areas stay as built");
+        assert_eq!(hidden_items(Area::PaneBar, &s), Vec::<Item>::new());
+
+        // Moving one of its neighbours keeps the favorites button out of the stored order.
+        let shown = order(Region::PaneTools, &s);
+        move_among(&mut s, Item::Split, &shown, KeyMove::First).expect("moves");
+        assert!(!s.pane_bar_order.contains(&"favorites_button".to_owned()));
+        assert_eq!(
+            order(Region::PaneTools, &s).last(),
+            Some(&Item::FavoritesButton)
+        );
+
+        let before = s.clone();
+        let snapshot = Snapshot::of(&s);
+        assert!(place_favorites_button(
+            &mut s,
+            FavoritesButtonPlace::SidebarTop
+        ));
+        assert_eq!(
+            nav_at(NavPlace::SidebarTop, &s).last(),
+            Some(&Item::FavoritesButton)
+        );
+        snapshot.restore(&mut s);
+        assert_eq!(s, before);
+
+        let saved = reset_all(&mut s);
+        assert!(is_hidden(Item::FavoritesButton, &s));
+        assert!(is_all_builtin(&s));
+        saved.restore(&mut s);
         assert_eq!(s, before);
     }
 }

@@ -389,7 +389,14 @@ impl Render for Workspace {
             }))
             .capture_key_down(cx.listener(|this,e:&gpui::KeyDownEvent,_,cx|{
                 if !this.tools.keys || this.menu.is_some(){return}
-                if e.keystroke.key=="escape"{this.clear_selection(cx);cx.stop_propagation();}
+                if e.keystroke.key=="escape"{
+                    if this.favorites_popup.is_some() {
+                        this.dismiss_favorites_popup(cx);
+                    } else {
+                        this.clear_selection(cx);
+                    }
+                    cx.stop_propagation();
+                }
                 if e.keystroke.key=="a" && e.keystroke.modifiers.control{
                     this.tools.selected=this.tabs.iter().map(|t|t.id).collect();cx.stop_propagation();cx.notify();
                 }
@@ -398,6 +405,7 @@ impl Render for Workspace {
             .children(self.picker_bar(cx))
             .children(self.group_panel(window,cx))
             .children(self.history_popup(window,cx))
+            .children(self.favorites_popup(window,cx))
             .child(Self::watch_pointer_exit(cx))
             .children(self.render_split_drop_zone(cx))
             // Horizontal tabs: the pin zone floats under the start of the strip, where the pinned

@@ -69,7 +69,9 @@ use crate::key_reorder::KeyMove;
 use crate::layout::marks::{self, Mark, Marks};
 use crate::layout::{self, Item, Region, Snapshot};
 use crate::reorder::Reorder;
-use crate::settings::{NavPlace, Settings, SettingsStore, TabLayout, TabStripPlace};
+use crate::settings::{
+    FavoritesButtonPlace, NavPlace, Settings, SettingsStore, TabLayout, TabStripPlace,
+};
 use crate::theme::{self, UiFont as _};
 
 mod places;
@@ -102,6 +104,7 @@ pub(in crate::workspace) const fn item_icon(item: Item) -> Icon {
         Item::ThisPc => Icon::Drive,
         Item::Network => Icon::NetDrive,
         Item::Tabs => Icon::TabsSide,
+        Item::FavoritesButton => Icon::Pin,
     }
 }
 
@@ -609,6 +612,10 @@ fn on_pane_bar(target: Target) -> bool {
 
 /// Whether `target` takes `item`: what a drag over it lights up for.
 fn takes(target: Target, item: Item) -> bool {
+    // The Favorites button can be put in any region, or hidden in the bin.
+    if item == Item::FavoritesButton {
+        return true;
+    }
     // The sidebar's button stays where it is: only the bin takes it.
     let nav = item.region() == Region::Nav && item.orderable();
     if nav && on_pane_bar(target) {
@@ -628,6 +635,33 @@ fn takes(target: Target, item: Item) -> bool {
 /// region is where the drag left it. What screen readers are told, or `None` when nothing
 /// changed.
 fn land(s: &mut Settings, target: Target, item: Item, scene: Scene) -> Option<String> {
+    if item == Item::FavoritesButton {
+        if matches!(target, Target::Tray) {
+            if layout::is_hidden(item, s) {
+                return None;
+            }
+            layout::set_hidden(s, item, true);
+            return Some(layout::hidden_text(item, true));
+        }
+        let place = match target {
+            Target::Nav(NavPlace::SidebarTop) => FavoritesButtonPlace::SidebarTop,
+            Target::Nav(NavPlace::PaneBar) => FavoritesButtonPlace::PaneBar,
+            Target::Foot => return None,
+            Target::Region(Region::PaneActions) => FavoritesButtonPlace::PaneActions,
+            Target::Region(Region::PaneTools) => FavoritesButtonPlace::PaneTools,
+            Target::Region(Region::Sidebar) => FavoritesButtonPlace::Sidebar,
+            Target::Region(Region::Nav) => FavoritesButtonPlace::SidebarTop,
+            Target::Item(other) => match other.region() {
+                Region::Nav => FavoritesButtonPlace::SidebarTop,
+                Region::PaneActions => FavoritesButtonPlace::PaneActions,
+                Region::PaneTools => FavoritesButtonPlace::PaneTools,
+                Region::Sidebar => FavoritesButtonPlace::Sidebar,
+            },
+            Target::Tray => return None,
+        };
+        return layout::place_favorites_button(s, place)
+            .then(|| layout::hidden_text(item, false));
+    }
     let nav = item.region() == Region::Nav && item.orderable();
     if nav && on_pane_bar(target) {
         return place_nav(s, item, NavPlace::PaneBar, None);

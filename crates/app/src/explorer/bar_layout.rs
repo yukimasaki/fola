@@ -16,7 +16,7 @@ use gpui::{
 };
 use rust_i18n::t;
 
-use super::view::buttons::{ghost_button, ghost_button_signal};
+use super::view::buttons::{favorites_button, ghost_button, ghost_button_signal};
 use super::{Explorer, ExplorerEvent, GoBack, GoForward, Refresh};
 use crate::assets::Icon;
 use crate::key_reorder::KeyMove;
@@ -122,7 +122,7 @@ impl Explorer {
         }
         let mut drawn = self.display.bar.nav_drawn(editing);
         if mode != 4 {
-            drawn.retain(|i| *i == Item::EditLayout);
+            drawn.retain(|i| *i == Item::EditLayout || *i == Item::FavoritesButton);
         }
         self.draw_nav(drawn, false, None, cx)
     }
@@ -221,6 +221,9 @@ impl Explorer {
                         ),
                         cx,
                     ),
+                    Item::FavoritesButton => {
+                        self.bar_item(Item::FavoritesButton, favorites_button(cx), cx)
+                    }
                     _ => self.bar_item(Item::EditLayout, edit_layout_button(), cx),
                 };
                 if self.display.bar.shows(item) {

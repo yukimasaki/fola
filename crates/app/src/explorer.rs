@@ -936,6 +936,10 @@ pub(crate) enum ExplorerEvent {
         back: bool,
         position: gpui::Point<Pixels>,
     },
+    /// Click on the Favorites button: the workspace opens the favorites popup at `position`.
+    FavoritesButton {
+        position: gpui::Point<Pixels>,
+    },
     /// This row of a menu of a place, or of a submenu of one of the window's own menus, was picked
     /// (`menu/side.rs`).
     SideMenu(MenuCommand),

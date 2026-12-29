@@ -7,7 +7,9 @@
 
 use rust_i18n::t;
 
-use gpui::{App, ClickEvent, SharedString, Window, WindowControlArea, div, prelude::*, px, svg};
+use gpui::{
+    App, ClickEvent, Context, SharedString, Window, WindowControlArea, div, prelude::*, px, svg,
+};
 
 use super::super::toolbar::ToolbarStop as _;
 use crate::a11y::A11yExt as _;
@@ -68,6 +70,21 @@ pub(crate) fn ghost_button(
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     ghost_button_turned(id, icon, 0., enabled, tip, on_click)
+}
+
+/// The Favorites button: opens the workspace's favorites popup at the pointer.
+pub(crate) fn favorites_button(cx: &mut Context<super::super::Explorer>) -> impl IntoElement {
+    ghost_button(
+        "favorites-button",
+        Icon::Pin,
+        true,
+        t!("layout.favorites_button"),
+        cx.listener(|_, _: &ClickEvent, window, cx| {
+            cx.emit(super::super::ExplorerEvent::FavoritesButton {
+                position: window.mouse_position(),
+            });
+        }),
+    )
 }
 
 /// [`ghost_button`] that tells the key doing the same (`keys`, as UI Automation's
