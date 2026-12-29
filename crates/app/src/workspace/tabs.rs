@@ -1009,6 +1009,21 @@ impl Workspace {
         self.tabs[at].group = group;
     }
 
+    /// Tab context menu "Duplicate in new window" (#27): opens this tab's folder in another
+    /// window, leaving this tab as it is. Pages (Home, Settings...) and off-disk locations have
+    /// no folder a new window can open, so they do nothing.
+    pub(crate) fn duplicate_tab_in_new_window(&self, ix: usize, cx: &App) {
+        let Some(path) = self
+            .tabs
+            .get(ix)
+            .and_then(|t| t.view().read(cx).display_path().map(Path::to_path_buf))
+            .filter(|path| !arke_core::site::off_disk(path))
+        else {
+            return;
+        };
+        crate::instance::open_new_window(Some(path));
+    }
+
     /// Tab context menu "Close other tabs": keeps only `keep`. Closed tabs can be restored with Ctrl+Shift+T.
     pub(crate) fn close_other_tabs(
         &mut self,

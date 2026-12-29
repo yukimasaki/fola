@@ -174,6 +174,12 @@ pub(crate) static COMMANDS: &[Command] = &[
         crate::workspace::DuplicateTab
     ),
     command!(
+        "duplicate_tab_in_new_window",
+        WORKSPACE,
+        [],
+        crate::workspace::DuplicateTabInNewWindow
+    ),
+    command!(
         "open_terminal",
         WORKSPACE,
         [],

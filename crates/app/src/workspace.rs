@@ -123,6 +123,8 @@ actions!(
         NewTab,
         /// Another tab on this tab's folder, next to it (the tab menu's "Duplicate", #632).
         DuplicateTab,
+        /// This tab's folder in another window, leaving this tab in place (#27).
+        DuplicateTabInNewWindow,
         /// A terminal in the current folder, as the menu's "Open in Terminal" with nothing
         /// selected (#632).
         OpenTerminal,

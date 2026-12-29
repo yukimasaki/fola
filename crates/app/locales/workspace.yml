@@ -854,6 +854,24 @@ sidebar.duplicate_tab:
   uk: Дублювати вкладку
   sk: Duplikovať kartu
   cs: Duplikovat kartu
+sidebar.duplicate_tab_new_window:
+  en: Duplicate in new window
+  zh-TW: 在新視窗複製分頁
+  zh-CN: 在新窗口中复制标签页
+  de: In neuem Fenster duplizieren
+  es: Duplicar en ventana nueva
+  pt-BR: Duplicar em nova janela
+  ja: 新しいウィンドウで複製
+  ru: "Дублировать в новом окне"
+  fr: "Dupliquer dans une nouvelle fenêtre"
+  ko: 새 창에서 복제
+  th: ทำซ้ำในหน้าต่างใหม่
+  vi: Nhân đôi trong cửa sổ mới
+  it: Duplica in una nuova finestra
+  pl: Duplikuj w nowym oknie
+  uk: Дублювати в новому вікні
+  sk: Duplikovať v novom okne
+  cs: Duplikovat v novém okně
 sidebar.close_other_tabs:
   en: Close other tabs
   zh-TW: 關閉其他分頁
@@ -2823,6 +2841,24 @@ cmd.duplicate_tab:
   uk: Дублювати вкладку
   sk: Duplikovať kartu
   cs: Duplikovat kartu
+cmd.duplicate_tab_in_new_window:
+  en: Duplicate in new window
+  zh-TW: 在新視窗複製分頁
+  zh-CN: 在新窗口中复制标签页
+  de: In neuem Fenster duplizieren
+  es: Duplicar en ventana nueva
+  pt-BR: Duplicar em nova janela
+  ja: 新しいウィンドウで複製
+  ru: "Дублировать в новом окне"
+  fr: "Dupliquer dans une nouvelle fenêtre"
+  ko: 새 창에서 복제
+  th: ทำซ้ำในหน้าต่างใหม่
+  vi: Nhân đôi trong cửa sổ mới
+  it: Duplica in una nuova finestra
+  pl: Duplikuj w nowym oknie
+  uk: Дублювати в новому вікні
+  sk: Duplikovať v novom okne
+  cs: Duplikovat v novém okně
 cmd.open_terminal:
   en: Open in Terminal
   zh-TW: 在終端機開啟
