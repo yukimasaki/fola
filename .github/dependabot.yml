@@ -5,6 +5,8 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # FOLA: 上流追従とのコンフリクトを避けるため定期 PR を停止
+    open-pull-requests-limit: 0
     commit-message:
       prefix: ci
   # cargo-deny catches known advisories; this keeps ordinary versions moving.
@@ -13,7 +15,8 @@ updates:
     directory: /
     schedule:
       interval: weekly
-    open-pull-requests-limit: 5
+    # FOLA: 上流追従とのコンフリクトを避けるため定期 PR を停止
+    open-pull-requests-limit: 0
     # Same wait as `global-min-publish-age` in .cargo/config.toml, which would refuse newer ones
     cooldown:
       default-days: 7
