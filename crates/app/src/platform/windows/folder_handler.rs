@@ -20,9 +20,10 @@ use crate::settings::SettingsStore;
 /// Whether the shell reaches Arke's folder-open COM class (`folder_com::works`).
 pub(crate) type ComCheck = Arc<dyn Fn() -> bool + Send + Sync>;
 
-// Arke and Flutto both remember the displaced shell commands. An Arke
-// command is a valid fallback only while Arke still opts in and its matching
-// per-user class is registered. Never change Arke's own backup or settings.
+// Arke, Flutto and FOLA all remember the displaced shell commands. A displaced
+// command is a valid fallback only while that other app still opts in and its
+// matching per-user class is registered. Never change another app's backup or
+// settings.
 struct ShellBackup(FileBackup);
 
 impl BackupStore for ShellBackup {
@@ -32,9 +33,9 @@ impl BackupStore for ShellBackup {
             check_upstream(
                 b,
                 &super::registry::UserRegistry,
-                || {
+                |dir| {
                     let path = crate::paths::roaming_root()?
-                        .join("Arke")
+                        .join(dir)
                         .join("settings.json");
                     let data = std::fs::read(path).ok()?;
                     serde_json::from_slice::<UpstreamSettings>(&data).ok()
@@ -59,15 +60,31 @@ struct UpstreamSettings {
     win_e_opens_arke: bool,
 }
 
+/// Upstream apps whose displaced shell commands FOLA may put back: family, settings folder,
+/// per-user COM class and per-user COM server key.
+const UPSTREAMS: [(&str, &str, &str, &str); 2] = [
+    (
+        "arke",
+        "Arke",
+        folder_handler::UPSTREAM_CLSID,
+        folder_handler::UPSTREAM_SERVER,
+    ),
+    (
+        "flutto",
+        "Flutto",
+        folder_handler::FLUTTO_CLSID,
+        folder_handler::FLUTTO_SERVER,
+    ),
+];
+
 fn check_upstream(
     backup: &mut folder_handler::Backup,
     reg: &dyn Registry,
-    settings: impl FnOnce() -> Option<UpstreamSettings>,
+    settings: impl Fn(&str) -> Option<UpstreamSettings>,
     exists: impl Fn(&Path) -> bool,
 ) -> Result<(), folder_handler::Error> {
-    use folder_handler::{UPSTREAM_CLSID, UPSTREAM_SERVER, WIN_E_COMMAND};
-    let mut upstream = None;
-    let mut settings = Some(settings);
+    use folder_handler::WIN_E_COMMAND;
+    let mut upstreams = std::collections::BTreeMap::new();
     let mut valid = Vec::new();
     for entry in &mut backup.entries {
         if !entry.value.is_empty() {
@@ -81,39 +98,50 @@ fn check_upstream(
         else {
             continue;
         };
-        if !folder_handler::is_upstream(&exe) {
+        let Some(family) = folder_handler::upstream_family(&exe) else {
             continue;
-        }
-        if upstream.is_none() {
+        };
+        let Some(&(_, dir, _, server_key)) = UPSTREAMS.iter().find(|u| u.0 == family) else {
+            continue;
+        };
+        if !upstreams.contains_key(family) {
             let server = reg
-                .read(UPSTREAM_SERVER, "")?
+                .read(server_key, "")?
                 .and_then(|v| v.as_sz())
                 .unwrap_or_default();
-            let prefs = settings.take().and_then(|read| read()).unwrap_or_default();
+            let prefs = settings(dir).unwrap_or_default();
             let live = prefs.open_folders_in_arke
                 && exe.is_absolute()
                 && server.eq_ignore_ascii_case(&format!("\"{}\"", exe.display()))
                 && exists(&exe);
-            upstream = Some((exe.clone(), live, prefs.win_e_opens_arke));
+            upstreams.insert(family, (exe.clone(), live, prefs.win_e_opens_arke));
         }
-        let (path, live, win_e) = upstream.as_ref().unwrap();
+        let (path, live, win_e) = &upstreams[family];
         if *live
             && path.as_os_str().eq_ignore_ascii_case(exe.as_os_str())
             && (*win_e || !entry.key.eq_ignore_ascii_case(WIN_E_COMMAND))
         {
-            valid.push(entry.key.clone());
+            valid.push((entry.key.clone(), family));
         } else {
             entry.prior = None;
         }
     }
     for entry in &mut backup.entries {
-        if entry.value.eq_ignore_ascii_case("DelegateExecute")
-            && entry
-                .prior
-                .as_ref()
-                .and_then(|v| v.as_sz())
-                .is_some_and(|s| s.eq_ignore_ascii_case(UPSTREAM_CLSID))
-            && !valid.iter().any(|k| k.eq_ignore_ascii_case(&entry.key))
+        if !entry.value.eq_ignore_ascii_case("DelegateExecute") {
+            continue;
+        }
+        let Some(delegate) = entry.prior.as_ref().and_then(|v| v.as_sz()) else {
+            continue;
+        };
+        let Some(&(family, _, clsid, _)) = UPSTREAMS
+            .iter()
+            .find(|u| delegate.eq_ignore_ascii_case(u.2))
+        else {
+            continue;
+        };
+        if !valid
+            .iter()
+            .any(|(k, f)| *f == family && k.eq_ignore_ascii_case(&entry.key))
         {
             entry.prior = None;
         }
@@ -708,64 +736,82 @@ mod tests {
 
     #[test]
     fn upstream_restore_needs_matching_class_executable_and_preferences() {
-        use folder_handler::{UPSTREAM_CLSID, UPSTREAM_SERVER, WIN_E_COMMAND};
-        let exe = Path::new(r"C:\Programs\Arke\arke.exe");
-        for (class, file, folders, key) in [
-            (true, true, true, true),
-            (true, true, true, false),
-            (true, true, false, true),
-            (true, false, true, true),
-            (false, true, true, true),
-        ] {
-            let reg = MemoryRegistry::default();
-            let store = MemoryBackup::default();
-            reg.put(
+        use folder_handler::{
+            FLUTTO_CLSID, FLUTTO_SERVER, UPSTREAM_CLSID, UPSTREAM_SERVER, WIN_E_COMMAND,
+        };
+        for (dir, exe, clsid, server_key) in [
+            (
+                "Arke",
+                Path::new(r"C:\Programs\Arke\arke.exe"),
+                UPSTREAM_CLSID,
                 UPSTREAM_SERVER,
-                "",
-                if class {
-                    r#""C:\Programs\Arke\Arke.exe""#
-                } else {
-                    r#""D:\Other\arke.exe""#
-                },
-            );
-            reg.put(DIR_CMD, "", r#""C:\Programs\Arke\arke.exe" "%1""#);
-            reg.put(DIR_CMD, "DelegateExecute", UPSTREAM_CLSID);
-            reg.put(WIN_E_COMMAND, "", r#""C:\Programs\Arke\arke.exe" --home"#);
-            reg.put(EXPLORE_CMD, "", r#""C:\Other\fm.exe" "%1""#);
-            folder_handler::apply_mode(
-                &reg,
-                &store,
-                Path::new(r"C:\FOLA\fola.exe"),
-                true,
-                VerbMode::Com,
-            )
-            .unwrap();
-            let mut backup = store.load().unwrap().unwrap();
-            check_upstream(
-                &mut backup,
-                &reg,
-                || {
-                    Some(UpstreamSettings {
-                        open_folders_in_arke: folders,
-                        win_e_opens_arke: key,
-                    })
-                },
-                |p| file && p == exe,
-            )
-            .unwrap();
-            store.save(&backup).unwrap();
-            folder_handler::restore(&reg, &store).unwrap();
-            let valid = class && file && folders;
-            assert_eq!(reg.text(DIR_CMD, "").is_some(), valid);
-            assert_eq!(
-                reg.text(DIR_CMD, "DelegateExecute").as_deref(),
-                valid.then_some(UPSTREAM_CLSID)
-            );
-            assert_eq!(reg.text(WIN_E_COMMAND, "").is_some(), valid && key);
-            assert_eq!(
-                reg.text(EXPLORE_CMD, "").as_deref(),
-                Some(r#""C:\Other\fm.exe" "%1""#)
-            );
+            ),
+            (
+                "Flutto",
+                Path::new(r"C:\Programs\Flutto\flutto.exe"),
+                FLUTTO_CLSID,
+                FLUTTO_SERVER,
+            ),
+        ] {
+            for (class, file, folders, key) in [
+                (true, true, true, true),
+                (true, true, true, false),
+                (true, true, false, true),
+                (true, false, true, true),
+                (false, true, true, true),
+            ] {
+                let reg = MemoryRegistry::default();
+                let store = MemoryBackup::default();
+                reg.put(
+                    server_key,
+                    "",
+                    if class {
+                        format!(r#""{}""#, exe.display().to_string().to_uppercase())
+                    } else {
+                        r#""D:\Other\arke.exe""#.to_owned()
+                    },
+                );
+                reg.put(DIR_CMD, "", &format!(r#""{}" "%1""#, exe.display()));
+                reg.put(DIR_CMD, "DelegateExecute", clsid);
+                reg.put(WIN_E_COMMAND, "", &format!(r#""{}" --home"#, exe.display()));
+                reg.put(EXPLORE_CMD, "", r#""C:\Other\fm.exe" "%1""#);
+                folder_handler::apply_mode(
+                    &reg,
+                    &store,
+                    Path::new(r"C:\FOLA\fola.exe"),
+                    true,
+                    VerbMode::Com,
+                )
+                .unwrap();
+                let mut backup = store.load().unwrap().unwrap();
+                check_upstream(
+                    &mut backup,
+                    &reg,
+                    |asked| {
+                        assert_eq!(asked, dir);
+                        Some(UpstreamSettings {
+                            open_folders_in_arke: folders,
+                            win_e_opens_arke: key,
+                        })
+                    },
+                    |p| file && p == exe,
+                )
+                .unwrap();
+                store.save(&backup).unwrap();
+                folder_handler::restore(&reg, &store).unwrap();
+                let valid = class && file && folders;
+                assert_eq!(reg.text(DIR_CMD, "").is_some(), valid, "{dir}");
+                assert_eq!(
+                    reg.text(DIR_CMD, "DelegateExecute").as_deref(),
+                    valid.then_some(clsid),
+                    "{dir}"
+                );
+                assert_eq!(reg.text(WIN_E_COMMAND, "").is_some(), valid && key, "{dir}");
+                assert_eq!(
+                    reg.text(EXPLORE_CMD, "").as_deref(),
+                    Some(r#""C:\Other\fm.exe" "%1""#)
+                );
+            }
         }
     }
 

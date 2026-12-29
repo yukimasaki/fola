@@ -54,27 +54,44 @@ const REG_DWORD: u32 = 4;
 
 /// The Win+E handler's class id.
 const WIN_E_CLSID: &str = "{52205fd8-5dfb-447d-801a-d0b52f2e83e1}";
-/// Official Arke class used for folder activation, distinct from Flutto's.
+/// Official Arke class used for folder activation, distinct from Flutto's and FOLA's.
 pub const UPSTREAM_CLSID: &str = "{8F3B6C21-4E7A-4D2B-9C5E-A1D04F7E3340}";
-/// Per-user upstream COM server.
+/// Per-user official Arke COM server.
 pub const UPSTREAM_SERVER: &str =
     r"Software\Classes\CLSID\{8F3B6C21-4E7A-4D2B-9C5E-A1D04F7E3340}\LocalServer32";
-/// Per-user Win+E command shared by the two file managers.
+/// Flutto's class used for folder activation, distinct from Arke's and FOLA's.
+pub const FLUTTO_CLSID: &str = "{E9C972AD-AD36-47CB-9570-72C735C74F5B}";
+/// Per-user Flutto COM server.
+pub const FLUTTO_SERVER: &str =
+    r"Software\Classes\CLSID\{E9C972AD-AD36-47CB-9570-72C735C74F5B}\LocalServer32";
+/// Per-user Win+E command shared by the file managers.
 pub const WIN_E_COMMAND: &str =
     r"Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow\command";
 
-/// The upstream installed binary or a versioned Arke release.
+/// Which upstream file manager an exe belongs to, by its file name: official Arke
+/// (`arke.exe`, `arke-0.14.0.exe`) or Flutto (`flutto.exe`, `flutto-0.9.0-arm64.exe`).
+#[must_use]
+pub fn upstream_family(path: &Path) -> Option<&'static str> {
+    let name = path.file_name()?.to_str()?.to_ascii_lowercase();
+    for stem in ["arke", "flutto"] {
+        let canon = format!("{stem}.exe");
+        let release = format!("{stem}-");
+        if name == canon
+            || name
+                .strip_prefix(&release)
+                .and_then(|s| s.strip_suffix(".exe"))
+                .is_some_and(|v| v.starts_with(|c: char| c.is_ascii_digit()))
+        {
+            return Some(stem);
+        }
+    }
+    None
+}
+
+/// The upstream installed binary or a versioned upstream release.
 #[must_use]
 pub fn is_upstream(path: &Path) -> bool {
-    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-        return false;
-    };
-    let lower = name.to_ascii_lowercase();
-    lower == "arke.exe"
-        || lower
-            .strip_prefix("arke-")
-            .and_then(|s| s.strip_suffix(".exe"))
-            .is_some_and(|v| v.starts_with(|c: char| c.is_ascii_digit()))
+    upstream_family(path).is_some()
 }
 
 /// Arke's own folder-open COM class: the folder verbs' `DelegateExecute` when it works (#340).
@@ -1711,6 +1728,24 @@ mod tests {
             "fola-0.1.1.txt",
         ] {
             assert!(!is_arke_exe(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn upstream_families_cover_arke_and_flutto() {
+        for (name, family) in [
+            ("arke.exe", Some("arke")),
+            ("Arke.exe", Some("arke")),
+            (r"C:\Apps\Arke\arke-0.14.0.exe", Some("arke")),
+            ("flutto.exe", Some("flutto")),
+            ("Flutto.EXE", Some("flutto")),
+            (r"C:\Apps\Flutto\flutto-0.9.0-arm64.exe", Some("flutto")),
+            ("fola.exe", None),
+            ("flutto-indexd.exe", None),
+            ("other.exe", None),
+        ] {
+            assert_eq!(upstream_family(Path::new(name)), family, "{name}");
+            assert_eq!(is_upstream(Path::new(name)), family.is_some(), "{name}");
         }
     }
 

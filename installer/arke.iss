@@ -23,11 +23,11 @@
 ; (the search service, "Open folders in Arke", saved passwords, its data folders). Settings are
 ; kept or removed as asked; /KEEPSETTINGS or /REMOVESETTINGS answer for the in-app "Remove Arke".
 ;
-; Check flutto.exe.new before replacing flutto.exe. Keep the old name live while preparing
+; Check fola.exe.new before replacing fola.exe. Keep the old name live while preparing
 ; a backup: a killed installer cannot run DeinitializeSetup to repair a missing shell target.
 ; Publish with one same-directory rename, never a delete followed by a rename.
-; When an update fails, start the old version. Until the name flutto.exe is available again,
-; folders go back to File Explorer and Flutto can run from flutto.exe.kept. Setup's log is kept as
+; When an update fails, start the old version. Until the name fola.exe is available again,
+; folders go back to File Explorer and Flutto can run from fola.exe.kept. Setup's log is kept as
 ; setup-failed.log beside Arke's own log, and the download's signature is renamed to .failed: no
 ; Arke runs a download without its signature, and one that knows the mark doesn't put that version
 ; in by itself again (crates/app/src/update.rs, `failed_setups`).
@@ -48,7 +48,7 @@
   #define WizardMode "dynamic"
 #endif
 #ifndef SourceExe
-  #error Pass /DSourceExe=<path to flutto.exe>
+  #error Pass /DSourceExe=<path to fola.exe>
 #endif
 #if Arch == "arm64"
   #define ArchSuffix "-arm64"
@@ -59,10 +59,10 @@
 #endif
 
 [Setup]
-AppId={{6BAEF36B-0B5D-46A4-A37A-624A185D4B81}
-AppName=Flutto Filer
+AppId={{36A86E80-9099-4DB1-B7EF-AB10B3FC89B2}
+AppName=FOLA
 AppVersion={#AppVersion}
-AppVerName=Flutto Filer {#AppVersion}
+AppVerName=FOLA {#AppVersion}
 AppPublisher=Flutto and Arke contributors
 #ifdef FluttoRepository
 AppPublisherURL=https://github.com/{#FluttoRepository}
@@ -74,10 +74,10 @@ SignTool=FluttoSign
 SignedUninstaller=yes
 #endif
 VersionInfoVersion={#Copy(AppVersion, 1, Pos("-", AppVersion + "-") - 1)}
-VersionInfoProductName=Flutto Filer
+VersionInfoProductName=FOLA
 AppCopyright=Copyright (C) 2026 Koimsurai and Flutto contributors
-VersionInfoDescription=Flutto Filer setup
-DefaultDirName={autopf}\Flutto
+VersionInfoDescription=FOLA setup
+DefaultDirName={autopf}\FOLA
 DisableProgramGroupPage=yes
 DisableReadyPage=yes
 PrivilegesRequired=lowest
@@ -87,8 +87,8 @@ ArchitecturesInstallIn64BitMode={#ArchAllowed}
 MinVersion=10.0.17763
 OutputBaseFilename=flutto-{#AppVersion}{#ArchSuffix}-setup
 SetupIconFile=..\crates\app\assets\brand\flutto\Flutto.ico
-UninstallDisplayIcon={app}\flutto.exe
-UninstallDisplayName=Flutto Filer
+UninstallDisplayIcon={app}\fola.exe
+UninstallDisplayName=FOLA
 WizardStyle=modern {#WizardMode}
 WizardSizePercent=100
 WizardImageFile=flutto-wizard-100.bmp,flutto-wizard-125.bmp,flutto-wizard-150.bmp,flutto-wizard-175.bmp,flutto-wizard-200.bmp
@@ -161,21 +161,21 @@ uk.WindowsVersionNotSupported=Це версія Flutto для ARM64. Для ць
 #endif
 
 [CustomMessages]
-en.ArkeNotice=Arke is installed. Enable Windows integration in only one app.
-ja.ArkeNotice=Arke を検出しました。Windows 統合は片方だけで有効にしてください。
-zhtw.ArkeNotice=已安裝 Arke。為避免衝突，請只在其中一個應用程式啟用 Windows 整合。
-zhcn.ArkeNotice=已安装 Arke。为避免冲突，请只在一个应用中启用 Windows 集成。
-de.ArkeNotice=Arke ist installiert. Aktivieren Sie die Windows-Integration nur in einer App, um Konflikte zu vermeiden.
-es.ArkeNotice=Arke está instalado. Para evitar conflictos, activa la integración con Windows en una sola aplicación.
-ptbr.ArkeNotice=O Arke está instalado. Para evitar conflitos, ative a integração com o Windows em apenas um aplicativo.
-ru.ArkeNotice=Arke уже установлен. Во избежание конфликтов включите интеграцию с Windows только в одном приложении.
-fr.ArkeNotice=Arke est installé. Pour éviter les conflits, activez l’intégration à Windows dans une seule application.
-ko.ArkeNotice=Arke가 설치되어 있습니다. 충돌을 방지하려면 한 앱에서만 Windows 통합을 켜세요.
-th.ArkeNotice=ติดตั้ง Arke อยู่แล้ว เพื่อป้องกันปัญหา ให้เปิดการทำงานร่วมกับ Windows ในแอปเดียวเท่านั้น
-vi.ArkeNotice=Arke đã được cài đặt. Để tránh xung đột, chỉ bật tích hợp Windows trong một ứng dụng.
-it.ArkeNotice=Arke è installato. Per evitare conflitti, attiva l’integrazione con Windows in una sola app.
-pl.ArkeNotice=Program Arke jest zainstalowany. Aby uniknąć konfliktów, włącz integrację z systemem Windows tylko w jednej aplikacji.
-uk.ArkeNotice=Arke вже встановлено. Щоб уникнути конфліктів, увімкніть інтеграцію з Windows лише в одній програмі.
+en.ArkeNotice=Arke/Flutto is installed. Enable Windows integration in only one app.
+ja.ArkeNotice=Arke/Flutto を検出しました。Windows 統合は片方だけで有効にしてください。
+zhtw.ArkeNotice=已安裝 Arke/Flutto。為避免衝突，請只在其中一個應用程式啟用 Windows 整合。
+zhcn.ArkeNotice=已安装 Arke/Flutto。为避免冲突，请只在一个应用中启用 Windows 集成。
+de.ArkeNotice=Arke/Flutto ist installiert. Aktivieren Sie die Windows-Integration nur in einer App, um Konflikte zu vermeiden.
+es.ArkeNotice=Arke/Flutto está instalado. Para evitar conflictos, activa la integración con Windows en una sola aplicación.
+ptbr.ArkeNotice=O Arke/Flutto está instalado. Para evitar conflitos, ative a integração com o Windows em apenas um aplicativo.
+ru.ArkeNotice=Arke/Flutto уже установлен. Во избежание конфликтов включите интеграцию с Windows только в одном приложении.
+fr.ArkeNotice=Arke/Flutto est installé. Pour éviter les conflits, activez l’intégration à Windows dans une seule application.
+ko.ArkeNotice=Arke/Flutto가 설치되어 있습니다. 충돌을 방지하려면 한 앱에서만 Windows 통합을 켜세요.
+th.ArkeNotice=ติดตั้ง Arke/Flutto อยู่แล้ว เพื่อป้องกันปัญหา ให้เปิดการทำงานร่วมกับ Windows ในแอปเดียวเท่านั้น
+vi.ArkeNotice=Arke/Flutto đã được cài đặt. Để tránh xung đột, chỉ bật tích hợp Windows trong một ứng dụng.
+it.ArkeNotice=Arke/Flutto è installato. Per evitare conflitti, attiva l’integrazione con Windows in una sola app.
+pl.ArkeNotice=Program Arke/Flutto jest zainstalowany. Aby uniknąć konfliktów, włącz integrację z systemem Windows tylko w jednej aplikacji.
+uk.ArkeNotice=Arke/Flutto вже встановлено. Щоб уникнути конфліктів, увімкніть інтеграцію з Windows лише в одній програмі.
 
 en.KeepSettings=Keep your Flutto settings, pinned folders and workspaces for next time?
 ja.KeepSettings=次回のために Flutto の設定、ピン留めしたフォルダ、ワークスペースを残しますか？
@@ -199,46 +199,47 @@ uk.KeepSettings=Зберегти налаштування Flutto, закріпл
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
-Source: "{#SourceExe}"; DestDir: "{app}"; DestName: "flutto.exe.new"; Flags: ignoreversion; AfterInstall: PutNewIn
+Source: "{#SourceExe}"; DestDir: "{app}"; DestName: "fola.exe.new"; Flags: ignoreversion; AfterInstall: PutNewIn
 
 [UninstallDelete]
-; Setup only knows arke.exe.new.
-Type: files; Name: "{app}\flutto.exe"
-Type: files; Name: "{app}\flutto.exe.kept*"
+; Setup only knows fola.exe.new.
+Type: files; Name: "{app}\fola.exe"
+Type: files; Name: "{app}\fola.exe.kept*"
 
 [Icons]
 ; The installed copy's AppUserModelID (`crates/platform/src/windows/app_id.rs`): pinned from
-; these, Arke shares the taskbar button of its windows (#589).
+; these, FOLA shares the taskbar button of its windows (#589).
 ; An update makes none (`Updating`): one the user deleted stays deleted, one they moved stays where
-; it is, and one that is there isn't touched (it points at the same arke.exe).
-Name: "{autoprograms}\Flutto"; Filename: "{app}\flutto.exe"; AppUserModelID: "Flutto.FileManager"; Check: IsFirstInstall
-Name: "{autodesktop}\Flutto"; Filename: "{app}\flutto.exe"; AppUserModelID: "Flutto.FileManager"; Tasks: desktopicon; Check: IsFirstInstall
+; it is, and one that is there isn't touched (it points at the same fola.exe).
+Name: "{autoprograms}\FOLA"; Filename: "{app}\fola.exe"; AppUserModelID: "FOLA.FileManager"; Check: IsFirstInstall
+Name: "{autodesktop}\FOLA"; Filename: "{app}\fola.exe"; AppUserModelID: "FOLA.FileManager"; Tasks: desktopicon; Check: IsFirstInstall
 
 [Registry]
 ; All users only (#451): "Open folders in Arke" points folders at Arke's COM class from HKCU, but a
 ; program running as administrator doesn't read per-user COM classes, so it got "Class not
-; registered". The class in HKLM lets it reach Arke; RunAs "Interactive User" makes COM start
-; arke.exe as the signed-in user, never as administrator. On its own (the setting off) nothing uses
+; registered". The class in HKLM lets it reach FOLA; RunAs "Interactive User" makes COM start
+; fola.exe as the signed-in user, never as administrator. On its own (the setting off) nothing uses
 ; it. Uninstalling deletes both keys.
-Root: HKLM; Subkey: "Software\Classes\CLSID\{{E9C972AD-AD36-47CB-9570-72C735C74F5B}"; ValueType: string; ValueName: ""; ValueData: "Flutto"; Flags: uninsdeletekey; Check: IsAdminInstallMode
-Root: HKLM; Subkey: "Software\Classes\CLSID\{{E9C972AD-AD36-47CB-9570-72C735C74F5B}"; ValueType: string; ValueName: "AppID"; ValueData: "{{E9C972AD-AD36-47CB-9570-72C735C74F5B}"; Check: IsAdminInstallMode
-Root: HKLM; Subkey: "Software\Classes\CLSID\{{E9C972AD-AD36-47CB-9570-72C735C74F5B}\LocalServer32"; ValueType: string; ValueName: ""; ValueData: """{app}\flutto.exe"""; Check: IsAdminInstallMode
-Root: HKLM; Subkey: "Software\Classes\AppID\{{E9C972AD-AD36-47CB-9570-72C735C74F5B}"; ValueType: string; ValueName: "RunAs"; ValueData: "Interactive User"; Flags: uninsdeletekey; Check: IsAdminInstallMode
+Root: HKLM; Subkey: "Software\Classes\CLSID\{{BE3DEED0-FD64-434B-A3A1-408666EFED13}"; ValueType: string; ValueName: ""; ValueData: "FOLA"; Flags: uninsdeletekey; Check: IsAdminInstallMode
+Root: HKLM; Subkey: "Software\Classes\CLSID\{{BE3DEED0-FD64-434B-A3A1-408666EFED13}"; ValueType: string; ValueName: "AppID"; ValueData: "{{BE3DEED0-FD64-434B-A3A1-408666EFED13}"; Check: IsAdminInstallMode
+Root: HKLM; Subkey: "Software\Classes\CLSID\{{BE3DEED0-FD64-434B-A3A1-408666EFED13}\LocalServer32"; ValueType: string; ValueName: ""; ValueData: """{app}\fola.exe"""; Check: IsAdminInstallMode
+Root: HKLM; Subkey: "Software\Classes\AppID\{{BE3DEED0-FD64-434B-A3A1-408666EFED13}"; ValueType: string; ValueName: "RunAs"; ValueData: "Interactive User"; Flags: uninsdeletekey; Check: IsAdminInstallMode
 
 [Run]
 ; Each Arke started here says so (`--from-setup`, and 0 in `--after-update 0`): it starts itself
 ; again through the desktop shell, or the programs it opens stay tied to Setup (#414).
-Filename: "{app}\flutto.exe"; Parameters: "--from-setup"; Description: "{cm:LaunchProgram,Flutto}"; Flags: nowait postinstall skipifsilent runasoriginaluser
+Filename: "{app}\fola.exe"; Parameters: "--from-setup"; Description: "{cm:LaunchProgram,FOLA}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 ; After an update Arke reopens the tabs that were open (`--after-update`; 0: the old process is
 ; already gone, there is nothing to wait for).
-Filename: "{app}\flutto.exe"; Parameters: "--after-update 0"; Check: LaunchAfterUpdate; Flags: nowait runasoriginaluser
+Filename: "{app}\fola.exe"; Parameters: "--after-update 0"; Check: LaunchAfterUpdate; Flags: nowait runasoriginaluser
 ; Updated while Arke ran in the background with no window open: back in the background.
-Filename: "{app}\flutto.exe"; Parameters: "--from-setup --background"; Check: LaunchInBackground; Flags: nowait runasoriginaluser
+Filename: "{app}\fola.exe"; Parameters: "--from-setup --background"; Check: LaunchInBackground; Flags: nowait runasoriginaluser
 
 [Code]
 const
   ArkeKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{3593FF9D-559F-4CAF-98F5-21A310C846D4}_is1';
-  UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{6BAEF36B-0B5D-46A4-A37A-624A185D4B81}_is1';
+  FluttoKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{6BAEF36B-0B5D-46A4-A37A-624A185D4B81}_is1';
+  UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{36A86E80-9099-4DB1-B7EF-AB10B3FC89B2}_is1';
   { Setup's exit code when the old version is back although the files went in. }
   ExitPutBack = 100;
   MoveReplaceExisting = 1;
@@ -252,7 +253,7 @@ var
   Installed: Boolean;
   { This setup made a backup or found an existing installation at this exact location. }
   SavedOld, PreviousHere: Boolean;
-  { [Run] starts whatever flutto.exe is there, the old one too. }
+  { [Run] starts whatever fola.exe is there, the old one too. }
   StartedByRun: Boolean;
   { An Flutto of this install mode is there already (set before anything is installed: Setup writes
     its own entry at the end). }
@@ -301,7 +302,9 @@ begin
   if CurPageID <> wpSelectTasks then
     Exit;
   WizardForm.NextButton.Caption := SetupMessage(msgButtonInstall);
-  if WizardSilent or NoticeShown or not (RegKeyExists(HKCU, ArkeKey) or RegKeyExists(HKLM, ArkeKey)) then
+  if WizardSilent or NoticeShown or not (
+       RegKeyExists(HKCU, ArkeKey) or RegKeyExists(HKLM, ArkeKey)
+       or RegKeyExists(HKCU, FluttoKey) or RegKeyExists(HKLM, FluttoKey)) then
     Exit;
   NoticeShown := True;
   with WizardForm.SelectTasksLabel do
@@ -342,7 +345,7 @@ begin
   if Result then
     Exit;
   Result := CopyFile(From, Exe, True);
-  Log(Format('%s copied to flutto.exe: %d', [ExtractFileName(From), Ord(Result)]));
+  Log(Format('%s copied to fola.exe: %d', [ExtractFileName(From), Ord(Result)]));
   if Result then
     DeleteFile(From);
 end;
@@ -353,7 +356,7 @@ begin
   Result := (SavedOld or PreviousHere) and FileExists(Kept);
 end;
 
-{ Frees the name flutto.exe.kept. What an update before left there is deleted, or moved aside while
+{ Frees the name fola.exe.kept. What an update before left there is deleted, or moved aside while
   something still runs from it; the next Flutto that starts deletes those too
   (crates/app/src/update.rs, `clean_up_old`). }
 procedure FreeKept;
@@ -411,7 +414,7 @@ var
   Location: String;
 begin
   Result := '';
-  Exe := ExpandConstant('{app}\flutto.exe');
+  Exe := ExpandConstant('{app}\fola.exe');
   Kept := Exe + '.kept';
   Updating := RegKeyExists(HKA, UninstallKey);
   { Read this before Setup writes its own InstallLocation. }
@@ -428,7 +431,7 @@ begin
     Exec(Kept, '--quit', '', SW_HIDE, ewWaitUntilTerminated, Code);
 end;
 
-{ The new program file is there as flutto.exe.new (before [Run]): it takes the place of the old one if
+{ The new program file is there as fola.exe.new (before [Run]): it takes the place of the old one if
   it starts, which security software may prevent. On a first install there is nothing to lose. }
 procedure PutNewIn;
 var
@@ -478,7 +481,7 @@ begin
   { Flutto would find the download again and put it in by itself, over and over. The file itself is
     in use while Setup runs. }
   Source := ExpandConstant('{srcexe}');
-  if Pos('\flutto\updates\', Lowercase(Source)) > 0 then
+  if Pos('\fola\updates\', Lowercase(Source)) > 0 then
   begin
     DeleteFile(Source + '.failed');
     RenameFile(Source + '.minisig', Source + '.failed');
@@ -496,14 +499,14 @@ begin
     if KeptRuns then
     begin
       if not ExecAsOriginalUser(Kept, Arguments, '', SW_SHOWNORMAL, ewNoWait, Code) then
-        Log(Format('flutto.exe.kept does not start: %d', [Code]));
+        Log(Format('fola.exe.kept does not start: %d', [Code]));
     end
     else
       ExecAsOriginalUser(Exe, Arguments, '', SW_SHOWNORMAL, ewNoWait, Code);
   end;
-  Log(Format('Flutto was not installed. Previous version present: %d, as flutto.exe.kept: %d', [Ord(Back), Ord(KeptRuns)]));
-  if DirExists(ExpandConstant('{localappdata}\Flutto')) then
-    CopyFile(ExpandConstant('{log}'), ExpandConstant('{localappdata}\Flutto\setup-failed.log'), False);
+  Log(Format('FOLA was not installed. Previous version present: %d, as fola.exe.kept: %d', [Ord(Back), Ord(KeptRuns)]));
+  if DirExists(ExpandConstant('{localappdata}\FOLA')) then
+    CopyFile(ExpandConstant('{log}'), ExpandConstant('{localappdata}\FOLA\setup-failed.log'), False);
 end;
 
 { A killed Setup can leave a staged uninstaller. Only discard exact copies
@@ -591,21 +594,21 @@ begin
     Params := '--uninstall --quiet';
     if KeepSettings then
       Params := Params + ' --keep-settings';
-    Exec(ExpandConstant('{app}\flutto.exe'), Params, '', SW_HIDE, ewWaitUntilTerminated, Code);
+    Exec(ExpandConstant('{app}\fola.exe'), Params, '', SW_HIDE, ewWaitUntilTerminated, Code);
     { Flutto has quit, but Windows may hold its exe a moment longer: wait until it can go. }
     for I := 1 to 30 do
     begin
-      if not FileExists(ExpandConstant('{app}\flutto.exe')) then
+      if not FileExists(ExpandConstant('{app}\fola.exe')) then
         Break;
-      if DeleteFile(ExpandConstant('{app}\flutto.exe')) then
+      if DeleteFile(ExpandConstant('{app}\fola.exe')) then
         Break;
       Sleep(500);
     end;
   end;
-  { There was no flutto.exe to undo it (#1723): folders would stay with a program that is gone. }
+  { There was no fola.exe to undo it (#1723): folders would stay with a program that is gone. }
   if CurUninstallStep = usPostUninstall then
   begin
-    Exe := ExpandConstant('{app}\flutto.exe');
+    Exe := ExpandConstant('{app}\fola.exe');
     if not FileExists(Exe) then
       HandFoldersBack;
   end;
