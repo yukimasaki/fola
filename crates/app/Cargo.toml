@@ -21,7 +21,7 @@ path = "src/main.rs"
 [dependencies]
 regex = "1"
 tempfile = { workspace = true, optional = true }
-libloading = "0.8.9"
+libloading = "0.9.1"
 zip.workspace = true
 rhai = { version = "1.23", optional = true, default-features = false, features = ["std", "no_module", "no_float", "no_function", "no_time", "only_i32"] }
 arke-core.workspace = true
