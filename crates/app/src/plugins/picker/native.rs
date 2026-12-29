@@ -119,6 +119,7 @@ pub(crate) fn running_apps() -> Vec<String> {
         .filter_map(app)
         .filter(|s| {
             s.ends_with(".exe")
+                && !s.starts_with("fola.profiles-")
                 && !s.starts_with("flutto.profiles-")
                 && !s.contains([';', ',', '、'])
         })

@@ -137,7 +137,7 @@ pub(crate) fn log_path() -> Option<&'static std::path::Path> {
 /// The previous log file next to `log` (`arke.log` -> `arke.old.log`): what the log held before
 /// it passed its size limit.
 fn previous_of(log: &Path) -> PathBuf {
-    log.with_file_name("flutto.old.log")
+    log.with_file_name("fola.old.log")
 }
 
 /// The previous log file, or `None` when logging to the console. A report takes lines from it
@@ -547,7 +547,7 @@ mod tests {
             .stderr(std::process::Stdio::null())
             .status()
             .unwrap();
-        let text = std::fs::read_to_string(dir.join(crate::paths::APP_DIR).join("flutto.log"))
+        let text = std::fs::read_to_string(dir.join(crate::paths::APP_DIR).join("fola.log"))
             .unwrap_or_default();
         assert!(!status.success(), "the child should end with the panic");
         assert!(
@@ -565,7 +565,7 @@ mod tests {
     #[test]
     fn a_log_past_its_limit_becomes_the_previous_log() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("flutto.log");
+        let path = dir.path().join("fola.log");
         let mut log = Rotating::open(&path, 100).unwrap();
         for i in 0..40 {
             // One write per line, like the writer thread's.
@@ -588,7 +588,7 @@ mod tests {
     #[test]
     fn a_log_past_its_limit_at_launch_is_kept_as_the_previous_log() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("flutto.log");
+        let path = dir.path().join("fola.log");
         std::fs::write(&path, "x".repeat(300)).unwrap();
         std::fs::write(previous_of(&path), "older").unwrap();
         let mut log = Rotating::open(&path, 100).unwrap();
@@ -604,7 +604,7 @@ mod tests {
     #[test]
     fn a_log_under_its_limit_is_appended_to() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("flutto.log");
+        let path = dir.path().join("fola.log");
         std::fs::write(&path, "kept\n").unwrap();
         let mut log = Rotating::open(&path, 100).unwrap();
         log.write_all(b"new\n").unwrap();

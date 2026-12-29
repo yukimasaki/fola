@@ -83,7 +83,7 @@ fn virtual_files_dropped_on_a_folder_land_there(cx: &mut TestAppContext) {
     assert_eq!(names, ["report.txt", "photos"]);
     let held = sources[0].parent().unwrap();
     assert!(
-        held.starts_with(std::env::temp_dir().join("Flutto drops")),
+        held.starts_with(std::env::temp_dir().join("FOLA drops")),
         "{held:?}"
     );
     assert_eq!(
@@ -149,7 +149,7 @@ fn files_made_on_the_drop_are_asked_for_aside(cx: &mut TestAppContext) {
         };
         assert!(held.ends_with(format!("made-{count}.txt")), "{held:?}");
         assert!(
-            held.starts_with(std::env::temp_dir().join("Flutto drops")),
+            held.starts_with(std::env::temp_dir().join("FOLA drops")),
             "{held:?}"
         );
         view.update(cx, |v, _| assert_eq!(v.error, None));

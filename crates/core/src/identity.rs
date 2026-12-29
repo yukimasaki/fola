@@ -6,27 +6,27 @@
 /// Full product name for About and Windows version information.
 pub const PRODUCT_NAME: &str = "FOLA";
 /// Short display and profile directory name.
-pub const NAME: &str = "Flutto";
+pub const NAME: &str = "FOLA";
 /// Command name without extension.
-pub const STEM: &str = "flutto";
+pub const STEM: &str = "fola";
 /// Windows executable file.
-pub const EXE: &str = "flutto.exe";
+pub const EXE: &str = "fola.exe";
 /// Shell AppUserModelID base.
-pub const APP_ID: &str = "Flutto.FileManager";
+pub const APP_ID: &str = "FOLA.FileManager";
 /// Main GPUI window class.
-pub const WINDOW_CLASS: &str = "FluttoWindow";
+pub const WINDOW_CLASS: &str = "FolaWindow";
 /// Service Control Manager name.
-pub const INDEX_SERVICE: &str = "FluttoIndex";
+pub const INDEX_SERVICE: &str = "FolaIndex";
 /// Search service binary.
-pub const INDEX_EXE: &str = "flutto-indexd.exe";
+pub const INDEX_EXE: &str = "fola-indexd.exe";
 /// Search service endpoint.
-pub const INDEX_PIPE: &str = r"\\.\pipe\flutto-indexd";
+pub const INDEX_PIPE: &str = r"\\.\pipe\fola-indexd";
 /// Current diagnostic log.
-pub const LOG: &str = "flutto.log";
+pub const LOG: &str = "fola.log";
 /// Folder handler COM class.
-pub const FOLDER_CLASS: &str = "{E9C972AD-AD36-47CB-9570-72C735C74F5B}";
+pub const FOLDER_CLASS: &str = "{BE3DEED0-FD64-434B-A3A1-408666EFED13}";
 /// Portable device AutoPlay COM class.
-pub const DEVICE_CLASS: &str = "{B2ECA133-DC80-4A09-AA39-3C64DB406C93}";
+pub const DEVICE_CLASS: &str = "{BE4752B0-FB2D-44D7-991B-FD93EADFAED4}";
 
 /// Convert the canonical registry spelling to the value used by Windows GUID::from_u128.
 pub const fn class_value(class: &str) -> u128 {

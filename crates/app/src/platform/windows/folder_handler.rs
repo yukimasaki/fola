@@ -212,8 +212,8 @@ impl Handler {
             log::info!(
                 "folder handler: folder verbs {}",
                 match mode {
-                    VerbMode::Com => "call Flutto over COM",
-                    VerbMode::Command => "run the command (COM does not reach Flutto)",
+                    VerbMode::Com => "call FOLA over COM",
+                    VerbMode::Command => "run the command (COM does not reach FOLA)",
                 }
             );
         }
@@ -694,7 +694,7 @@ mod tests {
     const DIR_CMD: &str = r"Software\Classes\Folder\shell\open\command";
     const EXPLORE_CMD: &str = r"Software\Classes\Folder\shell\explore\command";
     const COM_SERVER: &str =
-        r"Software\Classes\CLSID\{E9C972AD-AD36-47CB-9570-72C735C74F5B}\LocalServer32";
+        r"Software\Classes\CLSID\{BE3DEED0-FD64-434B-A3A1-408666EFED13}\LocalServer32";
     const STOCK_DELEGATE: &str = "{11dbb47c-a525-400b-9e80-a54615a090c0}";
 
     fn wait_for(cx: &mut TestAppContext, what: &str, done: impl Fn() -> bool) {
@@ -735,7 +735,7 @@ mod tests {
             folder_handler::apply_mode(
                 &reg,
                 &store,
-                Path::new(r"C:\Flutto\flutto.exe"),
+                Path::new(r"C:\FOLA\fola.exe"),
                 true,
                 VerbMode::Com,
             )
@@ -787,14 +787,14 @@ mod tests {
         let settings = tmp.path().join("settings.json");
         std::fs::write(&settings, r#"{"open_folders_in_arke":true}"#).unwrap();
         let backup = FileBackup(tmp.path().join(folder_handler::BACKUP_FILE));
-        let gone = Path::new(r"C:\Gone\flutto.exe");
+        let gone = Path::new(r"C:\Gone\fola.exe");
         folder_handler::apply_mode(&*reg, &backup, gone, true, VerbMode::Command).unwrap();
         assert!(reg.text(DIR_CMD, "").is_some_and(|t| t.contains("Gone")));
 
         assert!(restore_from(
             Arc::clone(&reg) as Arc<dyn Registry>,
             tmp.path(),
-            PathBuf::from(r"E:\usb\flutto.exe"),
+            PathBuf::from(r"E:\usb\fola.exe"),
         ));
         assert_eq!(reg.snapshot(), before);
         assert!(backup.load().unwrap().is_none());
@@ -812,8 +812,8 @@ mod tests {
     /// another copy that is still there is left alone, and nothing is registered either way.
     #[test]
     fn a_portable_copy_undoes_a_registration_left_for_an_exe_that_is_gone() {
-        let gone = Path::new(r"C:\Users\me\Desktop\flutto.exe");
-        let portable = PathBuf::from(r"D:\Flutto\flutto.exe");
+        let gone = Path::new(r"C:\Users\me\Desktop\fola.exe");
+        let portable = PathBuf::from(r"D:\FOLA\fola.exe");
         let exists = |path: &Path| path != gone;
         let reg = Arc::new(MemoryRegistry::default());
         reg.put(DIR_CMD, "DelegateExecute", STOCK_DELEGATE);
@@ -850,7 +850,7 @@ mod tests {
         assert_eq!(reg.writes(), writes);
 
         // An installed copy that is still there keeps folders.
-        let installed = Path::new(r"C:\Program Files\Flutto\flutto.exe");
+        let installed = Path::new(r"C:\Program Files\FOLA\fola.exe");
         folder_handler::apply(&*reg, &backup, installed).unwrap();
         let registered = reg.snapshot();
         assert!(!clean_leftover(
@@ -868,7 +868,7 @@ mod tests {
         let backup = Arc::new(MemoryBackup::default());
         reg.put(DIR_CMD, "", r#""D:\Other\fm.exe" "%1""#);
         let before = reg.snapshot();
-        let exe = PathBuf::from(r"C:\Apps\Flutto\flutto.exe");
+        let exe = PathBuf::from(r"C:\Apps\FOLA\fola.exe");
         let store = cx.update(|cx| {
             let store = SettingsStore::global(cx);
             store.update(cx, SettingsStore::mark_loaded);
@@ -896,7 +896,7 @@ mod tests {
         });
         wait_for(cx, "registered", || {
             reg.text(DIR_CMD, "")
-                .is_some_and(|t| t.contains(r"C:\Apps\Flutto\flutto.exe"))
+                .is_some_and(|t| t.contains(r"C:\Apps\FOLA\fola.exe"))
         });
         assert!(backup.load().unwrap().is_some(), "backup saved first");
 
@@ -929,7 +929,7 @@ mod tests {
                 Handler::new(
                     Arc::clone(&reg) as Arc<dyn Registry>,
                     Arc::clone(&backup) as Arc<dyn BackupStore>,
-                    PathBuf::from(r"C:\Apps\Flutto\flutto.exe"),
+                    PathBuf::from(r"C:\Apps\FOLA\fola.exe"),
                 ),
                 cx,
             );
@@ -974,7 +974,7 @@ mod tests {
             let h = Handler::new(
                 Arc::clone(&reg) as Arc<dyn Registry>,
                 Arc::clone(&backup) as Arc<dyn BackupStore>,
-                PathBuf::from(r"C:\Apps\Flutto\flutto.exe"),
+                PathBuf::from(r"C:\Apps\FOLA\fola.exe"),
             );
             if check {
                 let answer = Arc::clone(&answer);
@@ -1129,7 +1129,7 @@ mod tests {
         let fresh = Handler::new(
             Arc::clone(&rec) as Arc<dyn Registry>,
             Arc::clone(&backup) as Arc<dyn BackupStore>,
-            PathBuf::from(r"C:\Apps\Flutto\flutto.exe"),
+            PathBuf::from(r"C:\Apps\FOLA\fola.exe"),
         )
         .with_com_check({
             let seen = Arc::clone(&rec);
@@ -1164,16 +1164,16 @@ mod tests {
         );
 
         // The exe moved.
-        handler(r"E:\New\flutto.exe").sync(true, false);
+        handler(r"E:\New\fola.exe").sync(true, false);
         assert!(
             rec.reg
                 .text(DIR_CMD, "")
-                .is_some_and(|t| t.contains(r"E:\New\flutto.exe"))
+                .is_some_and(|t| t.contains(r"E:\New\fola.exe"))
         );
 
         // Something removed one of the values: the repair goes straight back to COM.
         rec.reg.delete_value(DIR_CMD, "DelegateExecute").unwrap();
-        handler(r"E:\New\flutto.exe").sync(true, false);
+        handler(r"E:\New\fola.exe").sync(true, false);
         assert_eq!(
             rec.reg.text(DIR_CMD, "DelegateExecute").as_deref(),
             Some(folder_handler::ARKE_CLSID)
@@ -1184,12 +1184,12 @@ mod tests {
         assert_eq!(
             rec.count(command_without_arkes_delegate),
             0,
-            "a command never sits there without Flutto's class id: {:?}",
+            "a command never sits there without FOLA's class id: {:?}",
             rec.states.lock()
         );
 
         rec.states.lock().clear();
-        handler(r"E:\New\flutto.exe").sync(false, false);
+        handler(r"E:\New\fola.exe").sync(false, false);
         assert_eq!(rec.reg.snapshot(), before, "turning off restores exactly");
         assert_eq!(
             rec.count(|state| command_without_a_delegate(state) && state != before.as_slice()),
@@ -1214,7 +1214,7 @@ mod tests {
         for order in ["0.10.2", "this build", "reversed"] {
             let rec = Arc::new(Recording::default());
             let backup = Arc::new(MemoryBackup::default());
-            let exe = PathBuf::from(r"C:\Apps\Flutto\flutto.exe");
+            let exe = PathBuf::from(r"C:\Apps\FOLA\fola.exe");
             rec.reg.put(DIR_CMD, "DelegateExecute", STOCK_DELEGATE);
             let before = rec.reg.snapshot();
             if order == "0.10.2" {
@@ -1261,7 +1261,7 @@ mod tests {
     fn starting_with_the_setting_on_repairs_a_moved_exe(cx: &mut TestAppContext) {
         let reg = Arc::new(MemoryRegistry::default());
         let backup = Arc::new(MemoryBackup::default());
-        folder_handler::apply(&*reg, &*backup, Path::new(r"C:\Old\flutto.exe")).unwrap();
+        folder_handler::apply(&*reg, &*backup, Path::new(r"C:\Old\fola.exe")).unwrap();
         cx.update(|cx| {
             let store = SettingsStore::global(cx);
             store.update(cx, |s, cx| {
@@ -1273,14 +1273,14 @@ mod tests {
                 Handler::new(
                     Arc::clone(&reg) as Arc<dyn Registry>,
                     Arc::clone(&backup) as Arc<dyn BackupStore>,
-                    PathBuf::from(r"E:\New\flutto.exe"),
+                    PathBuf::from(r"E:\New\fola.exe"),
                 ),
                 cx,
             );
         });
         wait_for(cx, "repaired", || {
             reg.text(DIR_CMD, "")
-                .is_some_and(|t| t.contains(r"E:\New\flutto.exe"))
+                .is_some_and(|t| t.contains(r"E:\New\fola.exe"))
         });
     }
 
@@ -1304,7 +1304,7 @@ mod tests {
                 Handler::new(
                     Arc::clone(&reg) as Arc<dyn Registry>,
                     Arc::clone(&backup) as Arc<dyn BackupStore>,
-                    PathBuf::from(r"C:\Apps\Flutto\flutto.exe"),
+                    PathBuf::from(r"C:\Apps\FOLA\fola.exe"),
                 )
                 .with_machine_jobs(jobs),
                 cx,
@@ -1347,30 +1347,30 @@ mod tests {
     fn the_com_class_is_written_anew_at_startup() {
         let reg = Arc::new(MemoryRegistry::default());
         let backup = Arc::new(MemoryBackup::default());
-        let exe = PathBuf::from(r"C:\Apps\Flutto\flutto.exe");
+        let exe = PathBuf::from(r"C:\Apps\FOLA\fola.exe");
         folder_handler::apply(&*reg, &*backup, &exe).unwrap();
         let handler = Handler::new(
             Arc::clone(&reg) as Arc<dyn Registry>,
             Arc::clone(&backup) as Arc<dyn BackupStore>,
             exe,
         );
-        let ours = r#""C:\Apps\Flutto\flutto.exe""#;
+        let ours = r#""C:\Apps\FOLA\fola.exe""#;
         let writes = reg.writes();
         handler.repair_com_server();
         assert_eq!(reg.writes(), writes + 1, "this exe: written anew");
         assert_eq!(reg.text(COM_SERVER, "").as_deref(), Some(ours), "this exe");
 
         let tmp = tempfile::tempdir().unwrap();
-        let gone = tmp.path().join("moved").join("flutto.exe");
+        let gone = tmp.path().join("moved").join("fola.exe");
         reg.put(COM_SERVER, "", &format!(r#""{}""#, gone.display()));
         handler.repair_com_server();
         assert_eq!(reg.text(COM_SERVER, "").as_deref(), Some(ours), "gone exe");
 
-        reg.put(COM_SERVER, "", r"C:\Apps\Flutto\flutto.exe");
+        reg.put(COM_SERVER, "", r"C:\Apps\FOLA\fola.exe");
         handler.repair_com_server();
         assert_eq!(reg.text(COM_SERVER, "").as_deref(), Some(ours), "unquoted");
 
-        let other = tmp.path().join("flutto.exe");
+        let other = tmp.path().join("fola.exe");
         std::fs::write(&other, b"x").unwrap();
         let theirs = format!(r#""{}""#, other.display());
         reg.put(COM_SERVER, "", &theirs);
@@ -1417,14 +1417,14 @@ mod tests {
         let backup = Arc::new(MemoryBackup::default());
         reg.put(DIR_CMD, "DelegateExecute", STOCK_DELEGATE);
         let before = reg.snapshot();
-        let (wishes, store) = start_on(cx, &reg, &backup, r"C:\Users\me\Desktop\flutto.exe");
+        let (wishes, store) = start_on(cx, &reg, &backup, r"C:\Users\me\Desktop\fola.exe");
         wait_for(cx, "registered", || {
             reg.text(DIR_CMD, "")
-                .is_some_and(|t| t.contains(r"C:\Users\me\Desktop\flutto.exe"))
+                .is_some_and(|t| t.contains(r"C:\Users\me\Desktop\fola.exe"))
         });
 
-        wishes.moved(PathBuf::from(r"C:\Users\me\Tools\flutto-portable.exe"));
-        let moved = r"C:\Users\me\Tools\flutto-portable.exe";
+        wishes.moved(PathBuf::from(r"C:\Users\me\Tools\fola-portable.exe"));
+        let moved = r"C:\Users\me\Tools\fola-portable.exe";
         wait_for(cx, "registered at the new path", || {
             [DIR_CMD, EXPLORE_CMD]
                 .iter()
@@ -1473,7 +1473,7 @@ mod tests {
     /// on, and the next start registers again.
     #[gpui::test]
     fn quitting_gives_folders_back_and_the_next_start_takes_them_again(cx: &mut TestAppContext) {
-        const EXE: &str = r"C:\Users\me\Desktop\flutto.exe";
+        const EXE: &str = r"C:\Users\me\Desktop\fola.exe";
         let reg = Arc::new(MemoryRegistry::default());
         let backup = Arc::new(MemoryBackup::default());
         reg.put(DIR_CMD, "", r#""D:\Other\fm.exe" "%1""#);
@@ -1506,14 +1506,14 @@ mod tests {
         folder_handler::apply(
             &*reg,
             &*backup,
-            Path::new(r"C:\Program Files\Flutto\flutto.exe"),
+            Path::new(r"C:\Program Files\FOLA\fola.exe"),
         )
         .unwrap();
         let registered = reg.snapshot();
         Handler::new(
             Arc::clone(&reg) as Arc<dyn Registry>,
             Arc::clone(&backup) as Arc<dyn BackupStore>,
-            PathBuf::from(r"C:\Users\me\Desktop\flutto.exe"),
+            PathBuf::from(r"C:\Users\me\Desktop\fola.exe"),
         )
         .give_back();
         assert_eq!(reg.snapshot(), registered);
@@ -1543,7 +1543,7 @@ mod tests {
     fn starting_with_the_setting_off_undoes_a_leftover_registration(cx: &mut TestAppContext) {
         let reg = Arc::new(MemoryRegistry::default());
         let backup = Arc::new(MemoryBackup::default());
-        folder_handler::apply(&*reg, &*backup, Path::new(r"C:\Old\flutto.exe")).unwrap();
+        folder_handler::apply(&*reg, &*backup, Path::new(r"C:\Old\fola.exe")).unwrap();
         cx.update(|cx| {
             let store = SettingsStore::global(cx);
             store.update(cx, SettingsStore::mark_loaded);
@@ -1552,7 +1552,7 @@ mod tests {
                 Handler::new(
                     Arc::clone(&reg) as Arc<dyn Registry>,
                     Arc::clone(&backup) as Arc<dyn BackupStore>,
-                    PathBuf::from(r"C:\Old\flutto.exe"),
+                    PathBuf::from(r"C:\Old\fola.exe"),
                 ),
                 cx,
             );

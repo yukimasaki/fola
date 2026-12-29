@@ -61,7 +61,7 @@ fn from_helper() -> bool {
     let Some(path) = crate::dialog_window::response_server_exe() else {
         return false;
     };
-    let bytes = include_bytes!(concat!(env!("OUT_DIR"), "/Flutto.Profiles.exe"));
+    let bytes = include_bytes!(concat!(env!("OUT_DIR"), "/FOLA.Profiles.exe"));
     std::fs::read(path).is_ok_and(|file| file == bytes[..])
 }
 

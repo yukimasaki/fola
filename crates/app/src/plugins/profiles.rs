@@ -99,9 +99,9 @@ mod win {
     }
     fn helper(mode: &str) -> std::io::Result<Command> {
         let exe = std::env::current_exe()?;
-        let bytes = include_bytes!(concat!(env!("OUT_DIR"), "/Flutto.Profiles.exe"));
+        let bytes = include_bytes!(concat!(env!("OUT_DIR"), "/FOLA.Profiles.exe"));
         let bin = root().join("tools").join(format!(
-            "Flutto.Profiles-{:016x}.exe",
+            "FOLA.Profiles-{:016x}.exe",
             arke_core::hash::fnv1a(bytes)
         ));
         std::fs::create_dir_all(bin.parent().unwrap())?;
@@ -803,7 +803,7 @@ mod win {
     }
 
     pub(crate) fn accepts(caller: &str, hwnd: usize, pid: u32) -> bool {
-        if caller.starts_with("flutto.profiles-") {
+        if caller.starts_with("fola.profiles-") || caller.starts_with("flutto.profiles-") {
             return false;
         }
         let Ok(c) = catalog() else { return false };
