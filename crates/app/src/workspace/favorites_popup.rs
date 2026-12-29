@@ -96,6 +96,7 @@ impl Workspace {
         }
         for (ix, (path, label, icon)) in popup.rows.iter().enumerate() {
             let label = label.clone();
+            let path_middle = path.clone();
             let path = path.clone();
             let icon = *icon;
             list = list.child(
@@ -114,9 +115,9 @@ impl Workspace {
                     .hover(|s| s.bg(theme::wash_strong()))
                     .on_mouse_down(
                         MouseButton::Middle,
-                        cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                        cx.listener(move |this, _: &MouseDownEvent, window, cx| {
                             cx.stop_propagation();
-                            this.choose_favorite(path.clone(), true, window, cx);
+                            this.choose_favorite(path_middle.clone(), true, window, cx);
                         }),
                     )
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
