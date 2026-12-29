@@ -208,7 +208,7 @@ pub(crate) fn name_notifier(hwnd: isize) {
     });
     match result {
         Ok(()) => LABELED.lock().push(hwnd),
-        Err(err) => log::info!("notifications go by Flutto's AppUserModelID: {err}"),
+        Err(err) => log::info!("notifications go by FOLA's AppUserModelID: {err}"),
     }
 }
 
@@ -451,19 +451,19 @@ mod tests {
 
     #[test]
     fn only_this_exe_counts() {
-        let exe = Path::new(r"C:\Program Files\Flutto\flutto.exe");
+        let exe = Path::new(r"C:\Program Files\FOLA\fola.exe");
         for same in [
-            r"C:\Program Files\Flutto\flutto.exe",
-            r"c:\program files\flutto\FLUTTO.EXE",
-            r"C:/Program Files/Flutto/flutto.exe",
-            r"\\?\C:\Program Files\Flutto\flutto.exe",
+            r"C:\Program Files\FOLA\fola.exe",
+            r"c:\program files\fola\FOLA.EXE",
+            r"C:/Program Files/FOLA/fola.exe",
+            r"\\?\C:\Program Files\FOLA\fola.exe",
         ] {
             assert!(starts_exe(Path::new(same), exe), "{same}");
         }
         for other in [
-            r"C:\Program Files\Flutto\unins000.exe",
-            r"D:\Tools\Flutto\flutto.exe",
-            r"C:\Program Files\Flutto\flutto.exe.bak",
+            r"C:\Program Files\FOLA\unins000.exe",
+            r"D:\Tools\FOLA\fola.exe",
+            r"C:\Program Files\FOLA\fola.exe.bak",
             r"C:\Windows\explorer.exe",
             "",
         ] {
@@ -474,7 +474,7 @@ mod tests {
     /// A folder under %TEMP% for one test; only it is ever touched.
     fn scratch(tag: &str) -> tempfile::TempDir {
         tempfile::Builder::new()
-            .prefix(&format!("flutto-test-pins-{tag}-"))
+            .prefix(&format!("fola-test-pins-{tag}-"))
             .tempdir()
             .unwrap()
     }
@@ -487,7 +487,7 @@ mod tests {
         std::fs::create_dir_all(taskbar.join("sub")).unwrap();
         std::fs::create_dir_all(implicit.join("abc").join("deeper").join("too deep")).unwrap();
         for file in [
-            taskbar.join("Flutto.lnk"),
+            taskbar.join("FOLA.lnk"),
             taskbar.join("notes.txt"),
             taskbar.join("sub").join("Nested.lnk"),
             implicit.join("abc").join("Program.LNK"),
@@ -500,7 +500,7 @@ mod tests {
         ] {
             std::fs::write(&file, b"").unwrap();
         }
-        assert_eq!(shortcuts_in(&taskbar, false), [taskbar.join("Flutto.lnk")]);
+        assert_eq!(shortcuts_in(&taskbar, false), [taskbar.join("FOLA.lnk")]);
         assert_eq!(
             shortcuts_in(&implicit, true),
             [
@@ -570,7 +570,7 @@ mod tests {
         std::fs::write(&other, b"").unwrap();
         let link = |name: &str| root.join(name);
         make_link(&link("plain.lnk"), &exe, "", None);
-        make_link(&link("old.lnk"), &exe, "", Some("Flutto.FileManager.old"));
+        make_link(&link("old.lnk"), &exe, "", Some("FOLA.FileManager.old"));
         make_link(&link("background.lnk"), &exe, "--background", None);
         make_link(&link("folder.lnk"), &exe, r#""C:\Work""#, None);
         make_link(&link("current.lnk"), &exe, "", Some(INSTALLED));
@@ -604,7 +604,7 @@ mod tests {
         assert_eq!(
             read_link(&link("background.lnk")),
             (INSTALLED.to_owned(), String::new()),
-            "a pin that started Flutto with no window starts a plain one"
+            "a pin that started FOLA with no window starts a plain one"
         );
         assert_eq!(
             read_link(&link("folder.lnk")),
@@ -629,24 +629,24 @@ mod tests {
     #[test]
     fn the_installed_copy_has_the_installers_id() {
         assert_eq!(
-            for_exe(Path::new(r"C:\Program Files\Flutto\flutto.exe"), true),
-            "Flutto.FileManager"
+            for_exe(Path::new(r"C:\Program Files\FOLA\fola.exe"), true),
+            "FOLA.FileManager"
         );
     }
 
     #[test]
     fn another_copy_has_an_id_of_its_own_from_its_path() {
-        let portable = for_exe(Path::new(r"D:\Tools\Flutto\flutto.exe"), false);
-        assert!(portable.starts_with("Flutto.FileManager."), "{portable}");
+        let portable = for_exe(Path::new(r"D:\Tools\FOLA\fola.exe"), false);
+        assert!(portable.starts_with("FOLA.FileManager."), "{portable}");
         assert_ne!(portable, INSTALLED);
         assert_eq!(
             portable,
-            for_exe(Path::new(r"d:\tools\FLUTTO\Flutto.exe"), false),
+            for_exe(Path::new(r"d:\tools\FOLA\FOLA.exe"), false),
             "the same exe however it is spelled"
         );
         assert_ne!(
             portable,
-            for_exe(Path::new(r"D:\Build\target\debug\flutto.exe"), false),
+            for_exe(Path::new(r"D:\Build\target\debug\fola.exe"), false),
             "a build elsewhere is another copy"
         );
         // Windows takes at most 128 characters, without spaces.
@@ -667,12 +667,12 @@ mod tests {
 
     #[test]
     fn a_pin_starts_the_exe_alone() {
-        let exe = Path::new(r"C:\Program Files\Flutto\flutto.exe");
-        assert_eq!(relaunch_command(exe), r#""C:\Program Files\Flutto\flutto.exe""#);
+        let exe = Path::new(r"C:\Program Files\FOLA\fola.exe");
+        assert_eq!(relaunch_command(exe), r#""C:\Program Files\FOLA\fola.exe""#);
         assert!(
             !relaunch_command(exe).contains("--"),
             "never the resident process's flags"
         );
-        assert_eq!(icon_resource(exe), r"C:\Program Files\Flutto\flutto.exe,0");
+        assert_eq!(icon_resource(exe), r"C:\Program Files\FOLA\fola.exe,0");
     }
 }

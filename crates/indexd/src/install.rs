@@ -37,10 +37,10 @@ use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitFo
 use windows::Win32::UI::Shell::{FOLDERID_ProgramFiles, KNOWN_FOLDER_FLAG, SHGetKnownFolderPath};
 use windows::core::{Owned, PCWSTR, PWSTR};
 
-const DISPLAY_NAME: &str = "Flutto Index";
-const DESCRIPTION: &str = "Lets Flutto see file changes on NTFS drives instantly, including \
-    changes made while Flutto was closed (reads the change journal; never reads file contents). \
-    Installed only when you choose it in Flutto; remove it there.";
+const DISPLAY_NAME: &str = "FOLA Index";
+const DESCRIPTION: &str = "Lets FOLA see file changes on NTFS drives instantly, including \
+    changes made while FOLA was closed (reads the change journal; never reads file contents). \
+    Installed only when you choose it in FOLA; remove it there.";
 
 /// A service or service control manager handle, closed when dropped.
 struct Handle(Owned<SC_HANDLE>);
@@ -577,11 +577,11 @@ mod tests {
 
     #[test]
     fn command_line_round_trips_the_allowed_users() {
-        let exe = Path::new(r"C:\Program Files\Flutto\flutto-indexd.exe");
+        let exe = Path::new(r"C:\Program Files\FOLA\fola-indexd.exe");
         let cmd = command_line(exe, &[ME.into(), YOU.into()]);
         assert_eq!(
             cmd,
-            format!(r#""C:\Program Files\Flutto\flutto-indexd.exe" run --allow {ME} --allow {YOU}"#)
+            format!(r#""C:\Program Files\FOLA\fola-indexd.exe" run --allow {ME} --allow {YOU}"#)
         );
         assert_eq!(parse_allowed(&cmd), [ME, YOU]);
         assert_eq!(
@@ -603,7 +603,7 @@ mod tests {
     #[test]
     fn installs_under_program_files() {
         let p = install_path().unwrap();
-        assert!(p.ends_with(r"Flutto\flutto-indexd.exe"));
+        assert!(p.ends_with(r"FOLA\fola-indexd.exe"));
         assert!(p.starts_with(std::env::var("ProgramFiles").unwrap()));
     }
 }

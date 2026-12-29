@@ -171,7 +171,7 @@ pub(crate) fn other_copies(exe: &Path) -> Vec<PathBuf> {
         .map(|dir| PathBuf::from(dir).join(arke_core::identity::EXE))
         .collect();
     if let Some(local) = env("LOCALAPPDATA") {
-        candidates.push(local.join(r"Programs\Flutto\flutto.exe"));
+        candidates.push(local.join(r"Programs\FOLA\fola.exe"));
         // winget's portable install: Packages\Koimsurai.Arke_<source>\arke.exe
         if let Ok(dirs) = std::fs::read_dir(local.join(r"Microsoft\WinGet\Packages")) {
             candidates.extend(
@@ -179,7 +179,7 @@ pub(crate) fn other_copies(exe: &Path) -> Vec<PathBuf> {
                     .filter(|d| {
                         d.file_name()
                             .to_string_lossy()
-                            .starts_with("Flutto.FileManager_")
+                            .starts_with("FOLA.FileManager_")
                     })
                     .map(|d| d.path().join(arke_core::identity::EXE)),
             );
@@ -195,7 +195,7 @@ pub(crate) fn other_copies(exe: &Path) -> Vec<PathBuf> {
         scoop_roots
             .into_iter()
             .flatten()
-            .map(|root| root.join(r"apps\flutto\current\flutto.exe")),
+            .map(|root| root.join(r"apps\fola\current\fola.exe")),
     );
     candidates.extend(running_copies());
     distinct_others(exe, candidates)
@@ -252,7 +252,7 @@ fn wait_for_profile_helpers(folder: &Path) {
             .is_some_and(|p| p.as_os_str().eq_ignore_ascii_case(tools.as_os_str()))
             && path.file_name().is_some_and(|f| {
                 let name = f.to_string_lossy().to_ascii_lowercase();
-                name.starts_with("flutto.profiles-") && name.ends_with(".exe")
+                name.starts_with("fola.profiles-") && name.ends_with(".exe")
             })
     }) && std::time::Instant::now() < deadline
     {
@@ -271,8 +271,8 @@ fn running_copies() -> Vec<PathBuf> {
                 .file_stem()
                 .map_or_default(|n| n.to_string_lossy().to_lowercase());
             is_exe
-                && (stem == arke_core::identity::STEM || stem.starts_with("flutto-"))
-                && stem != "flutto-indexd"
+                && (stem == arke_core::identity::STEM || stem.starts_with("fola-"))
+                && stem != "fola-indexd"
         })
         .collect()
 }
@@ -593,7 +593,7 @@ fn run_step(step: &Step, exe: &Path) -> Outcome {
             // (`shell_host.rs`) and keeps the exe busy; Arke is going, so it goes too.
             let stopped = stop_other_copies(exe);
             if stopped > 0 {
-                log::info!("uninstall: stopped {stopped} leftover Flutto processes");
+                log::info!("uninstall: stopped {stopped} leftover FOLA processes");
             }
             match quit {
                 Quit::Gone => Outcome::Done(None),
@@ -736,7 +736,7 @@ pub(crate) fn message_box(text: &str, ask: bool, warning: bool) -> bool {
     };
     use windows::core::PCWSTR;
     let text = arke_core::wide(text);
-    let title = arke_core::wide("Flutto");
+    let title = arke_core::wide("FOLA");
     let mut style = MB_SETFOREGROUND;
     style |= if ask { MB_YESNO | MB_DEFBUTTON2 } else { MB_OK };
     style |= if ask || warning {
@@ -760,7 +760,7 @@ pub(crate) fn run_cli(args: &[String]) -> std::process::ExitCode {
     }
     // Asks the service manager only; nothing is changed.
     let Some(machine) = Machine::detect(arke_indexd::client::installed()) else {
-        console::stderr("flutto: cannot find its own exe\n");
+        console::stderr("fola: cannot find its own exe\n");
         return std::process::ExitCode::FAILURE;
     };
     let steps = plan(&machine, options.keep_settings);
@@ -822,7 +822,7 @@ pub(crate) fn start_from_app(keep_settings: bool) -> std::io::Result<()> {
     // the test binary as the uninstaller and quit the app under the test: it gets the error
     // instead, which the dialog shows.
     if cfg!(test) {
-        return Err(std::io::Error::other("tests never remove Flutto"));
+        return Err(std::io::Error::other("tests never remove FOLA"));
     }
     let exe = crate::paths::own_exe()?;
     if crate::update::installed_by_setup()
@@ -909,20 +909,20 @@ mod tests {
                 Step::DeleteShortcut(
                     Shortcut::StartMenu,
                     PathBuf::from(
-                        r"C:\Users\me\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Flutto.lnk"
+                        r"C:\Users\me\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\FOLA.lnk"
                     )
                 ),
                 Step::DeleteShortcut(
                     Shortcut::Startup,
                     PathBuf::from(
-                        r"C:\Users\me\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\Flutto.lnk"
+                        r"C:\Users\me\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\FOLA.lnk"
                     )
                 ),
                 Step::ForgetPasswords,
                 Step::ClearJumpList,
-                Step::DeleteData(PathBuf::from(r"C:\Users\me\AppData\Local\Flutto")),
-                Step::DeleteSettings(PathBuf::from(r"C:\Users\me\AppData\Roaming\Flutto")),
-                Step::DeleteExe(PathBuf::from(r"C:\Users\me\AppData\Tools\flutto.exe")),
+                Step::DeleteData(PathBuf::from(r"C:\Users\me\AppData\Local\FOLA")),
+                Step::DeleteSettings(PathBuf::from(r"C:\Users\me\AppData\Roaming\FOLA")),
+                Step::DeleteExe(PathBuf::from(r"C:\Users\me\AppData\Tools\fola.exe")),
             ]
         );
     }
@@ -945,22 +945,22 @@ mod tests {
                     Step::KeepShared(other.clone()),
                     Step::RestoreFolderHandler {
                         settings: Some(PathBuf::from(
-                            r"C:\Users\me\AppData\Roaming\Flutto\settings.json"
+                            r"C:\Users\me\AppData\Roaming\FOLA\settings.json"
                         )),
                     },
                     Step::DeleteShortcut(
                         Shortcut::StartMenu,
                         PathBuf::from(
-                            r"C:\Users\me\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Flutto.lnk"
+                            r"C:\Users\me\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\FOLA.lnk"
                         )
                     ),
                     Step::DeleteShortcut(
                         Shortcut::Startup,
                         PathBuf::from(
-                            r"C:\Users\me\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\Flutto.lnk"
+                            r"C:\Users\me\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\FOLA.lnk"
                         )
                     ),
-                    Step::DeleteExe(PathBuf::from(r"C:\Users\me\AppData\Tools\flutto.exe")),
+                    Step::DeleteExe(PathBuf::from(r"C:\Users\me\AppData\Tools\fola.exe")),
                 ]
             );
         }
@@ -998,17 +998,17 @@ mod tests {
 
     #[test]
     fn matches_its_own_exe_only() {
-        let exe = Path::new(r"C:\Users\me\AppData\Local\Programs\Flutto\flutto.exe");
+        let exe = Path::new(r"C:\Users\me\AppData\Local\Programs\FOLA\fola.exe");
         assert!(crate::instance::same_file(
-            Path::new(r"c:\users\ME\appdata\local\programs\flutto\FLUTTO.EXE"),
+            Path::new(r"c:\users\ME\appdata\local\programs\fola\FOLA.EXE"),
             exe
         ));
         assert!(!crate::instance::same_file(
-            Path::new(r"D:\Flutto\flutto.exe"),
+            Path::new(r"D:\FOLA\fola.exe"),
             exe
         ));
         assert!(!crate::instance::same_file(
-            Path::new(r"C:\Users\me\AppData\Local\Programs\Flutto\flutto.exe.old"),
+            Path::new(r"C:\Users\me\AppData\Local\Programs\FOLA\fola.exe.old"),
             exe
         ));
     }
@@ -1017,7 +1017,7 @@ mod tests {
     fn leaves_an_installed_copy_to_its_uninstaller() {
         let root = Path::new(r"C:\Users\me\AppData");
         let mut m = machine(root);
-        m.exe = PathBuf::from(r"C:\Users\me\AppData\Local\Programs\Flutto\flutto.exe");
+        m.exe = PathBuf::from(r"C:\Users\me\AppData\Local\Programs\FOLA\fola.exe");
         m.setup = true;
         let steps = plan(&m, false);
         assert_eq!(steps.last(), Some(&Step::LeaveToSetup));
@@ -1041,7 +1041,7 @@ mod tests {
     fn keeps_settings_and_package_managed_exes() {
         let root = Path::new(r"C:\Users\me\AppData");
         let mut m = machine(root);
-        m.exe = PathBuf::from(r"C:\Users\me\scoop\apps\flutto\current\flutto.exe");
+        m.exe = PathBuf::from(r"C:\Users\me\scoop\apps\fola\current\fola.exe");
         m.manager = crate::update::package_manager_for(&m.exe, &[]);
         let steps = plan(&m, true);
         assert!(
@@ -1050,11 +1050,11 @@ mod tests {
         );
         assert!(steps.contains(&Step::RestoreFolderHandler {
             settings: Some(PathBuf::from(
-                r"C:\Users\me\AppData\Roaming\Flutto\settings.json"
+                r"C:\Users\me\AppData\Roaming\FOLA\settings.json"
             ))
         }));
         assert!(steps.contains(&Step::KeepSettings(PathBuf::from(
-            r"C:\Users\me\AppData\Roaming\Flutto"
+            r"C:\Users\me\AppData\Roaming\FOLA"
         ))));
         assert!(
             !steps.iter().any(|s| matches!(s, Step::DeleteSettings(_))),
@@ -1065,14 +1065,14 @@ mod tests {
         assert_eq!(steps.last(), Some(&Step::KeepExe(PackageManager::Scoop)));
         // winget's portable folder too; a plain folder is Arke's to delete.
         let winget = PathBuf::from(
-            r"C:\Users\me\AppData\Local\Microsoft\WinGet\Packages\Flutto.FileManager_x\flutto.exe",
+            r"C:\Users\me\AppData\Local\Microsoft\WinGet\Packages\FOLA.FileManager_x\fola.exe",
         );
         m.manager = crate::update::package_manager_for(&winget, &[]);
         assert_eq!(
             plan(&m, false).last(),
             Some(&Step::KeepExe(PackageManager::Winget))
         );
-        m.exe = PathBuf::from(r"D:\Apps\Flutto\flutto.exe");
+        m.exe = PathBuf::from(r"D:\Apps\FOLA\fola.exe");
         m.manager = crate::update::package_manager_for(&m.exe, &[]);
         assert_eq!(
             plan(&m, false).last(),
@@ -1082,7 +1082,7 @@ mod tests {
 
     #[test]
     fn sandbox_and_missing_folders_leave_steps_out() {
-        let mut m = machine(Path::new(r"C:\Temp\flutto-test"));
+        let mut m = machine(Path::new(r"C:\Temp\fola-test"));
         m.sandbox = true;
         m.appdata = None;
         let steps = plan(&m, false);
@@ -1094,24 +1094,24 @@ mod tests {
                 .any(|s| matches!(s, Step::DeleteShortcut(..) | Step::DeleteSettings(_)))
         );
         assert!(steps.contains(&Step::DeleteData(PathBuf::from(
-            r"C:\Temp\flutto-test\Local\Flutto"
+            r"C:\Temp\fola-test\Local\FOLA"
         ))));
     }
 
     #[test]
     fn refuses_folders_that_are_not_arkes_own() {
-        assert!(check_folder(Path::new(r"C:\Users\me\AppData\Roaming\Flutto")).is_ok());
-        assert!(check_folder(Path::new(r"C:\Users\me\AppData\Local\flutto")).is_ok());
+        assert!(check_folder(Path::new(r"C:\Users\me\AppData\Roaming\FOLA")).is_ok());
+        assert!(check_folder(Path::new(r"C:\Users\me\AppData\Local\fola")).is_ok());
         for bad in [
-            r"C:\Flutto",
+            r"C:\FOLA",
             r"C:\",
             r"C:\Users\me\AppData\Roaming",
-            r"C:\Users\Flutto",
-            r"Flutto",
-            r"AppData\Flutto",
-            r"C:\Users\me\AppData\Roaming\Flutto\..",
+            r"C:\Users\FOLA",
+            r"FOLA",
+            r"AppData\FOLA",
+            r"C:\Users\me\AppData\Roaming\FOLA\..",
             r"C:\Users\me\AppData\Roaming\Arke",
-            r"C:\Users\me\AppData\Roaming\Flutto2",
+            r"C:\Users\me\AppData\Roaming\FOLA2",
         ] {
             assert!(check_folder(Path::new(bad)).is_err(), "{bad}");
         }
@@ -1141,15 +1141,15 @@ mod tests {
 
     #[test]
     fn exe_deletion_quotes_the_path_and_retries() {
-        let exe = Path::new(r"C:\Program Files (x86)\My Tools & Co\flutto.exe");
+        let exe = Path::new(r"C:\Program Files (x86)\My Tools & Co\fola.exe");
         assert!(check_exe(exe).is_ok());
         let command = delete_exe_command(exe);
-        assert!(command.contains(r#"del /f /q "C:\Program Files (x86)\My Tools & Co\flutto.exe""#));
-        assert!(command.contains(r#""C:\Program Files (x86)\My Tools & Co\flutto.exe.old""#));
+        assert!(command.contains(r#"del /f /q "C:\Program Files (x86)\My Tools & Co\fola.exe""#));
+        assert!(command.contains(r#""C:\Program Files (x86)\My Tools & Co\fola.exe.old""#));
         assert!(command.contains("for /l %i in (1,1,60)"));
-        assert!(check_exe(Path::new(r"C:\x\100%\flutto.exe")).is_err());
+        assert!(check_exe(Path::new(r"C:\x\100%\fola.exe")).is_err());
         assert!(check_exe(Path::new(r"C:\x\arke.dll")).is_err());
-        assert!(check_exe(Path::new(r"flutto.exe")).is_err());
+        assert!(check_exe(Path::new(r"fola.exe")).is_err());
     }
 
     #[test]
@@ -1178,7 +1178,7 @@ mod tests {
     /// as planned, and nothing else changes.
     #[test]
     fn the_settings_stay_when_folders_were_not_handed_back() {
-        let settings = PathBuf::from(r"C:\Users\me\AppData\Roaming\Flutto");
+        let settings = PathBuf::from(r"C:\Users\me\AppData\Roaming\FOLA");
         assert_eq!(
             after_restore(Step::DeleteSettings(settings.clone()), true),
             Step::KeepForRetry(settings.clone())
@@ -1187,14 +1187,14 @@ mod tests {
             after_restore(Step::DeleteSettings(settings.clone()), false),
             Step::DeleteSettings(settings.clone())
         );
-        let data = PathBuf::from(r"C:\Users\me\AppData\Local\Flutto");
+        let data = PathBuf::from(r"C:\Users\me\AppData\Local\FOLA");
         assert_eq!(
             after_restore(Step::DeleteData(data.clone()), true),
             Step::DeleteData(data)
         );
-        assert!(label(&Step::KeepForRetry(settings.clone())).contains(r"Roaming\Flutto"));
+        assert!(label(&Step::KeepForRetry(settings.clone())).contains(r"Roaming\FOLA"));
         assert!(matches!(
-            run_step(&Step::KeepForRetry(settings), Path::new(r"C:\x\flutto.exe")),
+            run_step(&Step::KeepForRetry(settings), Path::new(r"C:\x\fola.exe")),
             Outcome::Skipped(_)
         ));
     }

@@ -171,7 +171,7 @@ static partial class Program
         string key;
         using (var sha = SHA256.Create())
             key = BitConverter.ToString(sha.ComputeHash(utf.GetBytes(Path.GetFullPath(Dir(id)).ToUpperInvariant())));
-        using (var gate = new System.Threading.Mutex(false, @"Local\Flutto.Inherit." + key))
+        using (var gate = new System.Threading.Mutex(false, @"Local\FOLA.Inherit." + key))
         {
             try { if (!gate.WaitOne(5000)) throw new TimeoutException(); }
             catch (System.Threading.AbandonedMutexException) { }
@@ -309,7 +309,7 @@ static partial class Program
         int process;
         if (hwnd != IntPtr.Zero && GetWindowThreadProcessId(hwnd, out process) != 0 && process == pid)
             return Hello.Verify(hwnd);
-        // Before the first Flutto window, use a real themed owner for consent.
+        // Before the first FOLA window, use a real themed owner for consent.
         return Prompt("hello", "Windows Hello", T("profile.verify").Replace("#p", p.Name)) != null;
     }
 
@@ -401,9 +401,9 @@ static partial class Program
                 if (!Stop(p.Id))
                     return 2;
             ClearGuest();
-            Atomic(Path.Combine(Dir("guest"), ".flutto-guest"), new byte[0]);
+            Atomic(Path.Combine(Dir("guest"), ".fola-guest"), new byte[0]);
             if (!String.Equals(Path.GetFullPath(Path.Combine(Path.GetDirectoryName(exe), "data")), root, StringComparison.OrdinalIgnoreCase))
-                Atomic(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Flutto", "Profiles", "guest", ".flutto-guest"), new byte[0]);
+                Atomic(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FOLA", "Profiles", "guest", ".fola-guest"), new byte[0]);
             Json(Path.Combine(Dir("guest"), "settings.json"), new { favorites = new string[0], pinned = new string[0], quick_access_seen = new string[0], keep_running = false, remember_folders = false, remember_commands = false, search_history = false, home_recent_files = false, onboarding_done = true, onboarding_offered = true, start_menu_offered = true, start_location = "home_page" });
             Atomic(Path.Combine(root, "guest.start"), utf.GetBytes("start"));
         }
@@ -449,12 +449,12 @@ static partial class Program
             Dir("guest")
         };
         if (!String.Equals(Path.GetFullPath(Path.Combine(Path.GetDirectoryName(exe), "data")), root, StringComparison.OrdinalIgnoreCase))
-            dirs.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Flutto", "Profiles", "guest"));
+            dirs.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FOLA", "Profiles", "guest"));
         foreach (var dir in dirs)
         {
             if (!Directory.Exists(dir))
                 continue;
-            if (!File.Exists(Path.Combine(dir, ".flutto-guest")) || (File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0)
+            if (!File.Exists(Path.Combine(dir, ".fola-guest")) || (File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0)
                 throw new IOException(Program.T("profile.guest_error"));
             Directory.Delete(dir, true);
         }
@@ -500,7 +500,7 @@ static partial class Program
     static void Watch()
     {
         // A quick remove/re-enable can overlap the previous watch's last tick.
-        using (var gate = new System.Threading.Mutex(false, @"Local\Flutto.ProfileWatch." + pid))
+        using (var gate = new System.Threading.Mutex(false, @"Local\FOLA.ProfileWatch." + pid))
         {
             try { if (!gate.WaitOne(2000)) return; }
             catch (System.Threading.AbandonedMutexException) { }
@@ -723,7 +723,7 @@ static partial class Program
                     return 0;
             }
 
-            using (var m = new System.Threading.Mutex(false, @"Local\Flutto.ProfileManager." + Path.GetFullPath(root).ToLowerInvariant().GetHashCode()))
+            using (var m = new System.Threading.Mutex(false, @"Local\FOLA.ProfileManager." + Path.GetFullPath(root).ToLowerInvariant().GetHashCode()))
             {
                 try
                 {

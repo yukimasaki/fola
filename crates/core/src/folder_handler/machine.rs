@@ -30,7 +30,7 @@ pub const RUN_AS: &str = "Interactive User";
 /// installer's).
 pub const MARK_VALUE: &str = "RegisteredBy";
 /// [`MARK_VALUE`]'s text.
-pub const MARK: &str = "Open folders in Flutto";
+pub const MARK: &str = "Open folders in FOLA";
 /// The class's name, as the installer writes it.
 const NAME: &str = crate::identity::NAME;
 
@@ -229,11 +229,11 @@ mod tests {
     use super::super::MemoryRegistry;
     use super::*;
 
-    const EXE: &str = r"C:\Users\me\Tools\Flutto\flutto.exe";
+    const EXE: &str = r"C:\Users\me\Tools\FOLA\fola.exe";
     const SERVER: &str =
-        r"Software\Classes\CLSID\{E9C972AD-AD36-47CB-9570-72C735C74F5B}\LocalServer32";
-    const CLASS: &str = r"Software\Classes\CLSID\{E9C972AD-AD36-47CB-9570-72C735C74F5B}";
-    const APP_ID: &str = r"Software\Classes\AppID\{E9C972AD-AD36-47CB-9570-72C735C74F5B}";
+        r"Software\Classes\CLSID\{BE3DEED0-FD64-434B-A3A1-408666EFED13}\LocalServer32";
+    const CLASS: &str = r"Software\Classes\CLSID\{BE3DEED0-FD64-434B-A3A1-408666EFED13}";
+    const APP_ID: &str = r"Software\Classes\AppID\{BE3DEED0-FD64-434B-A3A1-408666EFED13}";
 
     fn exe() -> &'static Path {
         Path::new(EXE)
@@ -250,7 +250,7 @@ mod tests {
 
     /// What `installer/arke.iss` writes for an all-users install at `exe`.
     fn installer(reg: &MemoryRegistry, exe: &str) {
-        reg.put(CLASS, "", "Flutto");
+        reg.put(CLASS, "", "FOLA");
         reg.put(CLASS, "AppID", ARKE_CLSID);
         reg.put(SERVER, "", &format!("\"{exe}\""));
         reg.put(APP_ID, "RunAs", RUN_AS);
@@ -299,7 +299,7 @@ mod tests {
         let reg = machine();
         installer(&reg, EXE);
         assert_eq!(read(&reg, exe(), THERE), Machine::This { ours: false });
-        let installed = r"C:\Program Files\Flutto\flutto.exe";
+        let installed = r"C:\Program Files\FOLA\fola.exe";
         installer(&reg, installed);
         let before = reg.snapshot();
         let state = read(&reg, exe(), THERE);
@@ -320,7 +320,7 @@ mod tests {
     #[test]
     fn the_registration_of_another_copy_is_pointed_here_but_not_removed() {
         let reg = machine();
-        let other = Path::new(r"D:\Apps\flutto-0.11.0.exe");
+        let other = Path::new(r"D:\Apps\fola-0.11.0.exe");
         register(&reg, other).unwrap();
         let state = read(&reg, exe(), THERE);
         assert_eq!(state, Machine::Other { ours: true });
@@ -352,8 +352,8 @@ mod tests {
     fn refuses_what_com_could_not_start_safely() {
         let reg = machine();
         for bad in [
-            r"flutto.exe",
-            r"C:\Tools\flutto.bat",
+            r"fola.exe",
+            r"C:\Tools\fola.bat",
             r#"C:\Tools\ar"ke.exe"#,
             r"\\?\",
             "",

@@ -210,7 +210,7 @@ static partial class Program
         {
             Title = Program.T("profile.shortcut"),
             InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
-            FileName = "Flutto - " + String.Concat(p.Name.Split(Path.GetInvalidFileNameChars())) + ".lnk",
+            FileName = "FOLA - " + String.Concat(p.Name.Split(Path.GetInvalidFileNameChars())) + ".lnk",
             Filter = Program.T("profile.shortcut_file") + "|*.lnk"
         }
 

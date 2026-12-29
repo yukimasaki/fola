@@ -285,10 +285,10 @@ impl Pattern {
     }
 }
 
-/// Whether an exe is Arke by its file name: `arke.exe`, or a release download as it comes
-/// (`arke-0.1.1.exe`, `arke-0.1.1-arm64.exe`, which is also what winget installs). Only matching
-/// `arke.exe` made turning the setting off leave a release exe's values behind as "another
-/// program's", and made each update save the previous Arke's command as the value to put back.
+/// Whether an exe is FOLA by its file name: `fola.exe`, or a release download as it comes
+/// (`fola-0.1.1.exe`, `fola-0.1.1-arm64.exe`, which is also what winget installs). Only matching
+/// `fola.exe` made turning the setting off leave a release exe's values behind as "another
+/// program's", and made each update save the previous FOLA's command as the value to put back.
 #[must_use]
 pub fn is_arke_exe(name: &str) -> bool {
     let path = Path::new(name);
@@ -298,7 +298,7 @@ pub fn is_arke_exe(name: &str) -> bool {
     let stem = path
         .file_stem()
         .map_or_default(|s| s.to_string_lossy().to_ascii_lowercase());
-    exe && (stem == crate::identity::STEM || (stem.starts_with("flutto-") && stem != "flutto-indexd"))
+    exe && (stem == crate::identity::STEM || (stem.starts_with("fola-") && stem != "fola-indexd"))
 }
 
 /// The exe path inside `"<exe>"<suffix>`.
@@ -833,7 +833,7 @@ pub fn restore(reg: &dyn Registry, store: &dyn BackupStore) -> Result<Restored, 
         (b.entries, b.created_keys)
     } else {
         // No record of the originals: assume there were none.
-        let entries: Vec<BackupEntry> = specs(Path::new("flutto.exe"), true, VerbMode::Command)
+        let entries: Vec<BackupEntry> = specs(Path::new("fola.exe"), true, VerbMode::Command)
             .into_iter()
             .map(|s| BackupEntry {
                 key: s.key,
@@ -1007,7 +1007,7 @@ pub fn describe(reg: &dyn Registry, exe: &Path) -> Vec<String> {
                 command.as_deref().and_then(registered_exe),
             ) {
                 (None, _) => "not set (File Explorer)".to_string(),
-                (_, Some(path)) if path == exe => "this Flutto".to_string(),
+                (_, Some(path)) if path == exe => "this FOLA".to_string(),
                 (_, Some(path)) => format!(
                     "another exe ({})",
                     path.file_name()
@@ -1019,7 +1019,7 @@ pub fn describe(reg: &dyn Registry, exe: &Path) -> Vec<String> {
                 None => "no DelegateExecute",
                 Some("") => "DelegateExecute empty",
                 Some(id) if id.eq_ignore_ascii_case(ARKE_CLSID) => {
-                    "DelegateExecute Flutto's COM class"
+                    "DelegateExecute FOLA's COM class"
                 }
                 Some(_) => "DelegateExecute set (the shell's own handler runs)",
             };
@@ -1033,7 +1033,7 @@ pub fn describe(reg: &dyn Registry, exe: &Path) -> Vec<String> {
             let who = match server.as_deref().and_then(|text| command_exe(text, "")) {
                 None if server.is_none() => "not registered".to_string(),
                 None => "another program".to_string(),
-                Some(path) if path == exe => "this Flutto".to_string(),
+                Some(path) if path == exe => "this FOLA".to_string(),
                 Some(path) => format!(
                     "another exe ({})",
                     path.file_name()
@@ -1095,7 +1095,7 @@ pub fn describe_open_commands(
                 None => "no DelegateExecute",
                 Some("") => "DelegateExecute empty",
                 Some(id) if id.eq_ignore_ascii_case(ARKE_CLSID) => {
-                    "DelegateExecute Flutto's COM class"
+                    "DelegateExecute FOLA's COM class"
                 }
                 Some(_) => "DelegateExecute set",
             };
@@ -1131,7 +1131,7 @@ pub fn describe_open_commands(
         Some(who) => format!(
             "- Opening a folder with \"Open\" fails with 0x800401F5 (application not found): {who}, which is missing"
         ),
-        None => "- No Directory or Drive open command names a missing exe (a failure through Flutto's COM class is \"class not registered\" or \"server execution failed\", not 0x800401F5)".to_owned(),
+        None => "- No Directory or Drive open command names a missing exe (a failure through FOLA's COM class is \"class not registered\" or \"server execution failed\", not 0x800401F5)".to_owned(),
     });
     lines
 }
@@ -1319,7 +1319,7 @@ impl BackupStore for FileBackup {
 mod tests {
     use super::*;
 
-    const EXE: &str = r"C:\Apps\Flutto\flutto.exe";
+    const EXE: &str = r"C:\Apps\FOLA\fola.exe";
     const OPEN_CMD: &str = r"Software\Classes\Folder\shell\open\command";
     const EXPLORE_CMD: &str = r"Software\Classes\Folder\shell\explore\command";
     const NEW_WINDOW_CMD: &str = r"Software\Classes\Folder\shell\opennewwindow\command";
@@ -1328,7 +1328,7 @@ mod tests {
     const WIN_E_CMD: &str = r"Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow\command";
     const STOCK_DELEGATE: &str = "{11dbb47c-a525-400b-9e80-a54615a090c0}";
     const COM_SERVER: &str =
-        r"Software\Classes\CLSID\{E9C972AD-AD36-47CB-9570-72C735C74F5B}\LocalServer32";
+        r"Software\Classes\CLSID\{BE3DEED0-FD64-434B-A3A1-408666EFED13}\LocalServer32";
 
     fn exe() -> &'static Path {
         Path::new(EXE)
@@ -1353,7 +1353,7 @@ mod tests {
         reg.put(
             EXPLORE_CMD,
             "",
-            r#""C:\Users\me\Downloads\flutto-0.2.0.exe" "%1""#,
+            r#""C:\Users\me\Downloads\fola-0.2.0.exe" "%1""#,
         );
         reg.put(EXPLORE_CMD, "DelegateExecute", STOCK_DELEGATE);
         reg.put(NEW_WINDOW_CMD, "", &format!(r#""{EXE}" --new-window "%1""#));
@@ -1364,11 +1364,11 @@ mod tests {
         assert_eq!(
             describe(&reg, exe()),
             [
-                "- folder open: this Flutto, DelegateExecute empty",
-                "- folder explore: another exe (flutto-0.2.0.exe), DelegateExecute set (the shell's own handler runs)",
-                "- folder opennewwindow: this Flutto, DelegateExecute Flutto's COM class",
+                "- folder open: this FOLA, DelegateExecute empty",
+                "- folder explore: another exe (fola-0.2.0.exe), DelegateExecute set (the shell's own handler runs)",
+                "- folder opennewwindow: this FOLA, DelegateExecute FOLA's COM class",
                 "- Win+E: another program, DelegateExecute empty",
-                "- COM class: this Flutto",
+                "- COM class: this FOLA",
             ]
         );
     }
@@ -1430,7 +1430,7 @@ mod tests {
         assert_eq!(check(false), ComServer::This);
         assert!(asked.lock().is_empty(), "this exe needs no file check");
 
-        let other = r"D:\Tools\flutto-0.11.0.exe";
+        let other = r"D:\Tools\fola-0.11.0.exe";
         reg.put(COM_SERVER, "", &format!(r#""{other}""#));
         assert_eq!(check(true), ComServer::Other(PathBuf::from(other)));
         assert_eq!(check(false), ComServer::Gone(PathBuf::from(other)));
@@ -1454,13 +1454,13 @@ mod tests {
     fn repairs_a_broken_com_registration_without_backing_it_up() {
         let reg = MemoryRegistry::default();
         let backup = MemoryBackup::default();
-        apply(&reg, &backup, Path::new(r"D:\Gone\flutto.exe")).unwrap();
+        apply(&reg, &backup, Path::new(r"D:\Gone\fola.exe")).unwrap();
         reg.put_raw(
             COM_SERVER,
             "",
             RegValue {
                 kind: 2,
-                ..RegValue::sz(r"%LOCALAPPDATA%\Gone\flutto.exe")
+                ..RegValue::sz(r"%LOCALAPPDATA%\Gone\fola.exe")
             },
         );
         reg.put(COM_SERVER, "Leftover", "x");
@@ -1487,9 +1487,9 @@ mod tests {
     /// another copy that is still there, nor another program.
     #[test]
     fn finds_a_registration_left_for_an_exe_that_is_gone() {
-        let portable = Path::new(r"D:\Flutto\flutto.exe");
-        let gone = Path::new(r"C:\Users\me\Desktop\flutto.exe");
-        let installed = Path::new(r"C:\Program Files\Flutto\flutto.exe");
+        let portable = Path::new(r"D:\FOLA\fola.exe");
+        let gone = Path::new(r"C:\Users\me\Desktop\fola.exe");
+        let installed = Path::new(r"C:\Program Files\FOLA\fola.exe");
         let exists = |path: &Path| path != gone;
         let reg = MemoryRegistry::default();
         assert_eq!(
@@ -1537,7 +1537,7 @@ mod tests {
         let reg = MemoryRegistry::default();
         assert!(!handled_by(&reg, exe()));
         // Another copy of Arke registered itself.
-        reg.put(OPEN_CMD, "", r#""C:\Users\me\Tools\flutto.exe" "%1""#);
+        reg.put(OPEN_CMD, "", r#""C:\Users\me\Tools\fola.exe" "%1""#);
         assert!(!handled_by(&reg, exe()));
         // Win+E alone is enough, and case doesn't matter.
         reg.put(WIN_E_CMD, "", &format!("\"{}\" --home", EXE.to_uppercase()));
@@ -1552,7 +1552,7 @@ mod tests {
         let base = tmp_dir.path().to_path_buf();
         let version = base.join("0.8.0");
         std::fs::create_dir_all(&version).unwrap();
-        std::fs::write(version.join("flutto.exe"), b"x").unwrap();
+        std::fs::write(version.join("fola.exe"), b"x").unwrap();
         let current = base.join("current");
         let linked = std::process::Command::new("cmd")
             .args(["/c", "mklink", "/J"])
@@ -1565,10 +1565,10 @@ mod tests {
         reg.put(
             OPEN_CMD,
             "",
-            &cmd(&current.join("flutto.exe").display().to_string()),
+            &cmd(&current.join("fola.exe").display().to_string()),
         );
-        let mine = handled_by(&reg, &version.join("flutto.exe"));
-        let other = handled_by(&reg, &base.join("other").join("flutto.exe"));
+        let mine = handled_by(&reg, &version.join("fola.exe"));
+        let other = handled_by(&reg, &base.join("other").join("fola.exe"));
         let _ = std::fs::remove_dir(&current);
         assert!(mine);
         assert!(!other);
@@ -1599,7 +1599,7 @@ mod tests {
         // Windows' own, flag and all.
         assert_eq!(
             reg.text(NEW_WINDOW_CMD, "").as_deref(),
-            Some(r#""C:\Apps\Flutto\flutto.exe" --new-window "%1""#)
+            Some(r#""C:\Apps\FOLA\fola.exe" --new-window "%1""#)
         );
         assert_eq!(
             reg.text(NEW_WINDOW_CMD, "DelegateExecute").as_deref(),
@@ -1617,7 +1617,7 @@ mod tests {
         );
         assert_eq!(
             reg.text(WIN_E_CMD, "").as_deref(),
-            Some(r#""C:\Apps\Flutto\flutto.exe" --home"#)
+            Some(r#""C:\Apps\FOLA\fola.exe" --home"#)
         );
         assert_eq!(reg.text(WIN_E_CMD, "DelegateExecute").as_deref(), Some(""));
         for (key, _, _) in reg.snapshot() {
@@ -1653,7 +1653,7 @@ mod tests {
         apply_scoped(&reg, &backup, exe(), true).unwrap();
         assert_eq!(
             reg.text(WIN_E_CMD, "").as_deref(),
-            Some(r#""C:\Apps\Flutto\flutto.exe" --home"#)
+            Some(r#""C:\Apps\FOLA\fola.exe" --home"#)
         );
         let off = apply_scoped(&reg, &backup, exe(), false).unwrap();
         assert_eq!(off.written, 0);
@@ -1694,21 +1694,21 @@ mod tests {
     #[test]
     fn release_file_names_count_as_arke() {
         for name in [
-            "flutto.exe",
-            "Flutto.exe",
-            "flutto-0.1.1.exe",
-            "flutto-0.1.1-arm64.exe",
-            "flutto-0.2.0-nightly.20261112.exe",
+            "fola.exe",
+            "FOLA.exe",
+            "fola-0.1.1.exe",
+            "fola-0.1.1-arm64.exe",
+            "fola-0.2.0-nightly.20261112.exe",
         ] {
             assert!(is_arke_exe(name), "{name}");
         }
         for name in [
             "fm.exe",
-            "flutto-indexd.exe",
+            "fola-indexd.exe",
             "arke.exe",
             "arke-0.14.0.exe",
-            "fluttoology.exe",
-            "flutto-0.1.1.txt",
+            "folaology.exe",
+            "fola-0.1.1.txt",
         ] {
             assert!(!is_arke_exe(name), "{name}");
         }
@@ -1718,7 +1718,7 @@ mod tests {
     fn a_release_exe_is_undone_completely() {
         let reg = MemoryRegistry::default();
         let backup = MemoryBackup::default();
-        let release = Path::new(r"C:\Users\me\Downloads\flutto-0.1.1.exe");
+        let release = Path::new(r"C:\Users\me\Downloads\fola-0.1.1.exe");
         apply(&reg, &backup, release).unwrap();
         let done = restore(&reg, &backup).unwrap();
         assert_eq!(done.left_alone, 0, "nothing mistaken for another program's");
@@ -1730,7 +1730,7 @@ mod tests {
         let reg = MemoryRegistry::default();
         let backup = MemoryBackup::default();
         // What an older build left: its own command recorded as the value before Arke.
-        let old = r#""D:\dist\flutto-0.2.0-nightly.20261112.exe" "%1""#;
+        let old = r#""D:\dist\fola-0.2.0-nightly.20261112.exe" "%1""#;
         backup
             .save(&Backup {
                 version: 1,
@@ -1743,12 +1743,12 @@ mod tests {
                 created_keys: Vec::new(),
             })
             .unwrap();
-        reg.put(OPEN_CMD, "", &cmd(r"C:\Apps\flutto-0.1.1.exe"));
+        reg.put(OPEN_CMD, "", &cmd(r"C:\Apps\fola-0.1.1.exe"));
         restore(&reg, &backup).unwrap();
         assert_eq!(
             reg.text(OPEN_CMD, ""),
             None,
-            "neither Flutto's command is left"
+            "neither FOLA's command is left"
         );
     }
 
@@ -1757,9 +1757,9 @@ mod tests {
         let reg = MemoryRegistry::default();
         let backup = MemoryBackup::default();
         // An older build created the keys; the backup it left only knows another Arke's values.
-        let old_home = r#""D:\dist\flutto-test.exe" --home"#;
+        let old_home = r#""D:\dist\fola-test.exe" --home"#;
         reg.put(WIN_E_CMD, "", old_home);
-        reg.put(OPEN_CMD, "", &cmd(r"D:\dist\flutto-test.exe"));
+        reg.put(OPEN_CMD, "", &cmd(r"D:\dist\fola-test.exe"));
         reg.put(OPEN_CMD, "DelegateExecute", STOCK_DELEGATE);
         reg.put(
             r"Software\Classes\Folder\shell\open",
@@ -1780,7 +1780,7 @@ mod tests {
         assert_eq!(
             reg.text(OPEN_CMD, "DelegateExecute").as_deref(),
             Some(STOCK_DELEGATE),
-            "the value from before Flutto is back"
+            "the value from before FOLA is back"
         );
         assert_eq!(
             reg.text(r"Software\Classes\Folder\shell\open", "MultiSelectModel")
@@ -1964,7 +1964,7 @@ mod tests {
         assert_eq!((applied.written, applied.repaired), (12, 0));
         assert_eq!(
             reg.text(NEW_WINDOW_CMD, "").as_deref(),
-            Some(r#""C:\Apps\Flutto\flutto.exe" --new-window "%1""#)
+            Some(r#""C:\Apps\FOLA\fola.exe" --new-window "%1""#)
         );
         restore(&reg, &backup).unwrap();
         assert_eq!(reg.snapshot(), before);
@@ -1975,7 +1975,7 @@ mod tests {
         let reg = MemoryRegistry::default();
         let backup = MemoryBackup::default();
         apply(&reg, &backup, exe()).unwrap();
-        let moved = Path::new(r"E:\Portable\flutto.exe");
+        let moved = Path::new(r"E:\Portable\fola.exe");
         let applied = apply(&reg, &backup, moved).unwrap();
         assert_eq!(
             applied,
@@ -1987,11 +1987,11 @@ mod tests {
         );
         assert_eq!(
             reg.text(EXPLORE_CMD, "").unwrap(),
-            cmd(r"E:\Portable\flutto.exe")
+            cmd(r"E:\Portable\fola.exe")
         );
         assert_eq!(
             reg.text(WIN_E_CMD, "").as_deref(),
-            Some(r#""E:\Portable\flutto.exe" --home"#)
+            Some(r#""E:\Portable\fola.exe" --home"#)
         );
         // The repair did not turn Arke's old command into the "original".
         restore(&reg, &backup).unwrap();
@@ -2150,13 +2150,13 @@ mod tests {
         let lines = describe(&reg, exe());
         assert_eq!(
             lines[0],
-            "- folder open: this Flutto, DelegateExecute Flutto's COM class"
+            "- folder open: this FOLA, DelegateExecute FOLA's COM class"
         );
-        assert_eq!(lines[4], "- COM class: this Flutto");
-        reg.put(COM_SERVER, "", r#""D:\Old\flutto.exe""#);
+        assert_eq!(lines[4], "- COM class: this FOLA");
+        reg.put(COM_SERVER, "", r#""D:\Old\fola.exe""#);
         assert_eq!(
             describe(&reg, exe())[4],
-            "- COM class: another exe (flutto.exe)"
+            "- COM class: another exe (fola.exe)"
         );
     }
 
@@ -2227,13 +2227,13 @@ mod tests {
     #[test]
     fn patterns_recognise_only_arke_commands() {
         let cmd_pattern = Pattern::Command(r#" "%1""#.into());
-        assert!(cmd_pattern.matches(&RegValue::sz(&cmd(r"C:\x y\Flutto.EXE"))));
+        assert!(cmd_pattern.matches(&RegValue::sz(&cmd(r"C:\x y\FOLA.EXE"))));
         assert!(!cmd_pattern.matches(&RegValue::sz(&cmd(r"C:\x\other.exe"))));
-        assert!(!cmd_pattern.matches(&RegValue::sz(r#""C:\x\flutto.exe" --home"#)));
-        assert!(!cmd_pattern.matches(&RegValue::sz(r"C:\x\flutto.exe %1")));
+        assert!(!cmd_pattern.matches(&RegValue::sz(r#""C:\x\fola.exe" --home"#)));
+        assert!(!cmd_pattern.matches(&RegValue::sz(r"C:\x\fola.exe %1")));
         assert_eq!(
-            registered_exe(r#""C:\a\flutto.exe" --home"#),
-            Some(PathBuf::from(r"C:\a\flutto.exe"))
+            registered_exe(r#""C:\a\fola.exe" --home"#),
+            Some(PathBuf::from(r"C:\a\fola.exe"))
         );
     }
 

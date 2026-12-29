@@ -11,9 +11,9 @@ use crate::{
 use std::{io, path::PathBuf, process::ExitCode, time::Duration};
 use winreg::{RegKey, enums::*};
 const ROOT: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\AutoplayHandlers";
-const JOURNAL: &str = r"Software\Flutto\DeviceAutoPlay";
-const DRIVE: &str = "Flutto.DriveAutoPlay";
-const PHONE: &str = "Flutto.PhoneAutoPlay";
+const JOURNAL: &str = r"Software\FOLA\DeviceAutoPlay";
+const DRIVE: &str = "FOLA.DriveAutoPlay";
+const PHONE: &str = "FOLA.PhoneAutoPlay";
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct Handlers {
     drive: &'static str,
@@ -102,20 +102,20 @@ fn handler_metadata(root: &RegKey, op: Operation, ids: Handlers) -> io::Result<(
     // HKLM is shared by users with different display languages. Recognize labels
     // from earlier builds too, without removing unrelated registry values.
     for (handler, key, legacy) in [
-        (drive, "settings.autoplay_drives", "Open drive in Flutto"),
+        (drive, "settings.autoplay_drives", "Open drive in FOLA"),
         (
             phone,
             "settings.autoplay_phones",
-            "Open portable device in Flutto",
+            "Open portable device in FOLA",
         ),
     ] {
         let path = format!(r"Handlers\{handler}");
-        let mut action = rust_i18n::t!(key).replace("Flutto", provider);
+        let mut action = rust_i18n::t!(key).replace("FOLA", provider);
         if op != Operation::Install
             && let Ok(entry) = root.open_subkey(&path)
             && let Some(saved) = read(&entry, "Action")?
-            && (saved == legacy.replace("Flutto", provider)
-                || arke_lang::codes().any(|lang| rust_i18n::t!(key, locale = lang).replace("Flutto", provider) == saved))
+            && (saved == legacy.replace("FOLA", provider)
+                || arke_lang::codes().any(|lang| rust_i18n::t!(key, locale = lang).replace("FOLA", provider) == saved))
         {
             action = saved;
         }
@@ -566,24 +566,24 @@ mod tests {
     use super::*;
     #[test]
     fn cleanup_matches_path_case_but_not_other_commands() {
-        let expected = r#""C:\Apps\Flutto\flutto.exe" --autoplay-drive "%1.""#;
+        let expected = r#""C:\Apps\FOLA\fola.exe" --autoplay-drive "%1.""#;
         assert!(same_command(
-            r#""c:\apps\Flutto\Flutto.exe" --autoplay-drive "%1.""#,
+            r#""c:\apps\FOLA\FOLA.exe" --autoplay-drive "%1.""#,
             expected
         ));
         assert!(!same_command(
-            r#""D:\Apps\Flutto\flutto.exe" --autoplay-drive "%1.""#,
+            r#""D:\Apps\FOLA\fola.exe" --autoplay-drive "%1.""#,
             expected
         ));
         assert!(!same_command(
-            r#""C:\Apps\Flutto\flutto.exe" --other"#,
+            r#""C:\Apps\FOLA\fola.exe" --other"#,
             expected
         ));
-        assert!(!same_command("flutto.exe", expected));
+        assert!(!same_command("fola.exe", expected));
     }
 
     #[test]
-    fn autoplay_phone_root_stays_in_flutto() {
+    fn autoplay_phone_root_stays_in_fola() {
         use arke_core::takeover::{Route, Target, route_argument};
         let phone = "mtp://s25-ultra-123456/";
         assert_eq!(route(phone, true), Route::Arke(Target::Folder(phone.into())));
@@ -615,14 +615,14 @@ mod tests {
     #[test]
     fn autoplay_restore_is_scoped() -> io::Result<()> {
         let base = RegKey::predef(HKEY_CURRENT_USER);
-        let temp = format!(r"Software\FluttoTest-AutoPlay-{}", std::process::id());
+        let temp = format!(r"Software\FOLATest-AutoPlay-{}", std::process::id());
         let (sandbox, _) = base.create_subkey(&temp)?;
         let test_machine = sandbox.create_subkey("machine")?.0;
         assert!(metadata(&test_machine, Operation::Check).is_err());
         metadata(&test_machine, Operation::Install)?;
         metadata(&test_machine, Operation::Check)?;
         let drive_label = format!(r"Handlers\{DRIVE}");
-        write(&test_machine, &drive_label, "Action", "Open drive in Flutto")?;
+        write(&test_machine, &drive_label, "Action", "Open drive in FOLA")?;
         metadata(&test_machine, Operation::Check)?;
         let foreign = rust_i18n::t!("settings.autoplay_drives", locale = "fr");
         write(&test_machine, &drive_label, "Action", &foreign)?;

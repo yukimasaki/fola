@@ -180,12 +180,12 @@ fn start_menu_programs(appdata: &std::path::Path) -> PathBuf {
 pub(crate) fn autostart_shortcut(appdata: &std::path::Path) -> PathBuf {
     start_menu_programs(appdata)
         .join("Startup")
-        .join("Flutto.lnk")
+        .join("FOLA.lnk")
 }
 
 /// Path of Arke's Start menu shortcut.
 pub(crate) fn start_menu_shortcut(appdata: &std::path::Path) -> PathBuf {
-    start_menu_programs(appdata).join("Flutto.lnk")
+    start_menu_programs(appdata).join("FOLA.lnk")
 }
 
 fn appdata() -> Result<PathBuf, ShellError> {
@@ -3824,9 +3824,9 @@ mod tests {
     #[test]
     fn arke_temp_copies_are_not_recorded_as_recent() {
         let temp = Path::new(r"C:\Users\u\AppData\Local\Temp");
-        assert!(in_arke_temp(&temp.join(r"Flutto\remote\h\a.txt"), temp));
-        assert!(in_arke_temp(&temp.join(r"FLUTTO\Remote\a.txt"), temp));
-        assert!(in_arke_temp(&temp.join(r"Flutto drops\1\a.txt"), temp));
+        assert!(in_arke_temp(&temp.join(r"FOLA\remote\h\a.txt"), temp));
+        assert!(in_arke_temp(&temp.join(r"FOLA\Remote\a.txt"), temp));
+        assert!(in_arke_temp(&temp.join(r"FOLA drops\1\a.txt"), temp));
         assert!(!in_arke_temp(&temp.join("a.txt"), temp));
         assert!(!in_arke_temp(&temp.join(r"Arkeology\a.txt"), temp));
         assert!(!in_arke_temp(Path::new(r"C:\Docs\a.txt"), temp));
@@ -3843,7 +3843,7 @@ mod tests {
     /// Real shortcuts in a temp folder: the target reads back, and a name clash gets a number.
     #[test]
     fn creates_shortcuts_that_point_back() {
-        let tmp_dir = crate::platform::windows::long_tempdir("flutto-lnk-");
+        let tmp_dir = crate::platform::windows::long_tempdir("fola-lnk-");
         let dir = tmp_dir.path().to_path_buf();
         // Non-ASCII name: the target must read back intact through the shell link API.
         let target = dir.join("報告.txt");
@@ -4001,7 +4001,7 @@ fn open_group(files: &[PathBuf]) -> bool {
 /// Pure.
 fn in_arke_temp(path: &Path, temp: &Path) -> bool {
     let path = arke_core::path::key(path);
-    [crate::paths::APP_DIR, "Flutto drops"].iter().any(|name| {
+    [crate::paths::APP_DIR, "FOLA drops"].iter().any(|name| {
         let root = arke_core::path::key(&temp.join(name));
         path != root && arke_core::path::key_within(&path, &root)
     })

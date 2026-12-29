@@ -348,7 +348,7 @@ mod tests {
             assert_eq!(settings_file(), None);
         }
         if let Some(dir) = local_dir() {
-            assert_eq!(log_file(), Some(dir.join("flutto.log")));
+            assert_eq!(log_file(), Some(dir.join("fola.log")));
             assert_eq!(bin_usage_dir(), Some(dir.join("bin-usage")));
         } else {
             assert_eq!(log_file(), None);

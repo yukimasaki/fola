@@ -58,6 +58,7 @@ const KNOWN: &[&str] = &[
     "3D Objects",
     "AppData",
     "Flutto",
+    "FOLA",
     "Contacts",
     "Desktop",
     "Documents",
@@ -97,6 +98,9 @@ const KNOWN: &[&str] = &[
     "flutto.exe",
     "flutto.log",
     "flutto.old.log",
+    "fola.exe",
+    "fola.log",
+    "fola.old.log",
     "folder_views.json",
     "index.bin",
     "known_hosts",
@@ -637,6 +641,14 @@ mod tests {
             ),
             r"%USERPROFILE%\AppData\Roaming\Flutto\settings.json"
         );
+        assert_eq!(
+            scrub(
+                r"C:\Users\alice\AppData\Roaming\FOLA\settings.json",
+                &who,
+                true
+            ),
+            r"%USERPROFILE%\AppData\Roaming\FOLA\settings.json"
+        );
         // A path at the end of a sentence: the words after `name.ext` stay.
         assert_eq!(
             scrub(r"C:\Users\alice\Desktop\notes.txt was moved", &who, true),
@@ -813,8 +825,11 @@ mod tests {
     fn masks_a_single_name() {
         assert_eq!(mask_name("Programs"), "Programs");
         assert_eq!(mask_name("flutto.exe"), "flutto.exe");
+        assert_eq!(mask_name("fola.exe"), "fola.exe");
+        assert_eq!(mask_name("fola.log"), "fola.log");
         assert_eq!(mask_name("My Tools"), HIDDEN);
         assert_eq!(mask_name("flutto-0.13.0.exe"), "***.exe");
+        assert_eq!(mask_name("fola-0.13.0.exe"), "***.exe");
         assert_eq!(mask_name(""), "");
     }
 

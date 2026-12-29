@@ -6,7 +6,7 @@ if(!$meta){throw 'Windows SDK metadata is required for Windows Hello'}
 $catalog = Get-ChildItem "$out\*\build\arke-app*\*\out\profiles.tsv","$out\*\build\arke-app*\out\profiles.tsv" -ErrorAction SilentlyContinue |
     Sort-Object LastWriteTime -Descending | Select-Object -First 1
 if (!$catalog) { throw 'Run cargo check -p arke-app before the profile tests.' }
-& "$fx\csc.exe" "/resource:$($catalog.FullName),profiles.tsv" /nologo /target:exe /main:ProfileTests /optimize+ /codepage:65001 "/out:$Out\Flutto.ProfileTests.exe" /r:System.Web.Extensions.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll /r:System.Security.dll "/r:$fx\System.Runtime.WindowsRuntime.dll" "/r:$env:windir\Microsoft.NET\assembly\GAC_MSIL\System.Runtime\v4.0_4.0.0.0__b03f5f7f11d50a3a\System.Runtime.dll" "/r:$meta" "$PSScriptRoot\..\crates\app\src\plugins\profiles\*.cs" "$PSScriptRoot\ProfileTests.cs"
+& "$fx\csc.exe" "/resource:$($catalog.FullName),profiles.tsv" /nologo /target:exe /main:ProfileTests /optimize+ /codepage:65001 "/out:$Out\FOLA.ProfileTests.exe" /r:System.Web.Extensions.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll /r:System.Security.dll "/r:$fx\System.Runtime.WindowsRuntime.dll" "/r:$env:windir\Microsoft.NET\assembly\GAC_MSIL\System.Runtime\v4.0_4.0.0.0__b03f5f7f11d50a3a\System.Runtime.dll" "/r:$meta" "$PSScriptRoot\..\crates\app\src\plugins\profiles\*.cs" "$PSScriptRoot\ProfileTests.cs"
 if ($LASTEXITCODE) {throw 'Profile test build failed'}
 $oldLanguage = $env:FLUTTO_PROFILE_LANG
 try {
@@ -15,7 +15,7 @@ try {
         $lang, $key, $text = $line -split "\t"
         if ($key -ne 'profile.cancel') { continue }
         $env:FLUTTO_PROFILE_LANG = $lang
-        & "$out\Flutto.ProfileTests.exe" $text
+        & "$out\FOLA.ProfileTests.exe" $text
         if ($LASTEXITCODE) { throw "Profile locale failed: $lang" }
         $tested++
     }
@@ -24,5 +24,5 @@ try {
 } finally {
     $env:FLUTTO_PROFILE_LANG = $oldLanguage
 }
-& "$out\Flutto.ProfileTests.exe"
+& "$out\FOLA.ProfileTests.exe"
 exit $LASTEXITCODE

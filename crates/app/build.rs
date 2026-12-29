@@ -112,6 +112,8 @@ fn pack_interface_texts(manifest: &Path) {
         }
     }
     // Brand the fork at build time, keeping upstream translations and storage keys intact.
+    // Match arke_core::identity::NAME; this build script has no dependency on arke-core.
+    const NAME: &str = "FOLA";
     for texts in languages.values_mut() {
         for (key, text) in texts.iter_mut() {
             if !matches!(
@@ -121,8 +123,8 @@ fn pack_interface_texts(manifest: &Path) {
                     | "settings.service_from_config"
             ) {
                 *text = text
-                    .replace("Arke", "Flutto")
-                    .replace("arke.exe", "flutto.exe");
+                    .replace("Arke", NAME)
+                    .replace("arke.exe", "fola.exe");
             }
         }
     }
@@ -407,7 +409,7 @@ fn main() {
             .expect("Windows SDK metadata");
         let status=std::process::Command::new(fx.join("csc.exe"))
             .args(["/nologo","/target:winexe","/optimize+","/codepage:65001","/r:System.Web.Extensions.dll","/r:System.IO.Compression.dll","/r:System.IO.Compression.FileSystem.dll","/r:System.Security.dll"])
-            .arg(format!("/out:{}/Flutto.Profiles.exe",std::env::var("OUT_DIR").unwrap()))
+            .arg(format!("/out:{}/FOLA.Profiles.exe",std::env::var("OUT_DIR").unwrap()))
             .arg(format!("/r:{}/System.Runtime.WindowsRuntime.dll",fx.display()))
             .arg(format!("/r:{}/Microsoft.NET/assembly/GAC_MSIL/System.Runtime/v4.0_4.0.0.0__b03f5f7f11d50a3a/System.Runtime.dll",windows.display()))
             .arg(format!("/r:{}",winmd.display()))
