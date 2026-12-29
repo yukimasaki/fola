@@ -73,7 +73,7 @@ pub(crate) fn ghost_button(
 }
 
 /// The Favorites button: opens the workspace's favorites popup at the pointer.
-pub(crate) fn favorites_button(cx: &mut Context<super::super::Explorer>) -> impl IntoElement {
+pub(crate) fn favorites_button(cx: &mut Context<super::super::Explorer>) -> AnyElement {
     ghost_button(
         "favorites-button",
         Icon::Pin,
@@ -85,6 +85,7 @@ pub(crate) fn favorites_button(cx: &mut Context<super::super::Explorer>) -> impl
             });
         }),
     )
+    .into_any_element()
 }
 
 /// [`ghost_button`] that tells the key doing the same (`keys`, as UI Automation's

@@ -160,15 +160,6 @@ impl Explorer {
             return None;
         }
         let (can_back, can_forward, can_refresh) = self.nav_state();
-        let history = |back: bool, cx: &mut Context<Self>| {
-            cx.listener(move |_, e: &MouseDownEvent, _, cx| {
-                cx.stop_propagation();
-                cx.emit(ExplorerEvent::HistoryMenu {
-                    back,
-                    position: e.position,
-                });
-            })
-        };
         let at = drawn
             .iter()
             .position(|i| matches!(i, Item::Refresh | Item::EditLayout))
@@ -179,7 +170,16 @@ impl Explorer {
                 let el = match item {
                     Item::Back => self
                         .mark_here(div(), Mark::Item(Item::Back))
-                        .on_mouse_down(MouseButton::Right, history(true, cx))
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(|_, e: &MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                cx.emit(ExplorerEvent::HistoryMenu {
+                                    back: true,
+                                    position: e.position,
+                                });
+                            }),
+                        )
                         .child(ghost_button(
                             "back",
                             Icon::ArrowLeft,
@@ -194,7 +194,16 @@ impl Explorer {
                         .into_any_element(),
                     Item::Forward => self
                         .mark_here(div(), Mark::Item(Item::Forward))
-                        .on_mouse_down(MouseButton::Right, history(false, cx))
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(|_, e: &MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                cx.emit(ExplorerEvent::HistoryMenu {
+                                    back: false,
+                                    position: e.position,
+                                });
+                            }),
+                        )
                         .child(ghost_button(
                             "forward",
                             Icon::ArrowRight,
