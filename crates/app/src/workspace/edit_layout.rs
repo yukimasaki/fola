@@ -16,9 +16,11 @@
 //! while it is closed. It has no width preview: the window is resized as usual.
 //!
 //! - What can be arranged reads at a glance: the window has an accent edge, the content the
-//!   editor doesn't arrange (the file list) is faded, and each region has a faint accent wash
-//!   and edge with its name on a label at a corner clear of the other names. As the editor
-//!   opens the regions fade in lit and settle (not with animations off). Tooltips stay hidden.
+//!   editor doesn't arrange (the file list) is faded, and each draggable bar's left end has a
+//!   six-dot grip. At rest the regions stay quiet (a hairline and a muted name); once
+//!   dragging starts, the zones that accept the item light with a solid accent edge, a light
+//!   wash and a crisp name, while what can't take it is dimmed. As the editor opens the
+//!   regions fade in briefly and settle (not with animations off). Tooltips stay hidden.
 //! - The pane bar is the editor's own, over the pane's from after Up: a faded stand-in for the
 //!   path box, then every one of its buttons in the order arranged, the actions, a divider, the
 //!   view tools, whether the bar draws them now or not. One the bar draws only in some state
@@ -778,9 +780,9 @@ const SETTLE: std::time::Duration = std::time::Duration::from_millis(260);
 fn insertion(across: bool) -> Div {
     let line = div().flex_none().rounded(theme::R_FULL).bg(theme::signal());
     let line = if across {
-        line.w(theme::scaled_px(2.)).h_full()
+        line.w(theme::scaled_px(3.)).h_full()
     } else {
-        line.h(theme::scaled_px(2.)).w_full()
+        line.h(theme::scaled_px(3.)).w_full()
     };
     div()
         .debug_selector(|| "layout-insertion".to_owned())
@@ -926,9 +928,10 @@ fn tag_spot(
     at
 }
 
-/// A region's or a place's name, on a small accent label at its outline's corner (`at`); the
-/// outline's `id` with "-tag" names it in tests.
-fn region_tag(id: &'static str, label: SharedString, at: TagAt) -> Div {
+/// A region's or a place's name, at its outline's corner (`at`): quiet while the editor is
+/// opened, in the accent when `lit` during a drag; the outline's `id` with "-tag" names it in
+/// tests.
+fn region_tag(id: &'static str, label: SharedString, at: TagAt, lit: bool) -> Div {
     let tag = div()
         .debug_selector(move || format!("{id}-tag"))
         .absolute()
@@ -944,11 +947,16 @@ fn region_tag(id: &'static str, label: SharedString, at: TagAt) -> Div {
         .flex()
         .items_center()
         .rounded(theme::R_FULL)
-        .bg(theme::signal())
-        .text_color(theme::on_signal())
+        .bg(if lit { theme::signal() } else { theme::wash() })
+        .text_color(if lit {
+            theme::on_signal()
+        } else {
+            theme::text_muted()
+        })
         .text_size(theme::fs_11())
         .font_weight(theme::FW_STRONG)
         .whitespace_nowrap()
+        .when(!lit, |d| d.opacity(0.75))
         .child(label);
     match at.edge {
         TagEdge::Top => tag.top(-theme::s_8()),
@@ -1131,10 +1139,11 @@ fn tabs_choices(paint: &Paint, now: TabsAt, cx: &Context<Workspace>) -> Div {
 }
 
 /// The bin at the dock's end, in the danger color: an item dragged to it is hidden (it stays in
-/// its place, faded). It lights while an item it takes is over it; while one it can't hide is
-/// dragged (Back and Forward, the tabs) it fades and says so.
-fn layout_bin(dragging: Option<Item>, cx: &Context<Workspace>) -> Stateful<Div> {
+/// its place, faded). While something hideable is dragged it shows a red dashed edge and wash;
+/// while one it can't hide is dragged (the tabs) it fades and says so.
+fn layout_bin(dragging: Option<Item>, place_drag: bool, cx: &Context<Workspace>) -> Stateful<Div> {
     let refused = dragging.filter(|item| !hideable(*item)).map(cant_hide_text);
+    let accepts = place_drag || dragging.is_some_and(hideable);
     div()
         .id("layout-tray")
         .debug_selector(|| "layout-tray".to_owned())
@@ -1151,8 +1160,12 @@ fn layout_bin(dragging: Option<Item>, cx: &Context<Workspace>) -> Stateful<Div> 
         .rounded(theme::r_8())
         .border_1()
         .border_dashed()
-        .border_color(theme::danger_line())
-        .bg(theme::danger_wash(false))
+        .border_color(if accepts {
+            theme::danger()
+        } else {
+            theme::danger_line()
+        })
+        .bg(theme::danger_wash(accepts))
         .child(
             svg()
                 .path(Icon::Trash.path())
@@ -1241,11 +1254,13 @@ fn target_box(
         .debug_selector(move || id.to_owned())
         .a11y(gpui::Role::Group, label)
         .rounded(theme::r_8())
+        .border_1()
+        .border_color(theme::clear())
         .drag_over::<DraggedPiece>(move |style, dragged, _, _| {
             if takes(target, dragged.item) {
                 style.border_color(theme::signal()).bg(theme::signal_wash())
             } else {
-                style
+                style.opacity(0.4)
             }
         })
         .on_drop(
@@ -1260,21 +1275,61 @@ fn dashed<E: Styled>(el: E) -> E {
     el.border_1().border_dashed().border_color(theme::signal())
 }
 
-/// A region's look: a faint accent wash with a solid accent edge, so it reads as arranged
-/// (the places an item can go are dashed instead).
-fn region<E: Styled>(el: E) -> E {
+/// A region's look: a quiet hairline while the editor is opened; while something is dragged,
+/// a solid accent edge and a light accent wash when the region accepts it (`accepts`), dimmed
+/// when it doesn't.
+fn region<E: Styled + IntoElement>(el: E, active: bool, accepts: bool) -> E {
     el.border_1()
-        .border_color(theme::signal_line())
-        .bg(theme::signal_tint())
+        .border_color(if active && accepts {
+            theme::signal()
+        } else {
+            theme::line()
+        })
+        .bg(if active && accepts {
+            theme::signal_tint()
+        } else {
+            theme::clear()
+        })
+        .when(active && !accepts, |d| d.opacity(0.45))
+}
+
+/// The QTTabBar-style grip (six dots) at the left end of a draggable bar or region: quiet at
+/// rest, taking the accent when `group` is hovered. `id` gives it a test selector when it is
+/// its own hit target; inside another handle it is drawn without one so that handle keeps the
+/// pointer.
+fn grip(id: Option<&'static str>, group: SharedString) -> Div {
+    let el = div()
+        .group(group.clone())
+        .flex_none()
+        .w(theme::s_16())
+        .h(theme::s_16())
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(theme::r_4())
+        .child(
+            svg()
+                .path(Icon::Grip.path())
+                .size(theme::icon_sm())
+                .text_color(theme::text_subtle())
+                .group_hover(group, |s| s.text_color(theme::signal())),
+        );
+    match id {
+        Some(id) => el
+            .debug_selector(move || format!("{id}-grip"))
+            .cursor_pointer()
+            .hover(|s| s.bg(theme::signal_tint())),
+        None => el,
+    }
 }
 
 /// How long a region takes to appear as the editor opens.
 const APPEAR: std::time::Duration = std::time::Duration::from_millis(520);
 
-/// A region (`el`, named `id`) as the editor opens: it fades in, lit (`lit`, its wash
-/// settling to the faint one) or as it is, so what can be arranged catches the eye once. Drawn
-/// as it is with animations off.
-fn appear(el: Stateful<Div>, id: &'static str, lit: bool) -> AnyElement {
+/// A region (`el`, named `id`) as the editor opens: it fades in, its brief tint settling to
+/// clear, so what can be arranged catches the eye once without staying lit. During a drag it is
+/// drawn as it is, so the drag's own look isn't covered. Drawn as it is with animations off.
+fn appear(el: Stateful<Div>, id: &'static str, lit: bool, active: bool) -> AnyElement {
     if !crate::motion::enabled() {
         return el.into_any_element();
     }
@@ -1283,8 +1338,11 @@ fn appear(el: Stateful<Div>, id: &'static str, lit: bool) -> AnyElement {
         SharedString::from(format!("{id}-appear")),
         gpui::Animation::new(APPEAR).with_easing(crate::motion::ease_out),
         move |el, t| {
+            if active {
+                return el;
+            }
             el.when(lit, |el| {
-                el.bg(theme::blend(theme::signal_wash(), theme::signal_tint(), t))
+                el.bg(theme::blend(theme::signal_tint(), theme::clear(), t))
             })
             .opacity((t * 2.5).min(1.))
         },
@@ -1319,6 +1377,21 @@ struct Paint {
 }
 
 impl Paint {
+    /// Whether an item or a place is being dragged: only then are the drop zones lit.
+    fn dragging_any(&self) -> bool {
+        self.dragging.is_some() || self.dragging_place.is_some()
+    }
+
+    /// Whether the zone `target` takes what is dragged now.
+    fn accepts(&self, target: Target) -> bool {
+        match self.dragging {
+            Some(item) => takes(target, item),
+            None => {
+                self.dragging_place.is_some() && matches!(target, Target::Region(Region::Sidebar))
+            }
+        }
+    }
+
     /// Where the label `label` of an outline at `bounds` goes ([`tag_spot`]).
     fn tag_at(&self, label: &str, bounds: Bounds<Pixels>) -> TagAt {
         tag_spot(label, bounds, self.viewport, &mut self.tags.borrow_mut())
@@ -1502,9 +1575,10 @@ impl Paint {
     ) -> AnyElement {
         let lifted = self.reorder.is_lifted(&item);
         let across = item.region().across();
+        let group = SharedString::from(format!("layout-grip-{}", item.key()));
         let el = over(
             self.handle(
-                div(),
+                div().group(group.clone()),
                 item,
                 hidden,
                 Self::label(item, hidden, self.scene),
@@ -1512,7 +1586,22 @@ impl Paint {
             ),
             bounds,
         );
-        let el = piece_look(el, hidden, lifted, across);
+        let dim = self
+            .dragging
+            .is_some_and(|drag| !takes(own_target(item), drag));
+        let el = piece_look(el, hidden, lifted, across)
+            .when(
+                item.region() == Region::Sidebar && bounds.size.width >= theme::scaled_px(80.),
+                |d| {
+                    d.child(
+                        grip(None, group)
+                            .absolute()
+                            .left(theme::s_4())
+                            .top((bounds.size.height - theme::s_16()) / 2.),
+                    )
+                },
+            )
+            .when(dim, |d| d.opacity(0.45));
         self.drops(el, item, own_target(item), cx)
     }
 
@@ -1549,7 +1638,12 @@ impl Paint {
                     .border_dashed()
                     .border_color(theme::signal())
                     .child(insertion(true))
-            });
+            })
+            .when(
+                self.dragging
+                    .is_some_and(|drag| !takes(Target::Item(item), drag)),
+                |d| d.opacity(0.45),
+            );
         // Where its label shows while the pointer is on it.
         let el = marks::mark(el, Mark::Tile(item));
         let el = self.drops(el, item, Target::Item(item), cx);
@@ -1597,39 +1691,57 @@ impl Paint {
                 t!("layout.nav_group"),
                 Target::Nav(NavPlace::SidebarTop),
                 self.around(arrangement.nav_top.iter().copied()),
+                Some("layout-region-nav"),
             ),
             (
                 "layout-region-sidebar",
                 t!("layout.region_sidebar"),
                 Target::Region(Region::Sidebar),
-                // Down to the rows under its last heading.
+                // Down to the rows under its last heading; its sections' own grips sit on the
+                // left end of each row.
                 self.around(arrangement.sections.iter().copied())
                     .map(|headings| match self.drawn.get(&Mark::SidebarPlaces) {
                         Some(rows) => headings.union(&rows.dilate(theme::s_4())),
                         None => headings,
                     }),
+                None,
             ),
             (
                 "layout-region-foot",
                 t!("layout.region_foot"),
                 Target::Foot,
                 self.drawn.get(&Mark::SidebarFoot).copied(),
+                Some("layout-region-foot"),
             ),
         ]
         .into_iter()
-        .filter_map(|(id, label, target, bounds)| {
+        .filter_map(|(id, label, target, bounds, grip_id)| {
             let bounds = self.in_window(bounds?);
             let label: SharedString = label.into();
+            let active = self.dragging_any();
+            let accepts = self.accepts(target);
             // Named at a corner clear of the other names.
             let at = self.tag_at(&label, bounds);
-            let el = region(over(target_box(id, label.clone(), target, cx), bounds))
-                .child(region_tag(id, label, at));
+            let el = region(
+                over(target_box(id, label.clone(), target, cx), bounds),
+                active,
+                accepts,
+            )
+            .child(region_tag(id, label, at, active && accepts))
+            .when_some(grip_id, |d, grip_id| {
+                d.child(
+                    grip(Some(grip_id), SharedString::from(format!("{grip_id}-grip")))
+                        .absolute()
+                        .left(theme::s_2())
+                        .top((bounds.size.height - theme::s_16()) / 2.),
+                )
+            });
             let el = if target == Target::Region(Region::Sidebar) {
                 self.over_places(self.over_sections(el, arrangement), arrangement, cx)
             } else {
                 el
             };
-            Some(appear(el, id, true))
+            Some(appear(el, id, true, active))
         })
         .collect()
     }
@@ -1653,6 +1765,10 @@ impl Paint {
                 .debug_selector(|| "layout-scrim".to_owned())
                 .rounded(theme::r_paper())
                 .bg(theme::fade())
+                // Further dimmed while a drag is on, so the drop zones stand out.
+                .when(self.dragging_any(), |d| {
+                    d.child(div().size_full().bg(theme::fade()))
+                })
                 .into_any_element(),
         )
     }
@@ -1758,7 +1874,14 @@ impl Paint {
         let area = Self::bar_area(*self.drawn.get(&Mark::PaneBar)?);
         let label: SharedString = t!("layout.place_pane_bar").into();
         let at = self.tag_at(&label, area);
+        let active = self.dragging_any();
+        let accepts = |target| self.accepts(target);
+        let lit = active
+            && (accepts(Target::Nav(NavPlace::PaneBar))
+                || accepts(Target::Region(Region::PaneActions))
+                || accepts(Target::Region(Region::PaneTools)));
         let tiles = |id: &'static str, name: SharedString, target: Target, items: &[Item]| {
+            let here = accepts(target);
             target_box(id, name, target, cx)
                 .flex()
                 .flex_none()
@@ -1766,6 +1889,10 @@ impl Paint {
                 .items_center()
                 .gap(theme::s_2())
                 .p(theme::s_2())
+                .when(active && here, |d| {
+                    d.border_color(theme::signal()).bg(theme::signal_tint())
+                })
+                .when(active && !here, |d| d.opacity(0.45))
                 .children(
                     items
                         .iter()
@@ -1784,7 +1911,11 @@ impl Paint {
             )
             .when(arrangement.nav_pane.is_empty(), |d| d.child(drop_slot()))
         });
-        let el = bar_frame("layout-pane-bar", area)
+        let el = bar_frame("layout-pane-bar", area, lit)
+            .child(grip(
+                Some("layout-pane-bar"),
+                SharedString::from("layout-pane-bar-grip"),
+            ))
             // Its height, which the pane's bar under it makes room for (`marks::bar_room`).
             .child(
                 gpui::canvas(
@@ -1811,8 +1942,8 @@ impl Paint {
                 Target::Region(Region::PaneTools),
                 &arrangement.tools,
             ))
-            .child(region_tag("layout-region-pane-bar", label, at));
-        Some(appear(el, "layout-region-pane-bar", false))
+            .child(region_tag("layout-region-pane-bar", label, at, lit));
+        Some(appear(el, "layout-region-pane-bar", false, active))
     }
 
     /// The other pane of a split tab: the same bar drawn over its own, following what is done
@@ -1839,7 +1970,7 @@ impl Paint {
                 }))
         };
         Some(
-            bar_frame("layout-pane-bar-other", area)
+            bar_frame("layout-pane-bar-other", area, false)
                 .when(!arrangement.nav_pane.is_empty(), |d| {
                     d.child(tiles(&arrangement.nav_pane))
                 })
@@ -1958,9 +2089,10 @@ fn bar_button(item: Item, hidden: bool, state: bool) -> Div {
         )
 }
 
-/// The editor's bar's frame over a pane's bar (`area`): the region's look on solid paper, so
-/// the bar under it doesn't show through.
-fn bar_frame(id: &'static str, area: Bounds<Pixels>) -> Stateful<Div> {
+/// The editor's bar's frame over a pane's bar (`area`): quiet paper with a hairline at rest,
+/// an accent edge and a light wash when `lit` during a drag, so the bar under it doesn't show
+/// through.
+fn bar_frame(id: &'static str, area: Bounds<Pixels>, lit: bool) -> Stateful<Div> {
     div()
         .id(id)
         .debug_selector(move || id.to_owned())
@@ -1976,9 +2108,13 @@ fn bar_frame(id: &'static str, area: Bounds<Pixels>) -> Stateful<Div> {
         .px(theme::s_6())
         .py(theme::s_2())
         .rounded(theme::r_8())
-        .bg(theme::blend(theme::surface(), theme::signal(), 0.08))
+        .bg(if lit {
+            theme::blend(theme::surface(), theme::signal(), 0.08)
+        } else {
+            theme::surface()
+        })
         .border_1()
-        .border_color(theme::signal_line())
+        .border_color(if lit { theme::signal() } else { theme::line() })
         .shadow(theme::elev_1())
 }
 
@@ -2411,8 +2547,8 @@ impl Workspace {
 
     /// The editor, while it is open, as a layer over the window drawn as it is (the window's own
     /// controls take no pointer and no keys meanwhile): the content it doesn't arrange dimmed,
-    /// each region's accent outline with its name, a handle over each item where the window
-    /// draws it, the editor's own pane bar, and while a button of the navigation group is
+    /// quiet region outlines with grips at their left ends, a handle over each item where the
+    /// window draws it, the editor's own pane bar, and while a button of the navigation group is
     /// dragged, the places it can go. The dock is drawn apart, under the content
     /// ([`Self::render_layout_dock`]).
     pub(super) fn render_layout_editor(
@@ -2503,7 +2639,11 @@ impl Workspace {
                     .child(preview)
                     .child(tabs),
             )
-            .child(layout_bin(paint.dragging, cx));
+            .child(layout_bin(
+                paint.dragging,
+                paint.dragging_place.is_some(),
+                cx,
+            ));
         let dock = div()
             .id("layout-dock")
             .debug_selector(|| "layout-dock".to_owned())
