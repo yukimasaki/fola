@@ -17,6 +17,7 @@ use gpui::{
 use rust_i18n::t;
 
 use super::access::{Cues, button_key, button_text_access, click_command, drawn_text};
+use super::keys::HoverTarget;
 use super::{ContextMenu, LEVEL_STRIDE, LevelPopup, MenuCommand, MenuEntry, MenuItem};
 use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
@@ -583,6 +584,7 @@ impl Explorer {
     fn render_action_row(
         menu: &ContextMenu,
         level: usize,
+        row: usize,
         items: &[MenuItem],
         lit: Option<usize>,
         cx: &mut Context<Self>,
@@ -606,8 +608,12 @@ impl Explorer {
                 let command = item.command;
                 let enabled = item.enabled;
                 let soon = menu.item_runs_soon(item);
+                let hover_delete = enabled && command == MenuCommand::Delete;
                 div()
                     .id(("menu-action", ix))
+                    .when(hover_delete, |d| {
+                        d.relative().child(Self::submenu_anchor(menu, level, row))
+                    })
                     .debug_selector(move || format!("menu-action-{command:?}"))
                     .a11y_menu_item(item.label.clone(), enabled, item.checked, lit == Some(ix))
                     .flex_1()
@@ -645,14 +651,19 @@ impl Explorer {
                     .when(lit == Some(ix) || soon, |d| {
                         d.bg(theme::wash_strong()).text_color(theme::text())
                     })
-                    .when(!named, |d| {
+                    .when(!named && !hover_delete, |d| {
                         d.tooltip(crate::workspace::tooltip(item.label.clone()))
                     })
-                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                        if *hovered {
-                            this.hover_row(level, ix, false, cx);
-                        }
-                    }))
+                    .when(hover_delete, |d| {
+                        Self::menu_row_hover(d, menu, level, row, HoverTarget::DeleteButton(ix), cx)
+                    })
+                    .when(!hover_delete, |d| {
+                        d.on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                            if *hovered {
+                                this.hover_row(level, row, HoverTarget::Close, cx);
+                            }
+                        }))
+                    })
                     .child(Self::action_icon(menu, item))
                     .when(named, |d| {
                         d.child(action_label(
@@ -669,6 +680,68 @@ impl Explorer {
             }))
             .children(name)
             .into_any_element()
+    }
+
+    fn submenu_anchor(menu: &ContextMenu, level: usize, row: usize) -> impl IntoElement + use<> {
+        let key = level * LEVEL_STRIDE + row;
+        let geometry = Rc::clone(&menu.geometry);
+        let popups = menu.group.clone();
+        canvas(
+            move |bounds, _, cx| {
+                if geometry.borrow_mut().rows.insert(key, bounds) != Some(bounds) {
+                    popups.refresh(cx);
+                }
+            },
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .inset_0()
+    }
+
+    pub(super) fn prepare_delete_choice(menu: &mut ContextMenu, action: usize) {
+        let mut choice = super::action(
+            super::lab("drop_delete", t!("recycle.purge")),
+            MenuCommand::DeleteForever,
+            true,
+        );
+        choice.glyph = Some(Icon::Trash);
+        choice.danger = true;
+        menu.delete_choices = vec![MenuEntry::Item(choice)];
+        menu.action = action;
+    }
+
+    // Hover can open a submenu, but must never dispatch a file command.
+    fn menu_row_hover(
+        button: gpui::Stateful<gpui::Div>,
+        menu: &ContextMenu,
+        level: usize,
+        row: usize,
+        target: HoverTarget,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let enter = move |this: &mut Self, screen, cx: &mut Context<Self>| {
+            if this.pointer_has_moved(screen) {
+                this.hover_row(level, row, target, cx);
+            }
+        };
+        button
+            .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
+                if *hovered {
+                    enter(this, crate::popup::to_screen(window, window.mouse_position()), cx);
+                } else if matches!(target, HoverTarget::DeleteButton(_) | HoverTarget::DeleteRow)
+                    && let Some(menu) = this.context_menu.open.as_mut()
+                    && menu.open.get(level) != Some(&row)
+                {
+                    menu.hover_task = None;
+                }
+            }))
+            .when(!menu.pointer_moved, |d| {
+                d.on_mouse_move(cx.listener(
+                    move |this, event: &gpui::MouseMoveEvent, window, cx| {
+                        enter(this, crate::popup::to_screen(window, event.position), cx);
+                    },
+                ))
+            })
     }
 
     /// Whether `event`, a click on row `ix` of `level`, was meant for what was under the pointer
@@ -802,6 +875,7 @@ impl Explorer {
             return Self::render_action_row(
                 menu,
                 level,
+                ix,
                 items,
                 highlighted.then_some(menu.action),
                 cx,
@@ -834,8 +908,7 @@ impl Explorer {
                 .into_any_element();
         };
         let key = level * LEVEL_STRIDE + ix;
-        let geometry = Rc::clone(&menu.geometry);
-        let popups = menu.group.clone();
+        let hover_delete = enabled && command == Some(MenuCommand::Delete);
         let mark = marks.then(|| match tag {
             Some(color) => mark_box().child(tag_mark(color, theme::scaled_px(9.))),
             None => row_mark(icon, glyph, checked),
@@ -869,7 +942,7 @@ impl Explorer {
                 cx,
             )
         });
-        div()
+        let main = div()
             .id(("menu-item", key))
             .debug_selector(move || format!("menu-row-{level}-{ix}"))
             .a11y_menu_item(label.clone(), enabled, checked, highlighted)
@@ -890,23 +963,7 @@ impl Explorer {
             .items_center()
             .gap(theme::s_8())
             .rounded(theme::r_8())
-            .when(submenu, |d| {
-                d.child(
-                    canvas(
-                        move |bounds, _, cx| {
-                            // The row moved (e.g. "Show more options" shifted down after a pin):
-                            // its submenu moves along.
-                            let old = geometry.borrow_mut().rows.insert(key, bounds);
-                            if old != Some(bounds) {
-                                popups.refresh(cx);
-                            }
-                        },
-                        |_, (), _, _| {},
-                    )
-                    .absolute()
-                    .size_full(),
-                )
-            })
+            .when(submenu || hover_delete, |d| d.child(Self::submenu_anchor(menu, level, ix)))
             .when(!enabled && !danger, |d| {
                 d.text_color(theme::text_disabled())
             })
@@ -928,24 +985,15 @@ impl Explorer {
                             None => this.click_submenu(level, ix, cx),
                         },
                     ))
-            })
-            .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
-                if *hovered
-                    && this.pointer_has_moved(crate::popup::to_screen(window, window.mouse_position()))
-                {
-                    this.hover_row(level, ix, submenu && enabled, cx);
-                }
-            }))
-            // A pointer resting on the row the menu opened under hovers it once it moves.
-            .when(!menu.pointer_moved, |d| {
-                d.on_mouse_move(cx.listener(
-                    move |this, event: &gpui::MouseMoveEvent, window, cx| {
-                        if this.pointer_has_moved(crate::popup::to_screen(window, event.position)) {
-                            this.hover_row(level, ix, submenu && enabled, cx);
-                        }
-                    },
-                ))
-            })
+            });
+        let target = if hover_delete {
+            HoverTarget::DeleteRow
+        } else if submenu && enabled {
+            HoverTarget::Submenu
+        } else {
+            HoverTarget::Close
+        };
+        let main = Self::menu_row_hover(main, menu, level, ix, target, cx)
             .children(mark)
             .child(
                 div()
@@ -967,8 +1015,8 @@ impl Explorer {
             .children(end)
             .children(has)
             // Chevron points left when the submenu opens to the left.
-            .when(submenu, |d| d.child(submenu_chevron(chevron_left)))
-            .into_any_element()
+            .when(submenu, |d| d.child(submenu_chevron(chevron_left)));
+        main.into_any_element()
     }
 }
 

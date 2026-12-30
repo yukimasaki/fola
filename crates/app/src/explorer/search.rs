@@ -22,6 +22,12 @@ use super::{Explorer, similar};
 pub(crate) struct Search {
     /// Walks the folders below the root and reports results.
     pub(super) service: SearchService,
+    pub(crate) method: super::scope::SearchMethod,
+    pub(crate) target: super::scope::PcTarget,
+    pub(super) expression: Option<(String, arke_core::index_query::NameRegex)>,
+    /// A changed expression requires a new walk, unlike editing a name.
+    expression_wait: Option<gpui::Task<()>>,
+    pub(super) metadata_tag_revision: Option<u64>,
     /// The filter box is in search mode (subfolders or this PC).
     pub(crate) mode: bool,
     /// A scope chosen with nothing typed yet (Ctrl+F with subfolders as the default, the scope
@@ -71,6 +77,11 @@ impl Search {
     pub(super) fn new(service: SearchService) -> Self {
         Self {
             service,
+            method: super::scope::SearchMethod::default(),
+            target: super::scope::PcTarget::default(),
+            expression: None,
+            expression_wait: None,
+            metadata_tag_revision: None,
             mode: false,
             waiting: None,
             global: false,
@@ -93,6 +104,8 @@ impl Search {
     /// Search mode ended: the walk stops and its root, results and order go; the next search
     /// starts with subfolders again.
     pub(super) fn end(&mut self) {
+        self.expression_wait = None;
+        self.metadata_tag_revision = None;
         self.service.stop();
         self.root = None;
         self.within = None;
@@ -141,11 +154,49 @@ impl Explorer {
         cx.notify();
     }
 
-    /// Updates the subfolder search for the current query and folder. Rewalks only when the root or
-    /// hidden setting changes.
+    /// Let fast typing settle before walking subfolders or scanning a PC index
+    /// again. A new key, scope change or end of search drops the pending task.
+    pub(super) fn search_after_edit(&mut self, cx: &mut Context<Self>) {
+        if self.search.expression.is_none() || self.invalid_expression() || self.shows_shelf() {
+            self.update_search(cx);
+            return;
+        }
+        self.search.service.stop();
+        self.search.root = None;
+        self.search.results = None;
+        self.search.tagged = None;
+        self.search.cursor = None;
+        self.pc_query.close();
+        self.reset_search_pick();
+        self.search.expression_wait = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(140))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.search.mode {
+                    this.update_search(cx);
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    /// Rewalk only for a change of root, visibility, or pre-filter (including a regex).
     pub(super) fn update_search(&mut self, cx: &mut Context<Self>) {
+        self.search.expression_wait = None;
+        self.search.metadata_tag_revision = None;
         // A new query starts a new selection.
         self.reset_search_pick();
+        if self.invalid_expression() {
+            self.search.service.stop();
+            self.search.root = None;
+            self.search.tagged = None;
+            self.search.results = None;
+            self.search.cursor = None;
+            self.pc_query.close();
+            cx.notify();
+            return;
+        }
         if self.shows_shelf() {
             self.list_shelf(Fresh::Query, cx);
             return;
@@ -228,12 +279,7 @@ impl Explorer {
         {
             return;
         }
-        #[cfg(feature="labs")]
-        let has_metadata = super::labs_media::has_conditions(&self.query);
-        #[cfg(not(feature="labs"))]
-        let has_metadata = crate::labs::query(&self.query).is_some();
-        if has_metadata
-        {
+        if self.has_metadata() {
             return;
         }
         if self.fall_back_to_similar(&results) {

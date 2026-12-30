@@ -111,6 +111,70 @@ pub(in crate::workspace) fn set(cx: &mut App, f: impl FnOnce(&mut Settings)) {
     SettingsStore::global(cx).update(cx, |s, cx| s.update(f, cx));
 }
 
+pub(super) fn percent_slider(
+    id: &'static str,
+    label: Cow<'static, str>,
+    value: u8,
+    dragging: Rc<std::cell::Cell<bool>>,
+    change: fn(u8, &mut App),
+) -> AnyElement {
+    range_slider(id, label, value, (0, 100, "%"), dragging, change)
+}
+
+pub(super) fn range_slider(
+    id: &'static str,
+    label: Cow<'static, str>,
+    value: u8,
+    (min, max, unit): (u8, u8, &'static str),
+    dragging: Rc<std::cell::Cell<bool>>,
+    change: impl Fn(u8, &mut App) + Copy + 'static,
+) -> AnyElement {
+    let value = value.clamp(min, max);
+    let span = f32::from(max - min);
+    let track = crate::slider::slider(
+        f32::from(value - min) / span,
+        dragging,
+        Rc::new(move |fraction, _, cx| change(min + (fraction.clamp(0., 1.) * span).round() as u8, cx)),
+    )
+    .w(theme::scaled_px(180.));
+    let slider = div()
+        .id(id)
+        .debug_selector(move || id.to_owned())
+        .a11y(gpui::Role::Slider, label.into_owned())
+        .a11y_node(move |node| {
+            node.set_numeric_value(f64::from(value));
+            node.set_min_numeric_value(f64::from(min));
+            node.set_max_numeric_value(f64::from(max));
+            node.set_numeric_value_step(1.);
+        })
+        .key_stop()
+        .rounded(theme::r_8())
+        .on_key_down(move |event: &gpui::KeyDownEvent, _, cx| {
+            if event.keystroke.modifiers.modified() {
+                return;
+            }
+            let to = match event.keystroke.key.as_str() {
+                "left" | "down" => value.saturating_sub(1),
+                "right" | "up" => value + 1,
+                "pagedown" => value.saturating_sub(10),
+                "pageup" => value + 10,
+                "home" => min,
+                "end" => max,
+                _ => return,
+            };
+            cx.stop_propagation();
+            change(to.clamp(min, max), cx);
+        })
+        .child(track);
+    div()
+        .flex()
+        .items_center()
+        .gap(theme::s_12())
+        .child(slider)
+        .child(div().w(theme::scaled_px(48.)).child(format!("{value}{unit}")))
+        .into_any_element()
+}
+
 /// A line under a card's title row for one more of its choices: lined up with the title, without
 /// an icon of its own.
 pub(super) fn sub_row(title: Cow<'static, str>, control: AnyElement) -> AnyElement {
@@ -943,6 +1007,20 @@ pub(crate) fn switch(
     toggle: impl Fn(&mut Settings) + 'static,
 ) -> AnyElement {
     switch_with(id, on, toggle, (true, false))
+}
+
+/// A disabled switch must have no keyboard or accessibility action either.
+pub(super) fn guarded_switch(
+    available: bool,
+    id: &'static str,
+    on: bool,
+    toggle: impl Fn(&mut Settings) + 'static,
+) -> AnyElement {
+    if available {
+        switch(id, on, toggle)
+    } else {
+        crate::components::Switch::new(id, false).disabled(true).into_any_element()
+    }
 }
 
 /// [`switch`] that Tab doesn't stop at and a click doesn't focus, for a flyout over the folder:

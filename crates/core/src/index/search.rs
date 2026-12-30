@@ -17,7 +17,7 @@ use super::storage::{NAME_CHUNK, PoolEntry, name_entry, node_entry, pool_entry};
 use super::{
     Delta, FLAG_DIR, FLAG_HIDDEN, Index, IndexHit, NO_PARENT, is_cloud_file, to_system_time,
 };
-use crate::index_query::{BestBy, NameMatch, Query, exact_text, fuzzy_text};
+use crate::index_query::{BestBy, NameMatch, Query, exact_text, fuzzy_text, similar_name};
 
 /// Items taken per chunk when querying.
 const CHUNK: usize = 16 * 1024;
@@ -206,7 +206,7 @@ impl Index {
             candidates,
             pattern.as_ref(),
             dir_part.map(|d| (d, query.names)),
-            exact.as_ref().filter(|e| e.dir.is_some()),
+            exact.as_ref(),
             s.limit,
             delta.filter(|d| d.has_moves()),
         );
@@ -346,6 +346,26 @@ impl Index {
             if excluded {
                 continue;
             }
+            // Keep the full-name match in ids for narrowing, but reject letters
+            // supplied by a file extension before it can occupy a result slot.
+            let score = if query.names == NameMatch::Similar
+                && !is_dir
+                && let Some(pattern) = m.pattern
+            {
+                let name = self.name(node);
+                let stem = similar_name(name, false);
+                if stem.len() == name.len() {
+                    score
+                } else if let Some(score) =
+                    crate::pinyin::name_score(pattern, stem, &mut work.matcher, &mut work.buf)
+                {
+                    score
+                } else {
+                    continue;
+                }
+            } else {
+                score
+            };
             out.count += 1;
             // Listed by date or size: that is what the places go by, not how well the name matches.
             let score = match query.best {
@@ -537,7 +557,7 @@ impl Index {
                     continue;
                 }
             }
-            if let Some(exact) = exact {
+            if let Some(exact) = exact.filter(|e| e.dir.is_some()) {
                 let parent = node.parent();
                 let is_exact = exact.name_matches(self.name(node), &mut matcher, &mut buf)
                     && *dir_exact.entry(parent).or_insert_with(|| {
@@ -558,7 +578,18 @@ impl Index {
             indices.clear();
             if let Some(pattern) = pattern {
                 // A name that matched by its pinyin highlights the characters spelled.
-                crate::pinyin::name_indices(pattern, name, &mut matcher, &mut buf, &mut indices);
+                let highlight_name = if exact.is_some() {
+                    similar_name(name, node.flags() & FLAG_DIR != 0)
+                } else {
+                    name
+                };
+                crate::pinyin::name_indices(
+                    pattern,
+                    highlight_name,
+                    &mut matcher,
+                    &mut buf,
+                    &mut indices,
+                );
             }
             hits.push(IndexHit {
                 highlights: crate::filter::char_ranges_to_bytes(name, &mut indices),
@@ -937,12 +968,20 @@ impl PathMatcher {
     }
 
     /// The score and the highlighted byte ranges in the name; `None` when it doesn't match.
-    pub(crate) fn matches(&mut self, path: &Path) -> Option<(u32, Vec<std::ops::Range<usize>>)> {
+    pub(crate) fn matches(
+        &mut self,
+        path: &Path,
+        is_dir: bool,
+    ) -> Option<(u32, Vec<std::ops::Range<usize>>)> {
         let name = path.file_name()?.to_string_lossy();
         self.indices.clear();
         let score = crate::pinyin::name_indices(
             &self.name,
-            &name,
+            if self.exact.is_some() {
+                similar_name(&name, is_dir)
+            } else {
+                &name
+            },
             &mut self.matcher,
             &mut self.buf,
             &mut self.indices,

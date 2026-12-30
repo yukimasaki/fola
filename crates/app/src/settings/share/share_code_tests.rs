@@ -260,7 +260,7 @@ fn wire_schema_is_append_only() {
         fingerprint(FIELDS),
         "ea20ae28bfa69037bf8618a68d099109669632c5d719a47e5c79f9568403560f"
     );
-    let frozen: &[&str] = &[];
+    let frozen: &[&str] = &["d54221363735c2fec137d917e119ec996dcf7ec49a9577418608b6ddfbf15731"];
     let fingerprints: Vec<_> = EXTENSIONS
         .iter()
         .map(|f| fingerprint(std::slice::from_ref(f)))
@@ -272,6 +272,33 @@ fn wire_schema_is_append_only() {
         assert!(f.valid(&base));
         (f.set)(&mut scratch, base.clone()).unwrap();
         assert_eq!((f.get)(&scratch).unwrap(), base, "{}", f.name);
+    }
+}
+
+#[test]
+fn active_tab_strength_shares_with_tabs_and_preserves_legacy_values() {
+    for scope in [Scope::All, Scope::Tabs] {
+        for value in [0, 75, 100] {
+            let source = Settings {
+                active_tab_strength: value,
+                ..Settings::default()
+            };
+            let mut dest = Settings {
+                active_tab_strength: 42,
+                ..Settings::default()
+            };
+            let old = generate_with(&source, scope, &[]).unwrap();
+            Plan::review(&old, &dest)
+                .unwrap()
+                .apply(&mut dest, false)
+                .unwrap();
+            assert_eq!(dest.active_tab_strength, 42);
+            let plan = Plan::review(&generate(&source, scope).unwrap(), &dest).unwrap();
+            plan.apply(&mut dest, false).unwrap();
+            assert_eq!(dest.active_tab_strength, value);
+            plan.apply(&mut dest, true).unwrap();
+            assert_eq!(dest.active_tab_strength, 42);
+        }
     }
 }
 
@@ -365,4 +392,35 @@ fn extensions_are_scoped_and_unknown_ids_fail_before_apply() {
     source.video_volume = 101;
     assert!(generate_with(&source, Scope::Preview, all).is_err());
     assert!(compact::encode(Version::Extended, vec![true; 1600]).is_err());
+}
+
+#[test]
+fn shared_settings_never_carry_windows_or_portable_switches() {
+    let mut sender = Settings {
+        keep_running: true, tray_icon: true, open_folders_in_arke: true,
+        win_e_opens_arke: true, autostart: true, start_menu: true, jump_explorer: true,
+        background_transparent: true, background_tolerance: 60, background_edges: false,
+        background_image: Some("local-picture.png".into()),
+        ..Settings::default()
+    };
+    let mut receiver = Settings {
+        keep_running: false, tray_icon: false, open_folders_in_arke: false,
+        win_e_opens_arke: false, autostart: false, start_menu: false, jump_explorer: false,
+        ..Settings::default()
+    };
+    crate::plugins::PICKER.set(&mut sender, true);
+    crate::plugins::PICKER.set(&mut receiver, false);
+    for scope in Scope::LIST {
+        assert_eq!(generate(&sender, scope).unwrap(), generate(&receiver, scope).unwrap());
+    }
+    sender.show_top_pin = !receiver.show_top_pin;
+    let code = generate(&sender, Scope::All).unwrap();
+    Plan::review(&code, &receiver).unwrap().apply(&mut receiver, false).unwrap();
+    assert_eq!(sender.show_top_pin, receiver.show_top_pin);
+    assert!(!receiver.background_transparent && receiver.background_edges);
+    assert_eq!(receiver.background_tolerance, 12);
+    assert!(receiver.background_image.is_none());
+    assert!(!receiver.keep_running && !receiver.tray_icon && !receiver.autostart
+        && !receiver.start_menu && !receiver.jump_explorer && !receiver.win_e_opens_arke
+        && !receiver.open_folders_in_arke && !crate::plugins::PICKER.enabled(&receiver));
 }

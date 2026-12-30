@@ -150,13 +150,19 @@ impl Similar {
 impl Explorer {
     /// Whether similar results could add anything to the exact ones for the query typed.
     fn query_has_similar(&self) -> bool {
-        // The clock only shifts date ranges, which doesn't change the name text.
-        iq::has_similar(&iq::Query::parse(&self.query, iq::Clock::default()).text)
+        self.search.method == super::scope::SearchMethod::Similar && self.name_can_match_similar()
+    }
+
+    pub(super) fn name_can_match_similar(&self) -> bool {
+        // Strip plugin conditions too. Rating and tag names aren't filenames.
+        let (_, words) = super::filters::take_conditions(self.query_syntax(), false);
+        iq::has_similar(&iq::Query::parse(&words, iq::Clock::default()).text)
     }
 
     /// Whether the user opened similar results for the query typed.
     pub(super) fn similar_opened(&self) -> bool {
-        self.similar.open.as_deref() == Some(self.query.as_str())
+        self.search.method == super::scope::SearchMethod::Similar
+            && self.similar.open.as_deref() == Some(self.query.as_str())
     }
 
     /// How the subfolder search matches names now: as typed, or fuzzily once similar results
@@ -174,7 +180,7 @@ impl Explorer {
     pub(super) fn search_query(&self) -> iq::Query {
         iq::Query {
             names: self.search_names(),
-            ..iq::Query::parse(&self.query, crate::platform::sys::clock())
+            ..self.filter_query()
         }
     }
 
@@ -196,6 +202,9 @@ impl Explorer {
     /// The extra row of the results on screen, with the hit (in the folder's own list, the item)
     /// it comes before; `None` when there is none.
     pub(crate) fn similar_row(&self) -> Option<(usize, SimilarRow)> {
+        if self.search.method != super::scope::SearchMethod::Similar {
+            return None;
+        }
         if !self.search.mode {
             return self.filter_similar_row();
         }
@@ -438,6 +447,8 @@ impl Explorer {
         if self.search.mode {
             if self.searches_tags() {
                 self.search_tagged(super::search_select::Fresh::Changed, cx);
+            } else if self.has_metadata() {
+                self.labs_search(cx);
             } else if self.search.root.is_some() {
                 self.search.service.set_parsed(self.search_query());
             }

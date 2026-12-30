@@ -522,6 +522,50 @@ fn non_ascii_names_ending_with_the_text_are_exact_matches() {
     );
 }
 
+#[test]
+#[cfg_attr(not(windows), ignore = "written with Windows paths")]
+fn flutto_pc_similar_skips_extensions_before_ranking_and_keeps_dotted_folders() {
+    let fs = FakeFs::new();
+    fs.insert_dir(
+        r"C:\",
+        vec![
+            file("MVG.mp4"),
+            file("MVP.mp4"),
+            file("my-very-long-presentation.mkv"),
+            dir("MVG.p"),
+        ],
+    );
+    let index = Index::build(
+        fs.as_ref(),
+        &[PathBuf::from(r"C:\")],
+        2,
+        &AtomicBool::new(false),
+        &BuildProgress::default(),
+        &|| {},
+        false,
+    );
+    let mut query = Query {
+        names: NameMatch::Similar,
+        ..q("MVP")
+    };
+    let run = |query: &Query, limit| {
+        let mut names = paths(&index.find(query, limit, false, 2));
+        names.sort();
+        names
+    };
+    assert_eq!(
+        run(&query, 50),
+        [r"C:\MVG.p", r"C:\my-very-long-presentation.mkv"]
+    );
+    query.kind = Some(crate::index_query::Kind::File);
+    assert_eq!(run(&query, 1), [r"C:\my-very-long-presentation.mkv"]);
+    query.names = NameMatch::Exact;
+    assert_eq!(run(&query, 50), [r"C:\MVP.mp4"]);
+    query.text.clear();
+    query.expression = Some(crate::index_query::NameRegex::compile(r"^mvg\.mp4$"));
+    assert_eq!(run(&query, 50), [r"C:\MVG.mp4"]);
+}
+
 /// #396: an exact search lists the names that have the text as typed, a similar one the
 /// other fuzzy matches only; together they are what a fuzzy search finds. A folder part
 /// counts too: a name as typed in a folder that only matches fuzzily is a similar match.

@@ -232,6 +232,7 @@ fn failure(err: std::io::Error) -> RemoteError {
 
 fn object(name: String, meta: &std::fs::Metadata) -> Object {
     Object {
+        object_id: None,
         name,
         is_folder: meta.is_dir(),
         size: if meta.is_dir() { 0 } else { meta.len() },

@@ -168,6 +168,7 @@ pub(super) struct Strip {
     pub(super) head: ScrollHandle,
     pub(super) leading: std::cell::Cell<usize>,
     pub(super) top_height: std::cell::Cell<Pixels>,
+    pub(super) style: std::cell::Cell<crate::plugins::tab_style::StripStyle>,
     pub(super) strip_width: Rc<std::cell::Cell<Pixels>>,
     pub(super) scroll: ScrollHandle,
     pub(super) bar: crate::scrollbar::ScrollbarDrag,

@@ -16,7 +16,7 @@ use arke_core::{NavKind, index_query as iq};
 use gpui::Context;
 
 use super::Explorer;
-use super::scope::Scope;
+use super::scope::{PcTarget, Scope, SearchMethod};
 use crate::settings::SessionSearch;
 
 /// The conditions of a search, borrowed: the window compares them with the saved ones on every
@@ -25,6 +25,9 @@ use crate::settings::SessionSearch;
 struct Conditions<'a> {
     text: &'a str,
     scope: Scope,
+    method: SearchMethod,
+    target: PcTarget,
+    regex_terms: &'a [String],
     within: Option<&'a Path>,
 }
 
@@ -33,6 +36,9 @@ impl<'a> From<&'a SessionSearch> for Conditions<'a> {
         Self {
             text: &search.text,
             scope: search.scope,
+            method: search.method,
+            target: search.target,
+            regex_terms: &search.regex_terms,
             within: search.within.as_deref(),
         }
     }
@@ -43,6 +49,9 @@ impl From<Conditions<'_>> for SessionSearch {
         Self {
             text: search.text.to_owned(),
             scope: search.scope,
+            method: search.method,
+            target: search.target,
+            regex_terms: search.regex_terms.to_vec(),
             within: search.within.map(Path::to_path_buf),
         }
     }
@@ -56,14 +65,25 @@ impl Explorer {
         if let Some(kept) = &self.search.kept {
             return Some(kept.into());
         }
-        let text = self.query.trim();
-        if text.is_empty() || self.shows_shelf() {
+        let regex = self.search.method == SearchMethod::Regex;
+        let text = if regex {
+            self.search
+                .expression
+                .as_ref()
+                .map_or("", |(raw, _)| raw.as_str())
+        } else {
+            self.query.trim()
+        };
+        if (text.is_empty() && (!regex || self.filter_terms.is_empty())) || self.shows_shelf() {
             return None;
         }
         let scope = self.scope();
         Some(Conditions {
             text,
             scope,
+            method: self.search.method,
+            target: self.search.target,
+            regex_terms: if regex { &self.filter_terms } else { &[] },
             within: self
                 .search
                 .within
@@ -108,11 +128,22 @@ impl Explorer {
         let Some(kept) = self.search.kept.take() else {
             return;
         };
-        let (terms, rest) = iq::take_conditions(&kept.text, false);
+        self.search.method = kept.method;
+        self.search.target = kept.target;
+        let (terms, rest) = if kept.method == SearchMethod::Regex {
+            (
+                super::filters::take_conditions(&kept.regex_terms.join(" "), false).0,
+                kept.text,
+            )
+        } else {
+            super::filters::take_conditions(&kept.text, false)
+        };
         self.query = iq::join_conditions(&terms, &rest);
         self.filter_terms = terms;
         self.filter_input
             .update(cx, |input, cx| input.set_text(rest, cx));
+        self.refresh_expression(cx);
+        self.note_restored_filters();
         self.search.within = kept.within;
         self.set_scope(kept.scope, cx);
         if kept.scope == Scope::Here {

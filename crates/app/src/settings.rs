@@ -185,7 +185,7 @@ const BACKDROP_ACRYLIC: &str = "acrylic";
 /// for Acrylic, and a kept one would bring Acrylic back after it was turned off (or be written
 /// twice); the old switches the migrations read are dropped on the next save, as before; the
 /// export marker belongs in backups only.
-const HANDLED_KEYS: [&str; 7] = [
+const HANDLED_KEYS: [&str; 8] = [
     BACKDROP_KEY,
     OLD_TAB_SWITCH,
     OLD_THIS_PC_COLLAPSED,
@@ -194,6 +194,7 @@ const HANDLED_KEYS: [&str; 7] = [
     "space_quicklook",
     EXPORT_MARK,
     LEGACY_EXPORT_MARK,
+    ARKE_EXPORT_MARK,
 ];
 
 /// Rewrites a serialized settings object so 0.10 can read it (see [`BACKDROP_KEY`]).
@@ -628,6 +629,19 @@ pub(crate) struct SessionSearch {
     pub(crate) text: String,
     #[serde(default, deserialize_with = "lenient::scope")]
     pub(crate) scope: crate::explorer::scope::Scope,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::explorer::scope::SearchMethod::is_normal"
+    )]
+    pub(crate) method: crate::explorer::scope::SearchMethod,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::explorer::scope::PcTarget::is_all"
+    )]
+    pub(crate) target: crate::explorer::scope::PcTarget,
+    /// Kept separate so syntax in a regular expression can never become filter chips.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) regex_terms: Vec<String>,
     /// The folder "Search in this folder" searched, when it isn't the pane's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) within: Option<PathBuf>,
@@ -881,7 +895,15 @@ fn keep_unknown_keys(
     into: &mut serde_json::Map<String, serde_json::Value>,
 ) {
     for (key, value) in from {
-        if matches!(key.as_str(), "isark_tab_color" | "isark_group" | "isark_group_pins" | "isark_desktop") {
+        if matches!(
+            key.as_str(),
+            "isark_tab_color"
+                | "isark_group"
+                | "isark_group_pins"
+                | "isark_desktop"
+                | "isark_top"
+                | "isark_locked"
+        ) {
             continue;
         }
         if !into.contains_key(key) {
@@ -1203,6 +1225,38 @@ impl TableTime {
     }
 }
 
+/// Search presets are per profile. Never store search words, paths, contents,
+/// a search method or a PC scope in them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SavedFilter {
+    pub(crate) name: String,
+    pub(crate) terms: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct SearchFilters {
+    pub(crate) saved: Vec<SavedFilter>,
+    pub(crate) inherit: bool,
+    pub(crate) last: Vec<String>,
+}
+
+impl Default for SearchFilters {
+    fn default() -> Self {
+        Self {
+            saved: Vec::new(),
+            inherit: true,
+            last: Vec::new(),
+        }
+    }
+}
+
+impl SearchFilters {
+    fn is_default(&self) -> bool {
+        self.inherit && self.last.is_empty() && self.saved.is_empty()
+    }
+}
+
 /// Every setting. Written by serde, read by `settings/read.rs`, which names each one.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[expect(
@@ -1248,6 +1302,8 @@ pub(crate) struct Settings {
 
     pub(crate) tab_layout: TabLayout,
     pub(crate) tab_design: TabDesign,
+    /// Background contrast against an inactive tab. 100 preserves the original highlight.
+    pub(crate) active_tab_strength: u8,
     /// Stable IDs of opt-out built-in extensions.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub(crate) picker_places: std::collections::BTreeMap<String, (PathBuf, WindowPlace)>,
@@ -1356,6 +1412,8 @@ pub(crate) struct Settings {
     pub(crate) external_preview_switch: String,
     /// Where the search box searches when Ctrl+F opens it (#513).
     pub(crate) search_default: crate::explorer::scope::Scope,
+    #[serde(skip_serializing_if = "SearchFilters::is_default")]
+    pub(crate) search_filters: SearchFilters,
     /// Ctrl+T searches the whole PC. Needs an index, off by default.
     pub(crate) global_search: bool,
     /// Global search skips build and package cache folders (`node_modules`, Rust `target`, ...).
@@ -1491,6 +1549,10 @@ pub(crate) struct Settings {
     pub(crate) background_anchor: BackgroundAnchor,
     /// Percent of the original cover fit, preserving the image aspect ratio.
     pub(crate) background_scale: u16,
+    /// White removal is opt-in. Tolerance is the maximum distance from white per channel.
+    pub(crate) background_transparent: bool,
+    pub(crate) background_tolerance: u8,
+    pub(crate) background_edges: bool,
     /// Interface scale in percent (80..=150), on top of the Windows DPI scale.
     pub(crate) ui_scale: u32,
     /// Dragged sidebar width at 100% scale; 0 is the default width.
@@ -1811,6 +1873,7 @@ impl Default for Settings {
             history_limit: 50,
             tab_layout: TabLayout::default(),
             tab_design: TabDesign::default(),
+            active_tab_strength: 75,
             picker_places: Default::default(),
             picker_exclude: String::new(),
             disabled_plugins: Vec::new(),
@@ -1898,6 +1961,7 @@ impl Default for Settings {
             external_preview: String::new(),
             external_preview_switch: String::new(),
             search_default: crate::explorer::scope::Scope::default(),
+            search_filters: SearchFilters::default(),
             global_search: false,
             search_network: Vec::new(),
             search_network_auto: true,
@@ -1957,6 +2021,9 @@ impl Default for Settings {
             scrollbar_opacity: 50,
             background_anchor: BackgroundAnchor::Center,
             background_scale: 100,
+            background_transparent: false,
+            background_tolerance: 12,
+            background_edges: true,
             ui_scale: 100,
             sidebar_width: 0.,
             sidebar_split: 0.,
@@ -3710,8 +3777,8 @@ pub(crate) enum BackupError {
     #[error("{}", rust_i18n::t!("backup.not_json"))]
     NotJson(#[source] serde_json::Error),
     /// The file is JSON but not Arke settings.
-    #[error("{}", rust_i18n::t!("backup.not_arke"))]
-    NotArke,
+    #[error("{}", rust_i18n::t!("backup.invalid_export"))]
+    NotFlutto,
     /// The file looks like Arke settings but a field does not fit.
     #[error("{}", rust_i18n::t!("backup.broken", error = .0))]
     Broken(#[source] serde_json::Error),
@@ -3729,9 +3796,11 @@ pub(crate) struct Programs {
     pub(crate) open_with: Vec<PathBuf>,
 }
 
-/// Marker in exported files so import only accepts Arke settings, not arbitrary JSON.
-const EXPORT_MARK: &str = "isark_settings_export";
-const LEGACY_EXPORT_MARK: &str = "arke_settings_export";
+/// Manual backups have an explicit product and format version. Raw settings
+/// and profile snapshots still go through the ordinary settings decoder.
+const EXPORT_MARK: &str = "flutto_settings_export";
+const LEGACY_EXPORT_MARK: &str = "isark_settings_export";
+const ARKE_EXPORT_MARK: &str = "arke_settings_export";
 
 impl Settings {
     /// Strips per-machine state for export. The tabs, window places and recent folders aren't
@@ -3741,6 +3810,7 @@ impl Settings {
         out.desktop_sessions.clear();
         out.history_files.clear();
         out.history_file_times.clear();
+        out.picker_places.clear();
         out.marker_modes.clear();
         out.folder_hidden.clear();
         out.child_sorts.clear();
@@ -3775,6 +3845,7 @@ impl Settings {
         from.desktop_sessions.clone_from(&self.desktop_sessions);
         from.history_files.clone_from(&self.history_files);
         from.history_file_times.clone_from(&self.history_file_times);
+        from.picker_places.clone_from(&self.picker_places);
         from.marker_modes.clone_from(&self.marker_modes);
         from.folder_hidden.clone_from(&self.folder_hidden);
         from.child_sorts.clone_from(&self.child_sorts);
@@ -3888,17 +3959,31 @@ pub(crate) fn export_json(settings: &Settings) -> Result<Vec<u8>, BackupError> {
     serde_json::to_vec_pretty(&value).map_err(BackupError::Serialize)
 }
 
-/// Parses an exported file (pure). Also accepts Arke's own `settings.json` (marker present, or settings-only fields).
-pub(crate) fn parse_export(bytes: &[u8]) -> Result<Settings, BackupError> {
+/// Both the settings page and the JSON context command use this entry point.
+/// Report only switches actually present in the file, never defaults filled in by decode.
+pub(crate) fn parse_export_for(bytes: &[u8], portable: bool) -> Result<(Settings, bool), BackupError> {
     let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
     let value: serde_json::Value = serde_json::from_slice(bytes).map_err(BackupError::NotJson)?;
-    let arke = value.get(EXPORT_MARK).is_some()
-        || value.get(LEGACY_EXPORT_MARK).is_some()
-        || (value.get("tab_layout").is_some() && value.get("density").is_some());
-    if !value.is_object() || !arke {
-        return Err(BackupError::NotArke);
+    if value.get(ARKE_EXPORT_MARK).is_some()
+        || value.get(EXPORT_MARK).or_else(|| value.get(LEGACY_EXPORT_MARK))
+            .and_then(serde_json::Value::as_u64) != Some(1)
+    {
+        return Err(BackupError::NotFlutto);
     }
-    decode(bytes).map_err(BackupError::Broken)
+    let settings = decode(bytes).map_err(BackupError::Broken)?;
+    let restricted = portable && ([
+        "keep_running", "tray_icon", "open_folders_in_arke", "win_e_opens_arke",
+        "autostart", "start_menu", "autoplay_drives", "autoplay_phones", "autoplay_tabs",
+        "jump_explorer",
+    ].iter().any(|&key| value.get(key).and_then(serde_json::Value::as_bool) == Some(true))
+        || (value.get("disabled_plugins").is_some_and(serde_json::Value::is_array)
+            && crate::plugins::PICKER.enabled(&settings)));
+    Ok((settings, restricted))
+}
+
+#[cfg(test)]
+fn parse_export(bytes: &[u8]) -> Result<Settings, BackupError> {
+    parse_export_for(bytes, false).map(|(s, _)| s)
 }
 
 #[cfg(test)]
@@ -4501,6 +4586,35 @@ mod tests {
     }
 
     #[test]
+    fn flutto_search_filters_survive_json_and_stay_out_of_share_codes() {
+        let mut mine = Settings::default();
+        let before = share::generate(&mine, share::Scope::All).unwrap();
+        let terms = vec!["type:video".to_owned(), "size:>100mb".to_owned()];
+        mine.search_filters.saved.push(SavedFilter {
+            name: "動画".into(),
+            terms: terms.clone(),
+        });
+        mine.search_filters.last = terms;
+        assert_eq!(before, share::generate(&mine, share::Scope::All).unwrap());
+        let rich = parse_export(&export_json(&mine).unwrap()).unwrap();
+        assert_eq!(rich.search_filters, mine.search_filters);
+        let older = parse_export(br#"{"isark_settings_export":1,"tab_layout":"top"}"#).unwrap();
+        assert_eq!(older.search_filters, SearchFilters::default());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        mine.search_filters.inherit = false;
+        mine.search_filters.last.clear();
+        save(&path, &mine).unwrap();
+        assert_eq!(
+            read_files_at_start(&path, false)
+                .unwrap()
+                .settings
+                .search_filters,
+            mine.search_filters
+        );
+    }
+
+    #[test]
     fn flutto_first_run_keeps_existing_profiles_and_share_defaults() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.json");
@@ -4663,6 +4777,35 @@ mod tests {
     }
 
     #[test]
+    fn manual_import_requires_a_flutto_backup_and_reports_restrictions_without_erasing_them() {
+        for raw in [
+            r#"{"tab_layout":"top","density":"compact"}"#,
+            r#"{"arke_settings_export":1}"#,
+            r#"{"arke_settings_export":0,"flutto_settings_export":1}"#,
+            r#"{"flutto_settings_export":true}"#,
+            r#"{"flutto_settings_export":2}"#,
+            r#"{"isark_settings_export":"1"}"#,
+        ] {
+            assert!(matches!(parse_export(raw.as_bytes()), Err(BackupError::NotFlutto)), "{raw}");
+        }
+        for mark in [EXPORT_MARK, LEGACY_EXPORT_MARK] {
+            let mut json = serde_json::json!({(mark): 1, "keep_running": false, "tray_icon": false});
+            assert!(!parse_export_for(json.to_string().as_bytes(), true).unwrap().1);
+            json["disabled_plugins"] = serde_json::json!([crate::plugins::PICKER.id]);
+            assert!(!parse_export_for(json.to_string().as_bytes(), true).unwrap().1);
+            json["disabled_plugins"] = serde_json::json!([]);
+            assert!(parse_export_for(json.to_string().as_bytes(), true).unwrap().1);
+            json["keep_running"] = true.into();
+            let data = json.to_string();
+            let (saved, note) = parse_export_for(data.as_bytes(), true).unwrap();
+            assert!(note && saved.keep_running && crate::plugins::PICKER.enabled(&saved));
+            assert!(!parse_export_for(data.as_bytes(), false).unwrap().1);
+        }
+        let plain = br#"{"tab_layout":"top","density":"compact"}"#;
+        assert_eq!(decode(plain).unwrap().density, Density::Compact);
+    }
+
+    #[test]
     fn export_and_import_round_trip() {
         let mine = Settings {
             density: Density::Compact,
@@ -4682,7 +4825,7 @@ mod tests {
         assert!(back.show_hidden);
         assert_eq!(back.taskbar_pins_id, None, "per machine");
         // A backup an older version made has them: they are left out.
-        let old = br#"{"tab_layout": "top", "density": "compact", "recent": ["C:\\work"],
+        let old = br#"{"isark_settings_export": 1, "tab_layout": "top", "density": "compact", "recent": ["C:\\work"],
             "session_windows": [{"tabs": [{"panes": ["C:\\tab"]}], "active": 0, "place": null}]}"#;
         let old = parse_export(old).unwrap();
         assert!(old.other.is_empty(), "{:?}", old.other);
@@ -4697,13 +4840,13 @@ mod tests {
 
         assert!(matches!(
             parse_export(b"{\"name\": \"package\"}"),
-            Err(BackupError::NotArke)
+            Err(BackupError::NotFlutto)
         ));
         assert!(matches!(
             parse_export(b"not json"),
             Err(BackupError::NotJson(_))
         ));
-        assert!(matches!(parse_export(b"[1, 2]"), Err(BackupError::NotArke)));
+        assert!(matches!(parse_export(b"[1, 2]"), Err(BackupError::NotFlutto)));
     }
 
     /// What an imported file would run is named in full before any of it is taken over: not what is
@@ -6107,6 +6250,37 @@ mod tests {
         // A key the rebuilt tab has is its own.
         assert_eq!(rebuilt.tabs[2].other["color"], "blue");
         assert_eq!(rebuilt.workspace.unwrap().other["icon"], "star");
+    }
+
+    #[test]
+    fn cleared_flutto_keys_are_not_revived_on_save() {
+        let old: Session = from(serde_json::json!({
+            "isark_top":true, "future":42,
+            "tabs":[{"panes":["C:\\same"],"isark_locked":true,"unknown":3}]
+        }));
+        let mut current: Session = from(serde_json::json!({"tabs":[{"panes":["C:\\same"]}]}));
+        current.keep_unknown_keys_of(&old);
+        let current: Session =
+            serde_json::from_slice(&serde_json::to_vec(&current).unwrap()).unwrap();
+        assert!(!current.other.contains_key("isark_top"));
+        assert!(!current.tabs[0].pinned_or_legacy_lock());
+        assert_eq!(current.other["future"], 42);
+        assert_eq!(current.tabs[0].other["unknown"], 3);
+    }
+
+    #[test]
+    fn picker_history_stays_on_this_machine() {
+        let mut own = Settings::default();
+        let place = from(serde_json::json!({"x":1,"y":2,"width":3,"height":4}));
+        own.picker_places
+            .insert("private-app".into(), ("private-path".into(), place));
+        let bytes = export_json(&own).unwrap();
+        assert!(!String::from_utf8_lossy(&bytes).contains("private-app"));
+        assert!(parse_export(&bytes).unwrap().picker_places.is_empty());
+        let mut incoming = own.clone();
+        incoming.picker_places.clear();
+        assert_eq!(own.imported(incoming).picker_places, own.picker_places);
+        assert!(Settings::default().imported(own).picker_places.is_empty());
     }
 
     /// Two tabs on the same folder each take one saved tab's keys, and a workspace that was

@@ -96,6 +96,7 @@ pub(crate) fn follow<V: 'static>(stores: Stores, cx: &mut Context<V>) -> Vec<Sub
     }
     if stores.has(Stores::PREFS) {
         watch.push(cx.observe_global::<crate::prefs::Revision>(|_, cx| cx.notify()));
+        watch.push(cx.observe_global::<crate::plugins::background::Display>(|_, cx| cx.notify()));
     }
     if stores.has(Stores::SHELF) {
         let shelf = crate::shelf::ShelfStore::global(cx);
@@ -126,6 +127,7 @@ pub(crate) fn follow<V: 'static>(stores: Stores, cx: &mut Context<V>) -> Vec<Sub
     }
     if stores.has(Stores::OPS) {
         watch.push(cx.observe_global::<crate::op_center::OpCenter>(|_, cx| cx.notify()));
+        watch.push(cx.observe_global::<crate::finish_first::Waiting>(|_, cx| cx.notify()));
     }
     if stores.has(Stores::UNDO) {
         watch.push(cx.observe_global::<crate::explorer::UndoHistory>(|_, cx| cx.notify()));

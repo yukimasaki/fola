@@ -2460,13 +2460,24 @@ pub(super) fn quiet_button(
     tip: impl std::fmt::Display,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> impl IntoElement {
+    quiet_button_glyph(id, icon, enabled, tip, None, on_click)
+}
+
+pub(super) fn quiet_button_glyph(
+    id: &'static str,
+    icon: crate::assets::Icon,
+    enabled: bool,
+    tip: impl std::fmt::Display,
+    glyph: Option<AnyElement>,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> impl IntoElement {
     use crate::workspace::TooltipBelowExt as _;
     let tip = SharedString::from(tip.to_string());
     crate::components::IconButton::new(id, icon, tip.clone())
         .size(crate::components::IconButtonSize::Medium)
         .quiet()
         .disabled(!enabled)
-        .into_div()
+        .into_div_with_glyph(glyph)
         .when(enabled, |d| d.on_click(on_click))
         .tooltip_below(tip)
 }

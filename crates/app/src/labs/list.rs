@@ -233,6 +233,7 @@ impl Query {
             hidden,
             generation,
             &std::sync::atomic::AtomicBool::new(false),
+            |_| true,
             |_, _| true,
         )
     }
@@ -242,6 +243,7 @@ impl Query {
         hidden: bool,
         generation: arke_core::Gen,
         cancel: &std::sync::atomic::AtomicBool,
+        allow_path: impl Fn(&Path) -> bool,
         mut matches: impl FnMut(&Path, &Entry) -> bool,
     ) -> SearchResults {
         let mut results = SearchResults {
@@ -290,7 +292,11 @@ impl Query {
             if cancel.load(std::sync::atomic::Ordering::Relaxed) {
                 break;
             }
-            if !p.is_absolute() || !p.starts_with(&results.root) || p == &results.root {
+            if !p.is_absolute()
+                || !p.starts_with(&results.root)
+                || p == &results.root
+                || !allow_path(p)
+            {
                 continue;
             }
             results.scanned += 1;

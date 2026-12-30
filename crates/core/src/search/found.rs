@@ -260,20 +260,37 @@ impl Found {
         kept: &[Kept],
         made: &mut HashMap<Kept, Arc<SearchHit>>,
     ) -> Vec<Arc<SearchHit>> {
-        let store = self.store.read();
-        let mut now = HashMap::with_capacity(kept.len());
-        let hits: Vec<Arc<SearchHit>> = kept
-            .iter()
-            .filter_map(|&k| {
+        self.take_hits(kept.iter().copied(), made, |_| true)
+    }
+
+    /// Test matches before they occupy a visible result slot. Take a short
+    /// read lock only when reconstructing a new hit so the walker can progress.
+    pub(super) fn take_hits(
+        &self,
+        kept: impl Iterator<Item = Kept>,
+        made: &mut HashMap<Kept, Arc<SearchHit>>,
+        mut accept: impl FnMut(&SearchHit) -> bool,
+    ) -> Vec<Arc<SearchHit>> {
+        let mut now = HashMap::new();
+        let hits = kept
+            .filter_map(|k| {
+                // A pinyin spelling and the original can point to one hit. The
+                // map of accepted rows stays bounded even if millions are rejected.
+                if now.contains_key(&k) {
+                    return None;
+                }
                 let hit = match made.remove(&k) {
                     Some(hit) => hit,
-                    None => Arc::new(store.hit(k)?),
+                    None => Arc::new(self.store.read().hit(k)?),
                 };
+                if !accept(&hit) {
+                    return None;
+                }
                 now.insert(k, Arc::clone(&hit));
                 Some(hit)
             })
+            .take(super::MAX_HITS)
             .collect();
-        drop(store);
         *made = now;
         hits
     }

@@ -270,7 +270,7 @@ impl Explorer {
 
     /// The state of the list of tags the box's query depends on; `None` when it asks for no tag.
     pub(in crate::explorer) fn tags_revision(&self, cx: &App) -> Option<u64> {
-        if !arke_core::index_query::has_tag_term(&self.query) {
+        if !arke_core::index_query::has_tag_term(self.query_syntax()) {
             return None;
         }
         Some(Self::tagged_items(cx, TagItems::revision).unwrap_or_default())
@@ -293,7 +293,7 @@ impl Explorer {
             self.list_shelf(why, cx);
             return true;
         }
-        let mut query = self.search_query();
+        let mut query = self.filter_query();
         let terms = std::mem::take(&mut query.tags);
         if terms.is_empty() {
             self.search.tagged = None;
@@ -317,10 +317,13 @@ impl Explorer {
         };
         let folder = (!self.search.global).then(|| arke_core::path::key(&root));
         let wanted = wanted(&terms, cx);
-        let (revision, paths) = Self::tagged_items(cx, |items| {
+        let (revision, mut paths) = Self::tagged_items(cx, |items| {
             (items.revision(), items.having(&wanted, folder.as_deref()))
         })
         .unwrap_or_default();
+        if self.search.global {
+            paths.retain(|path| self.search.target.includes(path));
+        }
         let listed = Listed {
             paths,
             root,
@@ -333,9 +336,18 @@ impl Explorer {
 
     /// Takes the tags asked for out of `query`, and out of `paths` what doesn't have them.
     pub(in crate::explorer) fn keep_tagged(query: &mut Query, paths: &mut Vec<PathBuf>, cx: &App) {
+        if let Some(having) = Self::take_tagged_keys(query, cx) {
+            paths.retain(|path| having.contains(&arke_core::path::key(path)));
+        }
+    }
+
+    pub(in crate::explorer) fn take_tagged_keys(
+        query: &mut Query,
+        cx: &App,
+    ) -> Option<HashSet<String>> {
         let terms = std::mem::take(&mut query.tags);
         if terms.is_empty() {
-            return;
+            return None;
         }
         let wanted = wanted(&terms, cx);
         let having = Self::tagged_items(cx, |items| items.having(&wanted, None));
@@ -344,7 +356,7 @@ impl Explorer {
             .iter()
             .map(|path| arke_core::path::key(path))
             .collect();
-        paths.retain(|path| having.contains(&arke_core::path::key(path)));
+        Some(having)
     }
 
     /// Looks at the `listed` items in the background and shows those `query` leaves as they come
@@ -403,6 +415,7 @@ impl Explorer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.reset_search_options();
         let (terms, rest) = arke_core::index_query::take_conditions(&query, false);
         self.filter_terms = terms;
         self.filter_input
@@ -419,6 +432,13 @@ impl Explorer {
     /// Tags changed while the list shows what has some: it follows.
     pub(super) fn follow_tags(&mut self, cx: &mut Context<Self>) {
         if self.search.mode {
+            if let Some(revision) = self.search.metadata_tag_revision
+                && self.has_metadata()
+                && Some(revision) != self.tags_revision(cx)
+            {
+                self.update_search(cx);
+                return;
+            }
             let of = self.search.tagged.as_ref().map(|search| search.revision);
             if of.is_some_and(|of| of != self.tags_revision(cx)) {
                 self.search_tagged(Fresh::Changed, cx);

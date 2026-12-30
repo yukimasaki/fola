@@ -64,7 +64,14 @@ fn similar_searches_dont_narrow_from_exact_ones() {
     assert_eq!(run("repo", NameMatch::Exact), ["report.txt"]);
     assert_eq!(run("report", NameMatch::Similar), ["r_e_p_o_r_t.txt"]);
     assert_eq!(run("report.", NameMatch::Exact), ["report.txt"]);
-    assert_eq!(run("report.t", NameMatch::Similar), ["r_e_p_o_r_t.txt"]);
+    // A similar name may no longer borrow the suffix from the extension.
+    // Narrowing still keeps it for a later ordinary query.
+    assert!(run("report.t", NameMatch::Similar).is_empty());
+    assert_eq!(run("report.tx", NameMatch::Exact), ["report.txt"]);
+    assert_eq!(
+        run("report.tx", NameMatch::Any),
+        ["r_e_p_o_r_t.txt", "report.txt"]
+    );
 }
 
 /// D#1496: more match than are listed. In the order of their dates or sizes, those at its top are

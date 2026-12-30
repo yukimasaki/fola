@@ -9,7 +9,7 @@
 use gpui::{Bounds, Modifiers, MouseButton, Pixels, Point, point, px, size};
 
 use super::*;
-use crate::settings::{SettingsStore, TabLayout};
+use crate::settings::{SettingsStore, TabLayout, TabStripPlace};
 use crate::workspace::{SameFolderInOtherPane, SwapPanes, ToggleSplit};
 
 fn p(path: &str) -> PathBuf {
@@ -158,6 +158,44 @@ fn start_drag(cx: &mut VisualTestContext, at: Point<Pixels>) {
 fn release(cx: &mut VisualTestContext, at: Point<Pixels>) {
     cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
     settle(cx);
+}
+
+#[cfg(all(windows, feature = "labs"))]
+#[gpui::test]
+fn tab_lab_two_strips_align_and_scroll_independently(cx: &mut TestAppContext) {
+    use crate::labs::tabs::{self, Align};
+    let folders = (0..12).map(|i| format!(r"C:\folder{i}")).collect::<Vec<_>>();
+    let dirs = folders.iter().map(String::as_str).collect::<Vec<_>>();
+    let (ws, cx) = window(cx, &dirs, 1400.);
+    split_button(&ws, cx);
+    cx.update(|_, cx| {
+        SettingsStore::global(cx).update(cx, |s, cx| s.update(|st| {
+            st.multi_row_tabs = true;
+            st.tab_rows = 3;
+            st.top_tab_width = Some(160);
+            st.tab_minimum = 160;
+        }, cx));
+        tabs::edit(cx, |d| d.align = Align::Top);
+    });
+    settle(cx);
+    // The first left row now scrolls too. Compare alignments with the first
+    // tab in view instead of measuring the position of a scrolled-out row.
+    activate(&ws, cx, 0);
+    assert_eq!(bounds(cx,"tab-0").top(),bounds(cx,"tab-12").top());
+    assert!(cx.debug_bounds("tab-strip-scrollbar").is_some());
+    assert!(cx.debug_bounds("tab-strip-scrollbar-right").is_none());
+    cx.update(|_, cx| tabs::edit(cx, |d| d.align = Align::Bottom));
+    settle(cx);
+    assert_eq!(bounds(cx,"tab-strip").bottom(),bounds(cx,"tab-strip-right").bottom());
+    assert!(bounds(cx,"tab-12").top() > bounds(cx,"tab-0").top());
+    cx.update(|_, cx| tabs::edit(cx, |d| d.align = Align::Independent));
+    settle(cx);
+    assert!(bounds(cx, "strip-paper-right").top() < bounds(cx, "strip-paper").top());
+    assert_eq!(bounds(cx,"tab-strip-right").bottom(),bounds(cx,"strip-paper-right").top());
+    cx.update(|_, cx| tabs::edit(cx, |d| d.reverse = true));
+    settle(cx);
+    assert!(bounds(cx,"tab-0").top() > bounds(cx,"tab-12").top());
+    assert!(bounds(cx,"strip-paper").top() >= bounds(cx,"tab-0").bottom());
 }
 
 const ABC: &[&str] = &[r"C:\a", r"C:\b", r"C:\c"];
@@ -384,6 +422,93 @@ fn a_tab_is_dragged_to_the_other_side(cx: &mut TestAppContext) {
     assert_eq!(active_folder(&ws, cx), r"C:\a", "shown where it went");
 }
 
+/// #3097: the place offered while a tab is dragged is the paper it goes to, with the preview shown
+/// beside the panes or not: it lay over the preview, and into the other side.
+#[gpui::test]
+#[cfg_attr(not(windows), ignore = "written with Windows paths")]
+fn the_place_offered_is_the_paper_the_tab_goes_to(cx: &mut TestAppContext) {
+    const WIDTH: f32 = 1600.;
+    let (ws, cx) = window(cx, ABC, WIDTH);
+    let over = point(px(WIDTH / 2.), px(400.));
+    // What is offered while tab `ix` is dragged.
+    let offered = |cx: &mut VisualTestContext, ix: usize| {
+        let tab: &'static str = Box::leak(format!("tab-{ix}").into_boxed_str());
+        let from = bounds(cx, tab).center();
+        start_drag(cx, from);
+        move_to(cx, over);
+        let zone = bounds(cx, "split-drop-zone");
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        release(cx, from);
+        zone
+    };
+    let same = |zone: gpui::Bounds<Pixels>, paper: gpui::Bounds<Pixels>, what: &str| {
+        let off = [
+            zone.left() - paper.left(),
+            zone.right() - paper.right(),
+            zone.top() - paper.top(),
+            zone.bottom() - paper.bottom(),
+        ];
+        assert!(
+            off.iter().all(|by| by.abs() < px(1.)),
+            "{what}: offered {zone:?}, the paper is {paper:?}"
+        );
+    };
+    let places = [
+        (TabLayout::Horizontal, TabStripPlace::OwnRow),
+        (TabLayout::Horizontal, TabStripPlace::TitleBar),
+        (TabLayout::Vertical, TabStripPlace::OwnRow),
+    ];
+    for (tabs, place) in places {
+        for preview in [false, true] {
+            let what = format!("{tabs:?}, {place:?}, preview {preview}");
+            cx.update(|_, cx| {
+                SettingsStore::global(cx).update(cx, |s, cx| {
+                    s.update(
+                        |st| {
+                            st.tab_layout = tabs;
+                            st.tab_strip_place = place;
+                            st.preview_pane = preview;
+                        },
+                        cx,
+                    )
+                })
+            });
+            settle(cx);
+            activate(&ws, cx, 2);
+
+            // One side: where the tab is once it was dropped.
+            let from = bounds(cx, "tab-0").center();
+            start_drag(cx, from);
+            move_to(cx, over);
+            let zone = bounds(cx, "split-drop-zone");
+            let inside = point(zone.right() - px(40.), zone.center().y);
+            move_to(cx, inside);
+            release(cx, inside);
+            settle(cx);
+            assert_eq!(
+                cx.debug_bounds("shared-preview").is_some(),
+                preview,
+                "{what}"
+            );
+            let right = bounds(cx, "paper");
+            same(zone, right, &format!("one side, {what}"));
+
+            if tabs == TabLayout::Horizontal {
+                // Two sides: from the left one to the right one's paper, and back to the left's,
+                // which ends a gap before the right one's.
+                same(offered(cx, 0), right, &format!("to the right, {what}"));
+                let last = ws.update(cx, |ws, _| ws.tab_views().count() - 1);
+                let mut left = right;
+                left.origin.x = crate::theme::sidebar_width();
+                left.size.width = right.left() - crate::theme::paper_gap() - left.origin.x;
+                same(offered(cx, last), left, &format!("to the left, {what}"));
+            }
+            split_button(&ws, cx);
+        }
+    }
+}
+
 /// A window too narrow for two folders shows the side in use over its whole width. Both sides'
 /// tabs are on one strip, a click on one of the other's shows that side, and wide again the two
 /// are as they were.
@@ -596,4 +721,62 @@ fn a_new_window_opens_split_as_the_last_one_was(cx: &mut TestAppContext) {
     );
     split_button(&two_ws, &mut cx);
     assert_eq!(sides(&two_ws, &mut cx), expect(&[r"C:\b"], &[], &[r"C:\b"]));
+}
+
+#[cfg(windows)]
+#[gpui::test]
+fn split_overflow_scrolls_both_first_rows_and_leaves_navigation_fixed(cx: &mut TestAppContext) {
+    let folders = (0..14).map(|i| format!(r"C:\part{i}")).collect::<Vec<_>>();
+    let dirs = folders.iter().map(String::as_str).collect::<Vec<_>>();
+    let (ws, cx) = window(cx, &dirs, 1400.);
+    split_button(&ws, cx);
+    cx.update(|_, cx| {
+        SettingsStore::global(cx).update(cx, |s, cx| s.update(|st| {
+            st.multi_row_tabs = true;
+            st.tab_rows = 3;
+            st.top_tab_width = Some(160);
+            st.tab_minimum = 160;
+            st.top_ui.end_plus = false;
+        }, cx));
+    });
+    settle(cx);
+    let bar = bounds(cx, "tab-strip-scrollbar");
+    let strip = bounds(cx, "tab-strip");
+    assert_eq!(bar.top(), strip.top());
+    assert_eq!(bar.bottom(), strip.bottom());
+    assert!(cx.debug_bounds("tab-strip-scrollbar-right").is_none());
+    let nav = bounds(cx, "top-nav");
+    assert!(nav.center().y < strip.top() + strip.size.height / 3.);
+    let scroll = |cx: &mut VisualTestContext, id, delta| {
+        let at = bounds(cx, id).center();
+        cx.simulate_event(gpui::ScrollEvent {
+            position: at,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(delta))),
+            ..Default::default()
+        });
+        settle(cx);
+    };
+    scroll(cx, "tab-strip-tabs", 3000.);
+    let first = bounds(cx, "tab-0");
+    let right = bounds(cx, "tab-14");
+    assert!(strip.contains(&first.center()));
+    scroll(cx, "tab-strip-tabs", -3000.);
+    assert!(bounds(cx, "tab-0").bottom() <= strip.top());
+    assert_eq!(bounds(cx, "top-nav"), nav);
+    assert_eq!(bounds(cx, "tab-14"), right);
+    for (i, folder) in dirs.iter().take(13).enumerate() {
+        ws.update_in(cx, |ws, w, cx| ws.open_child_tab(14 + i, p(folder), true, w, cx));
+    }
+    settle(cx);
+    let right_bar = bounds(cx, "tab-strip-scrollbar-right");
+    assert_eq!(right_bar.top(), bar.top());
+    assert_eq!(right_bar.bottom(), bar.bottom());
+    let left = bounds(cx, "tab-13");
+    scroll(cx, "tab-strip-tabs-right", 3000.);
+    assert_eq!(bounds(cx, "tab-13"), left);
+    assert!(bounds(cx, "tab-strip-right").contains(&bounds(cx, "tab-14").center()));
+    scroll(cx, "tab-strip-tabs-right", -3000.);
+    assert_eq!(bounds(cx, "tab-13"), left);
+    assert!(bounds(cx, "tab-14").bottom() <= right_bar.top());
+    assert_eq!(bounds(cx, "top-nav"), nav);
 }

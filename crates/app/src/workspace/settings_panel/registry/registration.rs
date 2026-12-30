@@ -15,19 +15,20 @@ macro_rules! plugin {
             crate::plugins::$name.title,
             |p, _cx| {
                 let plugin = crate::plugins::$name;
-                let enabled = plugin.enabled(p.s);
-                let switch = super::super::rows::switch(
+                let available = plugin.available_here();
+                let controls = super::super::rows::guarded_switch(
+                    available,
                     concat!("plugin-", stringify!($name)),
-                    enabled,
+                    plugin.enabled(p.s),
                     move |s| plugin.set(s, !plugin.enabled(s)),
                 );
-                let controls = switch;
-                super::super::rows::card(
+                let card = super::super::rows::card(
                     Icon::$icon,
                     t!(plugin.title),
-                    Some(t!(plugin.description)),
+                    Some(if available { t!(plugin.description) } else { t!("settings.portable") }),
                     controls,
-                )
+                );
+                super::super::rows::needs(available, card)
             },
         )
         .holds(Holds::Value(Value {
@@ -1169,15 +1170,16 @@ pub(super) const JUMP_EXPLORER: Row = Row::new(
     "jump-explorer",
     "settings.jump_explorer",
     |p, _| {
-        use super::super::rows::{card, switch};
-        card(
+        use super::super::rows::{card, guarded_switch, needs};
+        let enabled = !crate::paths::is_portable();
+        needs(enabled, card(
             Icon::WindowStart,
             t!("settings.jump_explorer"),
             None,
-            switch("jump-explorer", p.s.jump_explorer, |s| {
-                s.jump_explorer = !s.jump_explorer
+            guarded_switch(enabled, "jump-explorer", p.s.jump_explorer, |s| {
+                s.jump_explorer = !s.jump_explorer;
             }),
-        )
+        ))
     },
 )
 .windows()

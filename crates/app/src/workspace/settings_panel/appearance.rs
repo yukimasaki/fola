@@ -560,13 +560,45 @@ pub(super) fn density(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> AnyElemen
     )
 }
 
+type PreviewSource = Option<(PathBuf, Arc<arke_core::thumbs::Thumbnail>)>;
+static PREVIEW_SOURCE: crate::plugins::cache::Cache<PreviewSource> =
+    crate::plugins::cache::Cache::new("Isark background preview");
+
+#[test]
+fn backdrop_preview_cache_drops_and_rejects_stale_decodes() {
+    let epoch = PREVIEW_SOURCE.generation();
+    let value = || Some(("preview.png".into(), Arc::new(arke_core::thumbs::Thumbnail {
+        width: 1, height: 1, rgba: vec![255; 4],
+    })));
+    *PREVIEW_SOURCE.publish(epoch).unwrap() = value();
+    arke_core::droppable::drop_all();
+    assert!(PREVIEW_SOURCE.lock().is_none());
+    assert!(PREVIEW_SOURCE.publish(epoch).is_none());
+    *PREVIEW_SOURCE.publish(PREVIEW_SOURCE.generation()).unwrap() = value();
+    assert!(PREVIEW_SOURCE.lock().take().is_some());
+}
+
 /// The background image card's thumbnail.
 pub(super) struct BackdropThumb {
     path: PathBuf,
+    white: Option<crate::plugins::background::White>,
     /// `None` while decoding.
     image: Option<std::sync::Arc<gpui::RenderImage>>,
     /// The file couldn't be read or decoded.
     failed: bool,
+}
+
+impl BackdropThumb {
+    fn draw(&mut self, mut pixels: arke_core::thumbs::Thumbnail, cx: &mut App) {
+        if let Some(white) = self.white {
+            white.apply(&mut pixels);
+        }
+        if let Some(old) = self.image.take() {
+            crate::media::drop_image_later(old, cx);
+        }
+        self.image = crate::media::to_render_image(pixels);
+        self.failed = self.image.is_none();
+    }
 }
 
 /// Thumbnail and preview size in the background image card.
@@ -861,6 +893,11 @@ fn background_summary(s: &Settings, page: &SettingsPanel) -> AnyElement {
 fn background_body(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> AnyElement {
     let (s, page, window) = (p.s, p.panel, p.window);
     let (thumb_w, thumb_h) = BACKDROP_THUMB;
+    for drag in [&page.background_scale_drag, &page.background_tolerance_drag] {
+        if drag.get() {
+            crate::plugins::background::track_drag(cx, drag);
+        }
+    }
     let input = &page.image_input;
     let field = crate::components::field(input, window, cx).w_full();
     let thumb = page.backdrop.as_ref();
@@ -1069,6 +1106,33 @@ fn background_body(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> AnyElement 
         .child(chooser)
         .child(div().h(px(1.)).bg(theme::line()))
         .child(strength)
+        .when(crate::plugins::BACKGROUND.enabled(s), |d| {
+            d.child(sub_row(
+                t!("settings.background_transparent"),
+                super::rows::switch("background-transparent", s.background_transparent,
+                    |s| s.background_transparent = !s.background_transparent),
+            ))
+            .when(s.background_transparent, |d| {
+                d.child(sub_row(
+                    t!("settings.background_tolerance"),
+                    super::rows::range_slider(
+                        "background-tolerance", t!("settings.background_tolerance"),
+                        s.background_tolerance, (0, crate::plugins::background::MAX_TOLERANCE, ""),
+                        Rc::clone(&page.background_tolerance_drag),
+                        |value, cx| {
+                            if SettingsStore::global(cx).read(cx).settings.background_tolerance != value {
+                                set(cx, |s| s.background_tolerance = value);
+                            }
+                        },
+                    ),
+                ))
+                .child(sub_row(
+                    t!("settings.background_edges"),
+                    super::rows::switch("background-edges", s.background_edges,
+                        |s| s.background_edges = !s.background_edges),
+                ))
+            })
+        })
         .into_any_element()
 }
 
@@ -1159,13 +1223,20 @@ impl SettingsPanel {
     /// Decodes the background image card's thumbnail on a background thread whenever the image
     /// changes (Browse, the path field, the image context menu).
     pub(super) fn sync_backdrop_thumb(&mut self, cx: &mut Context<Self>) {
-        let wanted = SettingsStore::global(cx)
-            .read(cx)
-            .settings
-            .background_image
-            .clone();
-        if self.backdrop.as_ref().map(|t| &t.path) == wanted.as_ref() {
-            return;
+        let settings = &SettingsStore::global(cx).read(cx).settings;
+        let wanted = settings.background_image.clone();
+        let white = crate::plugins::background::White::from_settings(settings);
+        if let Some(current) = &mut self.backdrop
+            && Some(&current.path) == wanted.as_ref() {
+            if current.white == white { return; }
+            current.white = white;
+            if current.image.is_none() { return; }
+            let source = PREVIEW_SOURCE.lock().as_ref()
+                .filter(|(path, _)| path == &current.path).map(|(_, thumb)| Arc::clone(thumb));
+            if let Some(source) = source {
+                current.draw((*source).clone(), cx);
+                return;
+            }
         }
         // Free the old thumbnail's texture, not just the reference.
         if let Some(old) = self.backdrop.take().and_then(|t| t.image) {
@@ -1176,18 +1247,22 @@ impl SettingsPanel {
         };
         self.backdrop = Some(BackdropThumb {
             path: path.clone(),
+            white,
             image: None,
             failed: false,
         });
         let fs = Arc::clone(&self.fs);
         let (tx, rx) = flume::bounded(1);
         let source = path.clone();
+        let svg = cx.svg_renderer();
+        let epoch = PREVIEW_SOURCE.generation();
         crate::explorer::spawn_thread("backdrop-thumb", move || {
             let thumb = fs
                 .read(&source, arke_core::filetype::MAX_THUMBNAIL_SOURCE)
                 .ok()
                 .and_then(|bytes| {
                     arke_core::thumbs::decode_thumbnail(&bytes, BACKDROP_THUMB_PX).ok()
+                        .or_else(|| crate::media::render_svg_thumbnail(&svg, &bytes, BACKDROP_THUMB_PX))
                 });
             let _ = tx.send(thumb);
         });
@@ -1196,18 +1271,13 @@ impl SettingsPanel {
                 return;
             };
             let _ = this.update(cx, |this, cx| {
-                let image = thumb.and_then(crate::media::to_render_image);
-                match this.backdrop.as_mut().filter(|t| t.path == path) {
-                    Some(thumb) => {
-                        thumb.failed = image.is_none();
-                        thumb.image = image;
+                let Some(current) = this.backdrop.as_mut().filter(|t| t.path == path) else { return };
+                current.failed = thumb.is_none();
+                if let Some(thumb) = thumb {
+                    if let Some(mut cache) = PREVIEW_SOURCE.publish(epoch) {
+                        *cache = Some((path, Arc::new(thumb.clone())));
                     }
-                    // Changed again while decoding.
-                    None => {
-                        if let Some(image) = image {
-                            crate::media::drop_image_later(image, cx);
-                        }
-                    }
+                    current.draw(thumb, cx);
                 }
                 cx.notify();
             });

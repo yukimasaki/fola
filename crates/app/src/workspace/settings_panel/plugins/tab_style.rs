@@ -9,6 +9,7 @@ use crate::settings::TabDesign;
 use gpui::{AnyElement, Context};
 use rust_i18n::t;
 use std::borrow::Cow;
+
 pub(in crate::workspace::settings_panel) fn tab_design_options()
 -> [(TabDesign, Cow<'static, str>); 3] {
     [

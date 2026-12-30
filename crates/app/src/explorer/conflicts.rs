@@ -326,6 +326,7 @@ impl Scanner<'_> {
             // looked at once more before it is replaced.
             replaceable: !incoming.is_dir
                 && !existing.is_dir
+                && crate::remote_shell::phone_access(folder).is_none_or(|a| a.rename)
                 && (existing.modified.is_some() || off_disk(folder)),
         };
         Some(self.ask(conflict, folder))

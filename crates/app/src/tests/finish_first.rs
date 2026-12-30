@@ -9,6 +9,9 @@ use crate::finish_first;
 use crate::settings::SettingsStore;
 use crate::update_quiet::{self, QuitReason};
 
+// The tabless report channel and the file queue are shared by all GPUI apps.
+static TRANSFERS: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
 /// A window on `C:\src` copying `a.txt` into `C:\dst`, with "Keep running" off; the copy goes on
 /// once something is sent.
 fn copying(cx: &mut TestAppContext, taken: bool) -> (Arc<FakeShell>, flume::Sender<()>) {
@@ -81,6 +84,7 @@ fn waits(cx: &mut TestAppContext) {
 /// Closing the last window lets the copy finish, then Arke quits.
 #[gpui::test]
 fn closing_the_last_window_finishes_the_copy_first(cx: &mut TestAppContext) {
+    let _guard = TRANSFERS.lock();
     let (shell, go) = copying(cx, false);
     until(cx, "the copy starts", |_| !shell.settled.lock().is_empty());
     close_windows(cx);
@@ -95,6 +99,7 @@ fn closing_the_last_window_finishes_the_copy_first(cx: &mut TestAppContext) {
 /// Quit in the notification area closes the windows, finishes the copy, then quits.
 #[gpui::test]
 fn tray_quit_closes_the_windows_and_finishes_the_copy(cx: &mut TestAppContext) {
+    let _guard = TRANSFERS.lock();
     let (shell, go) = copying(cx, false);
     until(cx, "the copy starts", |_| !shell.settled.lock().is_empty());
     cx.update(|cx| update_quiet::quit(QuitReason::User, cx));
@@ -108,6 +113,7 @@ fn tray_quit_closes_the_windows_and_finishes_the_copy(cx: &mut TestAppContext) {
 /// The installer's `--quit` leaves the window open on the running copy, then quits.
 #[gpui::test]
 fn the_installer_waits_for_the_copy(cx: &mut TestAppContext) {
+    let _guard = TRANSFERS.lock();
     let (shell, go) = copying(cx, false);
     until(cx, "the copy starts", |_| !shell.settled.lock().is_empty());
     cx.update(|cx| update_quiet::quit(QuitReason::Other, cx));
@@ -121,6 +127,7 @@ fn the_installer_waits_for_the_copy(cx: &mut TestAppContext) {
 /// A copy that fails with no window open opens one to say so, and Arke stays until it closes.
 #[gpui::test]
 fn a_failure_without_a_window_opens_one(cx: &mut TestAppContext) {
+    let _guard = TRANSFERS.lock();
     let (shell, go) = copying(cx, false);
     until(cx, "the copy starts", |_| !shell.settled.lock().is_empty());
     shell
@@ -146,9 +153,10 @@ fn a_failure_without_a_window_opens_one(cx: &mut TestAppContext) {
 #[gpui::test]
 #[cfg_attr(not(windows), ignore = "written with Windows paths")]
 fn a_question_without_a_window_opens_one(cx: &mut TestAppContext) {
+    let _guard = TRANSFERS.lock();
     // Held back in the queue until the window is gone.
     crate::op_queue::set_paused(true);
-    let (shell, _go) = copying(cx, true);
+    let (shell, go) = copying(cx, true);
     close_windows(cx);
     until(cx, "a window asks", |cx| {
         cx.windows()
@@ -163,4 +171,51 @@ fn a_question_without_a_window_opens_one(cx: &mut TestAppContext) {
     });
     assert!(shell.settled.lock().is_empty(), "nothing copied unasked");
     assert!(!update_quiet::quit_noted());
+    // Resolve the conflict so a later test can acquire the same copy queue.
+    let window = cx.windows().into_iter().find(|w| w.downcast::<Workspace>().is_some()).unwrap();
+    cx.simulate_keystrokes(window, "2 enter");
+    go.send(()).unwrap();
+    until(cx, "copy settled", |cx| !cx.update(|cx| finish_first::busy(cx)));
+}
+
+#[gpui::test]
+fn portable_close_keeps_progress_until_the_copy_finishes(cx: &mut TestAppContext) {
+    let _guard = TRANSFERS.lock();
+    let (shell, go) = copying(cx, false);
+    until(cx, "transfer", |_| !shell.settled.lock().is_empty());
+    cx.update(|cx| finish_first::portable_wait(QuitReason::User, cx));
+    waits(cx);
+    assert!(cx.update(|cx| finish_first::visible(cx)));
+    assert_eq!(cx.windows().len(), 1);
+    go.send(()).unwrap();
+    until(cx, "safe exit", |_| update_quiet::quit_noted());
+    assert_eq!(shell.ops().len(), 1);
+}
+
+#[gpui::test]
+fn portable_eject_never_hides_failed_transfers(cx: &mut TestAppContext) {
+    let _guard = TRANSFERS.lock();
+    let (shell, go) = copying(cx, false);
+    until(cx, "transfer", |_| !shell.settled.lock().is_empty());
+    shell.deny_settled.lock().push(PathBuf::from(r"C:\src\a.txt"));
+    cx.update(finish_first::eject);
+    waits(cx);
+    go.send(()).unwrap();
+    until(cx, "exit cancelled", |cx| !cx.update(|cx| finish_first::waiting(cx)));
+    assert_eq!(cx.windows().len(), 1);
+    assert!(!update_quiet::quit_noted());
+}
+
+#[gpui::test]
+fn staying_open_does_not_cancel_the_transfer(cx: &mut TestAppContext) {
+    let _guard = TRANSFERS.lock();
+    let (shell, go) = copying(cx, false);
+    until(cx, "transfer", |_| !shell.settled.lock().is_empty());
+    cx.update(finish_first::eject);
+    waits(cx);
+    cx.update(finish_first::stay);
+    go.send(()).unwrap();
+    until(cx, "copy", |_| shell.ops().len() == 1);
+    waits(cx);
+    assert!(!cx.update(|cx| finish_first::waiting(cx)));
 }

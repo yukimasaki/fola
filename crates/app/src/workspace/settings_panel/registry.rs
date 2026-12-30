@@ -757,6 +757,9 @@ pub(super) static ROWS: &[Row] = &[
         "zoom",
         "settings.background_anchor",
         "settings.background_scale",
+        "settings.background_transparent",
+        "settings.background_tolerance",
+        "settings.background_edges",
     ])
     .holds(Holds::Value(Value {
         differs: |s, d| {
@@ -764,7 +767,10 @@ pub(super) static ROWS: &[Row] = &[
                 || s.background_opacity != d.background_opacity
                 || (crate::plugins::BACKGROUND.enabled(s)
                     && (s.background_anchor != d.background_anchor
-                        || s.background_scale != d.background_scale))
+                        || s.background_scale != d.background_scale
+                        || s.background_transparent != d.background_transparent
+                        || s.background_tolerance != d.background_tolerance
+                        || s.background_edges != d.background_edges))
         },
         copy: |to, from| {
             to.background_image.clone_from(&from.background_image);
@@ -772,6 +778,9 @@ pub(super) static ROWS: &[Row] = &[
             if crate::plugins::BACKGROUND.enabled(to) {
                 to.background_anchor = from.background_anchor;
                 to.background_scale = from.background_scale;
+                to.background_transparent = from.background_transparent;
+                to.background_tolerance = from.background_tolerance;
+                to.background_edges = from.background_edges;
             }
         },
         words: |s| {
@@ -1769,6 +1778,7 @@ pub(super) static ROWS: &[Row] = &[
         "plugins.picker_exclude",
         files::picker_exclude,
     )
+    .when(|_| crate::plugins::PICKER.available_here())
     .windows()
     .holds(plain!(picker_exclude, |s| command_words(&s.picker_exclude))),
     registration::JUMP_EXPLORER,
@@ -1950,6 +1960,10 @@ pub(super) fn changed(s: &Settings, page: Option<PageId>) -> Vec<&'static Row> {
             .filter(|r| {
                 !r.key.starts_with("plugin-") || matches!(r.key, "plugin-RATINGS" | "plugin-PICKER")
             })
+            .filter(|r| !crate::paths::is_portable() || !matches!(r.key,
+                "autostart" | "keep-running" | "tray-icon" | "plugin-PICKER" | "picker-exclude"
+                | "takeover" | "win-e" | "autoplay-drives" | "autoplay-phones" | "autoplay-tabs"
+                | "start-menu" | "jump-explorer"))
             .filter(|r| crate::plugins::row_visible(r.key, s))
             .filter(|r| {
                 page.map_or(!r.windows, |p| {

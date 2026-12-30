@@ -272,7 +272,15 @@ pub fn decode_photo_with(
 /// A picture that is to cover `area` (width and height in pixels), cut off where it is longer:
 /// upright, the first frame of an animation, and no larger than that takes. Never enlarged.
 pub fn decode_cover(bytes: &[u8], area: (u32, u32)) -> Result<Thumbnail, DecodeError> {
-    decode_sized(bytes, &|w, h| cover_side((w, h), area), None).map(|photo| photo.image)
+    decode_cover_photo(bytes, area, u32::MAX).map(|photo| photo.image)
+}
+
+/// Like [`decode_cover`], retaining the upright original size to tell whether
+/// zooming in can reveal more detail. Limit the longest edge of the output.
+pub fn decode_cover_photo(
+    bytes: &[u8], area: (u32, u32), limit: u32,
+) -> Result<Photo, DecodeError> {
+    decode_sized(bytes, &|w, h| cover_side((w, h), area).min(limit.max(1)), None)
 }
 
 /// The longest side of a picture of `size` made just large enough to cover `area`.

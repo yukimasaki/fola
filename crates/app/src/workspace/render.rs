@@ -689,6 +689,7 @@ impl Workspace {
         Some(
             div()
                 .debug_selector(|| "tab-strips".to_owned())
+                .when(Self::multi_row_tabs(cx) && crate::plugins::tab_style::strip(cx).bottom, |d| d.items_end())
                 .flex()
                 .flex_none()
                 .w_full()
@@ -797,7 +798,6 @@ impl Workspace {
         } else {
             preferred
         };
-        let mut natural = theme::s_4();
         let mut widths = Vec::new();
         let plan = self.sidebar.read(cx).props.tabs.slots().filter_map(|slot| {
             use super::groups::Slot;
@@ -822,22 +822,29 @@ impl Workspace {
                 }
             })
             .unwrap_or(0);
-        let gap = theme::s_4();
+        let style = crate::plugins::tab_style::strip(cx);
+        if strip.style.replace(style) != style {
+            strip.revealed.set(None);
+        }
+        let gap = style.gap;
+        let reverse = wrap && style.reverse;
         // Treat the trailing tab and its button as one item in both the width
         // solver and the GPUI flex layout, including when the strip scrolls.
         let plus_inline = wrap && !config.end_plus && !plan.is_empty();
         let tail_room = if plus_inline { theme::s_8() + theme::h_ctl_sm() } else { px(0.) };
-        let row_h = if self.tabs.iter().any(|t| t.is_split()) {
+        let row_h = if style.preview {
+            style.height
+        } else if self.tabs.iter().any(|t| t.is_split()) {
             theme::h_row() + theme::s_8()
         } else {
             theme::h_row()
         };
-        let pitch = row_h + gap;
+        let pitch = row_h + style.row_gap;
         let cap = (window.viewport_size().height * 0.35).max(theme::h_bar());
         let cap = if n == 0 {
             cap
         } else {
-            cap.min(pitch * f32::from(n) - gap)
+            cap.min(pitch * f32::from(n) - style.row_gap)
         };
         // The strip starts flush with the paper. Only its trailing edge is inset.
         let space = strip.strip_width.get() - theme::s_8();
@@ -933,7 +940,6 @@ impl Workspace {
                     super::groups::Slot::Header(g, n, a) => {
                         let width = wanted;
                         sizes.push(width);
-                        natural += width + theme::s_4();
                         if fit || manual {
                             widths.push(width);
                         }
@@ -942,7 +948,7 @@ impl Workspace {
                             .flex_none()
                             .max_w_full()
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .child(self.sidebar.read(cx).group_header(&g, n, a, true))
+                            .child(self.sidebar.read(cx).group_header(&g, n, a, true, cx))
                             .into_any_element();
                     }
                 };
@@ -952,7 +958,6 @@ impl Workspace {
                 let pinned = self.tabs[ix].pinned;
                 let width = if pinned { wanted } else { wanted.min(ceiling) };
                 sizes.push(width);
-                natural += width + theme::s_4();
                 if fit || manual {
                     widths.push(width);
                 }
@@ -1018,8 +1023,12 @@ impl Workspace {
                 }
                 used += width + gap;
             }
-            vertical_overflow = pitch * rows as f32 - gap > cap;
-            if !navigate || cap < pitch + row_h || !Self::move_tools(cx) || leading == tabs.len() {
+            vertical_overflow = pitch * rows as f32 - style.row_gap > cap;
+            // With two overflowing strips the viewport starts at the same top edge
+            // on either side. Keep only the navigation controls out of that viewport.
+            if !navigate || cap < pitch + row_h || !Self::move_tools(cx)
+                || leading == tabs.len() || (part.two && vertical_overflow)
+            {
                 leading = 0;
             }
             if leading > 0 {
@@ -1148,7 +1157,8 @@ impl Workspace {
             .children(self.strip_leave_watch(side, cx))
             .flex()
             .items_center()
-            .gap(theme::s_4());
+            .gap_x(gap)
+            .gap_y(style.row_gap);
         let strip = if in_title {
             // Its tabs' own widths, or what the title row leaves them when that is less, giving
             // way down to nothing; the row's empty drag area is what is left over. The width is
@@ -1157,13 +1167,20 @@ impl Workspace {
         } else {
             strip
                 .when(!wrap, |d| d.h(theme::h_bar()))
-                .when(wrap, |d| d.min_h(theme::h_bar()))
+                .when(wrap, |d| d.min_h(if style.preview { row_h } else { theme::h_bar() }))
+                .when(style.hanging && leading == 0, |d| d.items_start())
                 .pr(theme::s_8())
                 .flex_none()
         };
+        let split_scroll = part.two && vertical_overflow && navigate && nav.is_some();
+        if split_scroll {
+            nav = Some(div().h(row_h).flex().flex_none().items_center()
+                .children(nav.take()).into_any_element());
+        }
         let top_plus = leading > 0 && !plus_inline;
         let strip = strip
-            .when(leading > 0, |d| d.flex_col().items_start())
+            .when(split_scroll, |d| d.items_start())
+            .when(leading > 0, |d| d.flex_col().items_start().when(reverse, |d| d.flex_col_reverse()))
             .when_some(fixed, |d, head| {
                 d.child(head.when(top_plus, |h| h.child(Self::plus_button(part.two.then_some(part.is_right()),cx))))
             })
@@ -1203,13 +1220,16 @@ impl Workspace {
                     .debug_selector(|| part.selector("tab-strip-tabs"))
                     .flex()
                     .items_center()
-                    .gap(theme::s_4())
+                    .gap_x(gap)
+                    .gap_y(style.row_gap)
                     .min_w_0()
                     // In the title bar, with the strip's width set: what the strip has left.
                     .when(strip_w.is_some(), gpui::Styled::flex_1)
                     .when(!wrap, |d| d.overflow_x_scroll())
                     .when(wrap, |d| {
                         d.flex_1().flex_wrap().content_start()
+                            // Anchor reversed lines to the physical top so overflow remains scrollable.
+                            .when(reverse, |d| d.flex_wrap_reverse().content_end())
                             .when(leading>0,|d|d.w_full().flex_none())
                             .when(vertical_overflow, |d| d.pr(tail_room + Self::tab_bar_gutter()))
                             .max_h(if leading>0{cap-pitch}else{cap})
@@ -1220,7 +1240,7 @@ impl Workspace {
             )
             .when(floating_plus, |d| {
                 let plus = Self::plus_button(part.two.then_some(part.is_right()), cx);
-                d.child(Self::visible_row_plus(scroll.clone(), plus))
+                d.child(Self::visible_row_plus(scroll.clone(), plus, reverse))
             })
             .when(wrap, |d| d.child(Self::tab_scrollbar(scroll.clone(), tab_bar.clone(), part.clone())))
             .when(edges.overflow && !in_title, |d| {
@@ -1331,7 +1351,7 @@ impl Workspace {
 
     // Use this frame's laid-out tab rectangles after GPUI has applied the
     // scroll offset. The button is outside the scroll clip and is not a tab.
-    fn visible_row_plus(scroll: gpui::ScrollHandle, mut button: AnyElement) -> AnyElement {
+    fn visible_row_plus(scroll: gpui::ScrollHandle, mut button: AnyElement, reverse: bool) -> AnyElement {
         gpui::canvas(
             move |_, window, cx| {
                 let viewport = scroll.bounds();
@@ -1343,7 +1363,12 @@ impl Workspace {
                 while lo < hi {
                     let mid = (lo + hi) / 2;
                     let b = scroll.bounds_for_item(mid)?;
-                    if b.center().y + offset + side * 0.5 <= viewport.bottom() + px(0.5) {
+                    let fits = if reverse {
+                        b.center().y + offset - side * 0.5 >= viewport.top() - px(0.5)
+                    } else {
+                        b.center().y + offset + side * 0.5 <= viewport.bottom() + px(0.5)
+                    };
+                    if fits {
                         lo = mid + 1;
                     } else {
                         hi = mid;
@@ -1381,7 +1406,6 @@ impl Workspace {
         .when(crate::plugins::glass::enabled(), |d| {
             d.bg(crate::plugins::glass::sheen(0.38, 0.12))
                 .border_color(crate::plugins::glass::sheen(0.72, 0.21))
-                .hover(|s| s.bg(crate::plugins::glass::facet()))
         })
         .on_mouse_down(
             gpui::MouseButton::Right,

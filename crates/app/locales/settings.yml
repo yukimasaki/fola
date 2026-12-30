@@ -1117,6 +1117,60 @@ settings.background_anchor:
   it: Posizione immagine
   pl: Położenie obrazu
   uk: Положення зображення
+settings.background_transparent:
+  en: "Make white backgrounds transparent"
+  zh-TW: "將白色背景設為透明"
+  zh-CN: "将白色背景设为透明"
+  de: "Weißen Hintergrund transparent machen"
+  es: "Hacer transparente el fondo blanco"
+  pt-BR: "Tornar o fundo branco transparente"
+  ja: "白い背景を透過する"
+  ru: "Сделать белый фон прозрачным"
+  fr: "Rendre le fond blanc transparent"
+  ko: "흰색 배경을 투명하게 만들기"
+  th: "ทำให้พื้นหลังสีขาวโปร่งใส"
+  vi: "Làm trong suốt nền trắng"
+  it: "Rendi trasparente lo sfondo bianco"
+  pl: "Ustaw przezroczyste białe tło"
+  uk: "Зробити біле тло прозорим"
+  sk: "Spriehľadniť biele pozadie"
+  cs: "Zprůhlednit bílé pozadí"
+settings.background_tolerance:
+  en: "White tolerance"
+  zh-TW: "白色容許範圍"
+  zh-CN: "白色容差"
+  de: "Weißtoleranz"
+  es: "Tolerancia al blanco"
+  pt-BR: "Tolerância ao branco"
+  ja: "透過の許容範囲"
+  ru: "Допуск белого цвета"
+  fr: "Tolérance du blanc"
+  ko: "흰색 허용 범위"
+  th: "ช่วงสีที่ถือว่าเป็นสีขาว"
+  vi: "Dung sai màu trắng"
+  it: "Tolleranza del bianco"
+  pl: "Tolerancja bieli"
+  uk: "Допуск білого кольору"
+  sk: "Tolerancia bielej"
+  cs: "Tolerance bílé"
+settings.background_edges:
+  en: "Only white areas connected to the image edges"
+  zh-TW: "僅處理與圖片邊緣相連的白色區域"
+  zh-CN: "仅处理与图像边缘相连的白色区域"
+  de: "Nur weiße Flächen mit Verbindung zum Bildrand"
+  es: "Solo las zonas blancas conectadas al borde de la imagen"
+  pt-BR: "Apenas áreas brancas ligadas às bordas da imagem"
+  ja: "画像の外周につながる白だけを透過する"
+  ru: "Только белые области, соединённые с краями изображения"
+  fr: "Uniquement les zones blanches reliées aux bords de l’image"
+  ko: "이미지 가장자리와 이어진 흰색 영역만 투명하게 만들기"
+  th: "เฉพาะพื้นที่สีขาวที่เชื่อมกับขอบภาพ"
+  vi: "Chỉ các vùng trắng nối với mép ảnh"
+  it: "Solo aree bianche collegate ai bordi dell’immagine"
+  pl: "Tylko białe obszary połączone z krawędzią obrazu"
+  uk: "Лише білі ділянки, з’єднані з краями зображення"
+  sk: "Len biele oblasti spojené s okrajmi obrázka"
+  cs: "Pouze bílé oblasti spojené s okraji obrázku"
 settings.background_scale:
   en: Image size
   zh-TW: 圖片大小
@@ -2948,7 +3002,7 @@ backup.import_desc:
   de: Wählen Sie eine .json-Datei aus oder fügen Sie ihren Pfad ein und drücken Sie die Eingabetaste. Sie können auch mit der rechten Maustaste auf die Datei klicken › Als Arke-Einstellungen importieren
   es: Busque un archivo .json o pegue su ruta y presione Intro. También puede hacer clic derecho en el archivo › Importar como configuración de Arke
   pt-BR: Procure um arquivo .json ou cole o caminho e pressione Enter. Você também pode clicar com o botão direito no arquivo › Importar como configurações do Arke
-  ja: ".json ファイルを参照するか、パスを貼り付けて Enter を押してください。ファイルを右クリック › Arke の設定としてインポート でも可能です"
+  ja: "Flutto からエクスポートした JSON を選ぶか、パスを貼り付けて Enter を押します。ファイルの右クリックメニューからも取り込めます。"
   ru: "Выберите файл .json или вставьте путь к нему и нажмите Enter. Можно также щелкнуть файл правой кнопкой › Импортировать как параметры Arke"
   fr: "Parcourez pour choisir un fichier .json ou collez son chemin et appuyez sur Entrée. Vous pouvez aussi faire un clic droit sur le fichier › Importer comme paramètres d'Arke"
   ko: ".json 파일을 찾아보거나 경로를 붙여넣고 Enter 키를 누르세요. 파일을 마우스 오른쪽 단추로 클릭하고 'Arke 설정으로 가져오기'를 선택해도 됩니다"
@@ -3229,24 +3283,42 @@ backup.not_json:
   uk: це не файл JSON
   sk: toto nie je súbor JSON
   cs: toto není soubor JSON
-backup.not_arke:
-  en: this isn't an Arke settings backup
-  zh-TW: 這不是 Arke 的設定備份
-  zh-CN: 这不是 Arke 的设置备份
-  de: Dies ist keine Arke-Einstellungssicherung
-  es: no es una copia de seguridad de la configuración de Arke
-  pt-BR: isto não é um backup de configurações do Arke
-  ja: Arke の設定バックアップではありません
-  ru: "это не резервная копия параметров Arke"
-  fr: "ce n'est pas une sauvegarde de paramètres Arke"
-  ko: "Arke 설정 백업이 아닙니다"
-  th: "นี่ไม่ใช่ไฟล์สำรองการตั้งค่า Arke"
-  vi: đây không phải là bản sao lưu cài đặt Arke
-  it: questo non è un backup delle impostazioni di Arke
-  pl: to nie jest kopia zapasowa ustawień Arke
-  uk: це не резервна копія налаштувань Arke
-  sk: toto nie je záloha nastavení Arke
-  cs: toto není záloha nastavení Arke
+backup.invalid_export:
+  en: "Choose a JSON backup exported from Flutto settings."
+  zh-TW: "請選擇從 Flutto 設定匯出的 JSON 備份。"
+  zh-CN: "请选择从 Flutto 设置中导出的 JSON 备份。"
+  de: "Bitte eine in den Flutto-Einstellungen exportierte JSON-Sicherung auswählen."
+  es: "Elige una copia JSON exportada desde los ajustes de Flutto."
+  pt-BR: "Escolha um backup JSON exportado nas configurações do Flutto."
+  ja: "Flutto の設定画面でエクスポートした JSON ファイルを選んでください。"
+  ru: "Выберите резервную копию JSON, экспортированную из настроек Flutto."
+  fr: "Choisissez une sauvegarde JSON exportée depuis les paramètres de Flutto."
+  ko: "Flutto 설정에서 내보낸 JSON 백업을 선택하세요."
+  th: "เลือกไฟล์สำรอง JSON ที่ส่งออกจากการตั้งค่า Flutto"
+  vi: "Chọn bản sao lưu JSON đã xuất từ phần cài đặt Flutto."
+  it: "Scegli un backup JSON esportato dalle impostazioni di Flutto."
+  pl: "Wybierz kopię JSON wyeksportowaną z ustawień Flutto."
+  uk: "Виберіть резервну копію JSON, експортовану з налаштувань Flutto."
+  sk: "Vyberte zálohu JSON exportovanú z nastavení Flutto."
+  cs: "Vyberte zálohu JSON exportovanou z nastavení Flutto."
+backup.restricted:
+  en: "Features restricted in portable mode remain off."
+  zh-TW: "可攜模式限制的功能仍會停用。"
+  zh-CN: "便携模式限制的功能仍会禁用。"
+  de: "Im portablen Modus eingeschränkte Funktionen bleiben deaktiviert."
+  es: "Las funciones restringidas en modo portátil seguirán desactivadas."
+  pt-BR: "Os recursos restritos no modo portátil continuam desativados."
+  ja: "ポータブルモードで制限されている機能は、引き続き無効です。"
+  ru: "Функции, ограниченные в переносном режиме, остаются отключёнными."
+  fr: "Les fonctions limitées en mode portable restent désactivées."
+  ko: "포터블 모드에서 제한되는 기능은 계속 꺼져 있습니다."
+  th: "ฟีเจอร์ที่จำกัดในโหมดพกพาจะยังคงปิดอยู่"
+  vi: "Các tính năng bị hạn chế trong chế độ di động vẫn tắt."
+  it: "Le funzioni limitate in modalità portatile restano disattivate."
+  pl: "Funkcje ograniczone w trybie przenośnym nadal są wyłączone."
+  uk: "Функції, обмежені в переносному режимі, залишаються вимкненими."
+  sk: "Funkcie obmedzené v prenosnom režime zostanú vypnuté."
+  cs: "Funkce omezené v přenosném režimu zůstanou vypnuté."
 backup.broken:
   en: "the backup is damaged (%{error})"
   zh-TW: 備份的內容有問題（%{error}）
@@ -3585,6 +3657,22 @@ settings.tab_design:
   it: Stile delle schede
   pl: Styl kart
   uk: Стиль вкладок
+settings.active_tab_strength:
+  en: Active tab background intensity
+  zh-TW: 作用中分頁的背景濃度
+  zh-CN: 当前标签页的背景色浓度
+  de: Farbstärke des aktiven Tab-Hintergrunds
+  es: Intensidad del fondo de la pestaña activa
+  pt-BR: Intensidade do fundo da aba ativa
+  ja: 選択中のタブの背景色の濃さ
+  ru: Интенсивность фона активной вкладки
+  fr: Intensité du fond de l’onglet actif
+  ko: 선택한 탭의 배경색 농도
+  th: ความเข้มของพื้นหลังแท็บที่ใช้งานอยู่
+  vi: Độ đậm của nền thẻ đang chọn
+  it: Intensità dello sfondo della scheda attiva
+  pl: Intensywność tła aktywnej karty
+  uk: Інтенсивність фону активної вкладки
 settings.tab_classic:
   en: Classic
   zh-TW: 經典
@@ -3954,23 +4042,131 @@ settings.last_tab_home:
   sk: Otvoriť domovskú stránku
   cs: Otevřít úvodní stránku
 settings.portable:
-  en: "Portable mode: everything stays in the data folder next to arke.exe, so the options that would write to Windows (Start menu, startup, folder handling, the search service) are off."
-  zh-TW: "可攜模式：所有檔案都放在 arke.exe 旁的 data 資料夾，所以會寫入 Windows 的選項（開始功能表、開機啟動、資料夾接管、搜尋服務）都已關閉。"
-  zh-CN: "便携模式：所有文件都放在 arke.exe 旁的 data 文件夹，所以会写入 Windows 的选项（开始菜单、开机启动、文件夹接管、搜索服务）都已关闭。"
-  de: "Portabler Modus: Alles bleibt im Ordner data neben arke.exe, daher sind die Optionen, die in Windows schreiben würden (Startmenü, Autostart, Ordnerübernahme, Suchdienst), aus."
-  es: "Modo portátil: todo queda en la carpeta data junto a arke.exe, así que las opciones que escribirían en Windows (menú Inicio, inicio automático, gestión de carpetas, servicio de búsqueda) están desactivadas."
-  pt-BR: "Modo portátil: tudo fica na pasta data ao lado do arke.exe, então as opções que gravariam no Windows (menu Iniciar, inicialização, tratamento de pastas, serviço de pesquisa) estão desativadas."
-  ja: "ポータブルモード: すべてのファイルは arke.exe の隣の data フォルダーに保存されるため、Windows に書き込む設定（スタートメニュー、自動起動、フォルダーの引き継ぎ、検索サービス）はオフです。"
-  ru: "Переносной режим: все хранится в папке данных рядом с arke.exe, поэтому параметры, которые записывали бы данные в Windows (меню «Пуск», автозапуск, обработка папок, служба поиска), отключены."
-  fr: "Mode portable : tout reste dans le dossier de données à côté d'arke.exe ; les options qui écriraient dans Windows (menu Démarrer, démarrage, gestion des dossiers, service de recherche) sont donc désactivées."
-  ko: "포터블 모드: 모든 파일이 arke.exe 옆의 data 폴더에 저장되므로 Windows에 기록하는 옵션(시작 메뉴, 시작 프로그램, 폴더 처리, 검색 서비스)은 꺼져 있습니다."
-  th: "โหมดพกพา: ทุกอย่างอยู่ในโฟลเดอร์ข้อมูลข้าง arke.exe ดังนั้นตัวเลือกที่จะเขียนลง Windows (เมนูเริ่ม การเริ่มต้นระบบ การจัดการโฟลเดอร์ บริการค้นหา) จึงปิดอยู่"
-  vi: "Chế độ di động: mọi thứ nằm trong thư mục data cạnh arke.exe, nên các tùy chọn sẽ ghi vào Windows (menu Bắt đầu, khởi động cùng Windows, xử lý thư mục, dịch vụ tìm kiếm) đều tắt."
-  it: "Modalità portatile: tutto resta nella cartella data accanto ad arke.exe, quindi le opzioni che scriverebbero in Windows (menu Start, avvio automatico, gestione delle cartelle, servizio di ricerca) sono disattivate."
-  pl: "Tryb przenośny: wszystko pozostaje w folderze data obok arke.exe, więc opcje zapisujące dane w systemie Windows (menu Start, uruchamianie, obsługa folderów, usługa wyszukiwania) są wyłączone."
-  uk: "Портативний режим: усе зберігається в папці data поруч з arke.exe, тому параметри, що пишуть у Windows (меню «Пуск», автозапуск, обробка папок, служба пошуку), вимкнено."
-  sk: "Prenosný režim: všetko zostáva v priečinku data vedľa arke.exe, preto sú vypnuté možnosti, ktoré by zapisovali do Windows (ponuka Štart, spúšťanie, spracovanie priečinkov, služba vyhľadávania)."
-  cs: "Přenosný režim: vše zůstává ve složce data vedle arke.exe, proto jsou volby, které by zapisovaly do Windows (nabídka Start, spouštění, zpracování složek, vyhledávací služba), vypnuty."
+  en: "Portable mode saves settings in data next to flutto.exe. Windows integration, replacing other apps’ file dialogs, background mode and the tray icon are off."
+  zh-TW: "可攜模式將設定儲存在 flutto.exe 旁的 data 資料夾。Windows 整合、取代其他應用程式的檔案對話方塊、背景執行與系統匣圖示均已停用。"
+  zh-CN: "便携模式将设置保存在 flutto.exe 旁的 data 文件夹。Windows 集成、替换其他应用的文件对话框、后台运行和托盘图标均已禁用。"
+  de: "Im portablen Modus liegen die Einstellungen in data neben flutto.exe. Windows-Integration, Dateidialoge für andere Apps, Hintergrundbetrieb und Infobereichssymbol sind deaktiviert."
+  es: "El modo portátil guarda la configuración en data junto a flutto.exe. Se desactivan la integración con Windows, la sustitución de diálogos de archivos de otras aplicaciones, la ejecución en segundo plano y el icono de la bandeja."
+  pt-BR: "O modo portátil salva as configurações em data ao lado de flutto.exe. A integração com o Windows, a substituição das janelas de arquivos de outros aplicativos, o uso em segundo plano e o ícone da bandeja ficam desativados."
+  ja: "ポータブル版は flutto.exe と同じ場所の data フォルダーに設定を保存します。Windows 連携、他のアプリのファイル選択画面の置き換え、常駐、トレイ表示は無効です。"
+  ru: "В переносном режиме настройки хранятся в папке data рядом с flutto.exe. Интеграция с Windows, замена файловых диалогов других приложений, фоновый режим и значок в трее отключены."
+  fr: "En mode portable, les réglages sont dans le dossier data à côté de flutto.exe. L’intégration à Windows, le remplacement des sélecteurs de fichiers des autres applications, le mode en arrière-plan et l’icône de notification sont désactivés."
+  ko: "포터블 모드에서는 flutto.exe 옆의 data 폴더에 설정을 저장합니다. Windows 연동, 다른 앱의 파일 대화 상자 대체, 백그라운드 실행 및 트레이 아이콘은 꺼집니다."
+  th: "โหมดพกพาบันทึกการตั้งค่าในโฟลเดอร์ data ข้าง flutto.exe โดยปิดการเชื่อมต่อกับ Windows การแทนที่หน้าต่างเลือกไฟล์ของแอปอื่น การทำงานเบื้องหลัง และไอคอนถาดระบบ"
+  vi: "Chế độ di động lưu cài đặt vào thư mục data cạnh flutto.exe. Tích hợp Windows, thay hộp thoại tệp của ứng dụng khác, chạy nền và biểu tượng khay hệ thống đều bị tắt."
+  it: "La modalità portatile salva le impostazioni nella cartella data accanto a flutto.exe. Sono disattivati l’integrazione con Windows, la sostituzione delle finestre dei file di altre app, l’esecuzione in background e l’icona nell’area di notifica."
+  pl: "Tryb przenośny zapisuje ustawienia w folderze data obok flutto.exe. Integracja z Windows, zastępowanie okien plików innych aplikacji, praca w tle i ikona w zasobniku są wyłączone."
+  uk: "У переносному режимі налаштування зберігаються в теці data поряд із flutto.exe. Інтеграцію з Windows, заміну файлових діалогів інших програм, фонову роботу й піктограму в треї вимкнено."
+  sk: "Prenosný režim ukladá nastavenia do priečinka data vedľa flutto.exe. Integrácia so systémom Windows, nahrádzanie súborových dialógov iných aplikácií, beh na pozadí a ikona v oblasti oznámení sú vypnuté."
+  cs: "Přenosný režim ukládá nastavení do složky data vedle flutto.exe. Integrace s Windows, nahrazování souborových dialogů jiných aplikací, běh na pozadí a ikona v oznamovací oblasti jsou vypnuté."
+portable.details:
+  en: "PC search works. Win+E, AutoPlay, jump list updates and installing the search service are off. Windows may keep saved credentials and temporary files."
+  zh-TW: "可使用電腦搜尋。Win+E、自動播放、更新捷徑清單與安裝搜尋服務均停用。Windows 可能會保留儲存的認證及暫存檔。"
+  zh-CN: "可使用电脑搜索。Win+E、自动播放、更新跳转列表和安装搜索服务均已停用。Windows 可能保留已保存的凭据和临时文件。"
+  de: "Die PC-Suche funktioniert. Win+E, automatische Wiedergabe, Sprunglisten-Updates und die Installation des Suchdiensts sind deaktiviert. Anmeldedaten und temporäre Dateien können in Windows bleiben."
+  es: "La búsqueda en el PC funciona. Win+E, la reproducción automática, la actualización de listas de accesos y la instalación del servicio de búsqueda están desactivados. Windows puede conservar credenciales y archivos temporales."
+  pt-BR: "A pesquisa no PC funciona. Win+E, Reprodução Automática, atualização de listas de atalhos e instalação do serviço de pesquisa estão desativados. O Windows pode manter credenciais e arquivos temporários."
+  ja: "PC検索は使えます。Win+Eの割り当て、自動再生、ジャンプリストの更新、検索サービスの登録はできません。記憶した資格情報や一時ファイルがWindows側に残ることがあります。"
+  ru: "Поиск на ПК работает. Win+E, автозапуск носителей, обновление списков переходов и установка службы поиска отключены. Windows может сохранять учётные данные и временные файлы."
+  fr: "La recherche sur le PC fonctionne. Win+E, la lecture automatique, la mise à jour des listes de raccourcis et l’installation du service de recherche sont désactivés. Windows peut conserver des identifiants et des fichiers temporaires."
+  ko: "PC 검색은 사용할 수 있습니다. Win+E, 자동 실행, 점프 목록 업데이트 및 검색 서비스 설치는 꺼집니다. 저장한 자격 증명과 임시 파일은 Windows에 남을 수 있습니다."
+  th: "ค้นหาในพีซีได้ ปิด Win+E การเล่นอัตโนมัติ การอัปเดตรายการทางลัด และการติดตั้งบริการค้นหา Windows อาจเก็บข้อมูลประจำตัวที่บันทึกไว้และไฟล์ชั่วคราว"
+  vi: "Có thể tìm trên PC. Win+E, tự động phát, cập nhật danh sách nhảy và cài dịch vụ tìm kiếm đều bị tắt. Windows có thể giữ thông tin đăng nhập đã lưu và tệp tạm."
+  it: "La ricerca nel PC funziona. Win+E, AutoPlay, aggiornamento degli elenchi di collegamenti e installazione del servizio di ricerca sono disattivati. Windows può conservare credenziali salvate e file temporanei."
+  pl: "Wyszukiwanie na komputerze działa. Wyłączono Win+E, autoodtwarzanie, aktualizację list szybkiego dostępu i instalację usługi wyszukiwania. Windows może zachować poświadczenia i pliki tymczasowe."
+  uk: "Пошук на ПК працює. Win+E, автовідтворення, оновлення списків переходів та інсталяцію служби пошуку вимкнено. Windows може зберігати облікові дані та тимчасові файли."
+  sk: "Vyhľadávanie v PC funguje. Win+E, automatické prehrávanie, aktualizácia zoznamov odkazov a inštalácia služby vyhľadávania sú vypnuté. Windows môže ponechať poverenia a dočasné súbory."
+  cs: "Vyhledávání v počítači funguje. Win+E, automatické přehrávání, aktualizace seznamů odkazů a instalace služby vyhledávání jsou vypnuté. Windows může ponechat přihlašovací údaje a dočasné soubory."
+portable.separate:
+  en: "Keep Flutto and Arke in separate folders to avoid overwriting settings. Extract the portable ZIP to its own folder."
+  zh-TW: "請將 Flutto 和 Arke 放在不同資料夾，以免覆寫設定。請將可攜版 ZIP 解壓縮至獨立資料夾。"
+  zh-CN: "请将 Flutto 和 Arke 放在不同文件夹，以免覆盖设置。请将便携版 ZIP 解压到单独的文件夹。"
+  de: "Flutto und Arke brauchen getrennte Ordner, damit Einstellungen erhalten bleiben. Das portable ZIP in einen eigenen Ordner entpacken."
+  es: "Guarda Flutto y Arke en carpetas distintas para no sobrescribir los ajustes. Extrae el ZIP portátil en su propia carpeta."
+  pt-BR: "Mantenha Flutto e Arke em pastas separadas para não sobrescrever as configurações. Extraia o ZIP portátil em uma pasta própria."
+  ja: "設定の上書きを防ぐため、Flutto と Arke を別のフォルダーに置いてください。ポータブル版 ZIP は専用のフォルダーに展開します。"
+  ru: "Храните Flutto и Arke в разных папках, чтобы не перезаписать настройки. Распакуйте переносной ZIP в отдельную папку."
+  fr: "Séparez Flutto et Arke pour éviter d’écraser leurs réglages. Décompressez le ZIP portable dans son propre dossier."
+  ko: "설정 덮어쓰기를 막으려면 Flutto와 Arke를 별도 폴더에 두세요. 포터블 ZIP은 전용 폴더에 푸세요."
+  th: "เก็บ Flutto และ Arke ในโฟลเดอร์แยกกันเพื่อป้องกันการเขียนทับการตั้งค่า แตกไฟล์ ZIP รุ่นพกพาในโฟลเดอร์ของตัวเอง"
+  vi: "Đặt Flutto và Arke ở hai thư mục riêng để tránh ghi đè cài đặt. Giải nén ZIP di động vào thư mục riêng."
+  it: "Tieni Flutto e Arke in cartelle separate per non sovrascrivere le impostazioni. Estrai lo ZIP portatile in una cartella dedicata."
+  pl: "Umieść Flutto i Arke w oddzielnych folderach, aby nie nadpisać ustawień. Rozpakuj przenośny ZIP w osobnym folderze."
+  uk: "Зберігайте Flutto й Arke в різних теках, щоб не перезаписати налаштування. Розпакуйте переносний ZIP в окрему теку."
+  sk: "Uložte Flutto a Arke do rôznych priečinkov, aby sa neprepísali nastavenia. Prenosný ZIP rozbaľte do vlastného priečinka."
+  cs: "Uložte Flutto a Arke do různých složek, aby se nepřepsala nastavení. Přenosný ZIP rozbalte do vlastní složky."
+portable.title:
+  en: "Portable mode"
+  zh-TW: "可攜模式"
+  zh-CN: "便携模式"
+  de: "Portabler Modus"
+  es: "Modo portátil"
+  pt-BR: "Modo portátil"
+  ja: "ポータブル版"
+  ru: "Переносной режим"
+  fr: "Mode portable"
+  ko: "포터블 모드"
+  th: "โหมดพกพา"
+  vi: "Chế độ di động"
+  it: "Modalità portatile"
+  pl: "Tryb przenośny"
+  uk: "Переносний режим"
+  sk: "Prenosný režim"
+  cs: "Přenosný režim"
+portable.exit:
+  en: "Close all windows and wait for transfers and Flutto to finish. Use Safely Remove Hardware in Windows before unplugging USB."
+  zh-TW: "關閉所有視窗，等候傳輸完成且 Flutto 結束，再使用 Windows 的安全移除硬體功能拔除 USB。"
+  zh-CN: "关闭所有窗口，等待传输完成并退出 Flutto，再使用 Windows 的安全删除硬件功能拔出 USB。"
+  de: "Alle Fenster schließen und warten, bis Übertragungen und Flutto beendet sind. Vor dem Abziehen in Windows „Hardware sicher entfernen“ wählen."
+  es: "Cierra todas las ventanas y espera a que terminen las transferencias y se cierre Flutto. Usa la extracción segura de Windows antes de desconectar el USB."
+  pt-BR: "Feche todas as janelas e aguarde as transferências e o encerramento do Flutto. Use a remoção segura do Windows antes de retirar o USB."
+  ja: "すべてのウィンドウを閉じ、転送と Flutto の終了を待ってから、Windows の「ハードウェアの安全な取り外し」で USB を取り外してください。"
+  ru: "Закройте все окна, дождитесь окончания передачи и выхода из Flutto. Перед отключением USB выберите в Windows безопасное извлечение устройства."
+  fr: "Fermez toutes les fenêtres et attendez la fin des transferts et la fermeture de Flutto. Utilisez l’éjection sécurisée de Windows avant de retirer la clé USB."
+  ko: "모든 창을 닫고 전송 및 Flutto 종료를 기다리세요. USB를 뽑기 전에 Windows에서 하드웨어 안전하게 제거를 사용하세요."
+  th: "ปิดหน้าต่างทั้งหมด รอให้ถ่ายโอนเสร็จและ Flutto ปิด จากนั้นใช้คำสั่งนำฮาร์ดแวร์ออกอย่างปลอดภัยใน Windows ก่อนถอด USB"
+  vi: "Đóng mọi cửa sổ và chờ truyền xong cùng lúc Flutto thoát. Dùng tính năng tháo thiết bị an toàn của Windows trước khi rút USB."
+  it: "Chiudi tutte le finestre e attendi il completamento dei trasferimenti e la chiusura di Flutto. Usa la rimozione sicura di Windows prima di scollegare l’unità USB."
+  pl: "Zamknij wszystkie okna i poczekaj na zakończenie transferów i zamknięcie Flutto. Przed odłączeniem USB użyj bezpiecznego usuwania sprzętu w Windows."
+  uk: "Закрийте всі вікна, дочекайтеся завершення передач і виходу з Flutto. Перед від’єднанням USB безпечно вилучіть пристрій у Windows."
+  sk: "Zavrite všetky okná a počkajte na dokončenie prenosov a ukončenie Flutto. Pred odpojením USB použite bezpečné odstránenie hardvéru vo Windows."
+  cs: "Zavřete všechna okna a počkejte na dokončení přenosů a ukončení Flutto. Před odpojením USB použijte bezpečné odebrání hardwaru ve Windows."
+portable.wait:
+  en: "Flutto will exit when transfers finish. Keep USB connected and eject it in Windows after exit."
+  zh-TW: "傳輸完成後 Flutto 將結束。請勿拔除 USB，結束後再從 Windows 安全移除。"
+  zh-CN: "传输完成后 Flutto 将退出。请勿拔出 USB，退出后再从 Windows 安全弹出。"
+  de: "Flutto wird nach den Übertragungen beendet. USB angeschlossen lassen und erst danach in Windows auswerfen."
+  es: "Flutto se cerrará al terminar las transferencias. Mantén el USB conectado y expúlsalo desde Windows después."
+  pt-BR: "O Flutto será fechado após as transferências. Mantenha o USB conectado e ejete pelo Windows após o encerramento."
+  ja: "転送後に自動終了します。USB は抜かずに、終了後に Windows で取り外し操作をしてください。"
+  ru: "Flutto закроется после передачи. Не отключайте USB, после выхода извлеките устройство через Windows."
+  fr: "Flutto se fermera après les transferts. Laissez la clé USB branchée et éjectez-la ensuite dans Windows."
+  ko: "전송이 끝나면 Flutto가 종료됩니다. USB를 연결한 채로 두고 종료 후 Windows에서 꺼내세요."
+  th: "Flutto จะปิดหลังถ่ายโอนเสร็จ อย่าเพิ่งถอด USB รอให้โปรแกรมปิดแล้วนำออกใน Windows"
+  vi: "Flutto sẽ thoát khi truyền xong. Giữ kết nối USB và tháo an toàn trong Windows sau khi thoát."
+  it: "Flutto si chiuderà al termine dei trasferimenti. Lascia collegata l’unità USB ed espellila da Windows dopo la chiusura."
+  pl: "Flutto zamknie się po zakończeniu transferów. Pozostaw USB podłączone i wysuń je w Windows po zamknięciu."
+  uk: "Flutto закриється після передачі. Не від’єднуйте USB, після виходу вилучіть пристрій у Windows."
+  sk: "Flutto sa po prenosoch ukončí. USB nechajte pripojené a potom ho vysuňte vo Windows."
+  cs: "Flutto se po přenosech ukončí. USB ponechte připojené a poté ho vysuňte ve Windows."
+portable.stay:
+  en: "Keep open"
+  zh-TW: "保持開啟"
+  zh-CN: "保持打开"
+  de: "Geöffnet lassen"
+  es: "Mantener abierto"
+  pt-BR: "Manter aberto"
+  ja: "終了を取り消す"
+  ru: "Не закрывать"
+  fr: "Garder ouvert"
+  ko: "종료 취소"
+  th: "เปิดไว้"
+  vi: "Giữ mở"
+  it: "Mantieni aperto"
+  pl: "Nie zamykaj"
+  uk: "Не закривати"
+  sk: "Nechať otvorené"
+  cs: "Nechat otevřené"
 settings.sidebar_peek:
   en: Open the collapsed sidebar when the pointer rests at the window's left edge
   zh-TW: 滑鼠停在視窗左緣時展開收起的側邊欄
@@ -4836,23 +5032,23 @@ settings.search_history:
   sk: Uprednostniť to, čo otvárate
   cs: Dávat na začátek to, co otevíráte
 settings.search_history_desc:
-  en: "Files you open often come first; the history stays on this PC"
-  zh-TW: "常開的檔案排前面；記錄只存在這台電腦"
-  zh-CN: "常打开的文件排在前面；记录只保存在这台电脑"
-  de: "Häufig geöffnete Dateien zuerst; der Verlauf bleibt auf diesem PC"
-  es: "Los archivos que abre a menudo aparecen primero; el historial queda en este equipo"
-  pt-BR: "Arquivos que você abre com frequência vêm primeiro; o histórico fica neste computador"
-  ja: "よく開くファイルを先に表示。履歴はこの PC にのみ保存されます"
-  ru: "Часто открываемые файлы идут первыми; история остается на этом компьютере"
-  fr: "Les fichiers que vous ouvrez souvent apparaissent en premier ; l'historique reste sur ce PC"
-  ko: "자주 여는 파일이 먼저 표시됩니다. 기록은 이 PC에만 저장됩니다"
-  th: "ไฟล์ที่คุณเปิดบ่อยจะอยู่ก่อน ประวัติจะอยู่บนพีซีเครื่องนี้"
-  vi: Các tệp bạn hay mở được xếp trước; lịch sử chỉ nằm trên PC này
-  it: I file che apri spesso vengono prima; la cronologia resta su questo PC
-  pl: Często otwierane pliki są na początku; historia pozostaje na tym komputerze
-  uk: Файли, які ви часто відкриваєте, йдуть першими; журнал зберігається лише на цьому ПК
-  sk: Často otvárané súbory sú na začiatku; história zostáva v tomto počítači
-  cs: Často otevírané soubory jsou první; historie zůstává v tomto počítači
+  en: "Ranks frequently opened items higher. Portable mode keeps this history in data. Turning this off stops recording. Use Clear history to erase it."
+  zh-TW: "常開項目優先顯示。可攜模式將記錄存於 data。關閉只會停止記錄，請用「清除記錄」刪除。"
+  zh-CN: "优先显示常打开的项目。便携模式将历史保存在 data 中。关闭仅停止记录，请用“清除历史记录”删除。"
+  de: "Häufig geöffnete Einträge zuerst. Im portablen Modus liegt der Verlauf in data. Ausschalten stoppt die Aufzeichnung. Zum Löschen den Verlauf leeren."
+  es: "Prioriza los elementos frecuentes. El modo portátil guarda el historial en data. Desactivar detiene el registro. Usa Borrar historial para eliminarlo."
+  pt-BR: "Prioriza itens frequentes. O modo portátil salva o histórico em data. Desativar interrompe o registro. Use Limpar histórico para apagá-lo."
+  ja: "よく開く項目を上位に表示します。ポータブル版では履歴を data に保存します。オフで記録を停止し、「履歴をクリア」で既存の記録を消せます。"
+  ru: "Часто открываемые объекты выше в списке. В переносном режиме история хранится в data. Отключение останавливает запись. Для удаления очистите историю."
+  fr: "Affiche en premier les éléments fréquents. En mode portable, l’historique est dans data. La désactivation arrête l’enregistrement. Effacez l’historique pour le supprimer."
+  ko: "자주 여는 항목을 먼저 표시합니다. 포터블 모드는 data에 기록을 저장합니다. 끄면 기록을 중지하며 기존 기록은 기록 지우기로 삭제합니다."
+  th: "แสดงรายการที่เปิดบ่อยก่อน โหมดพกพาเก็บประวัติไว้ใน data การปิดจะหยุดบันทึก ใช้ล้างประวัติเพื่อลบข้อมูลเดิม"
+  vi: "Ưu tiên mục thường mở. Chế độ di động lưu lịch sử trong data. Tắt để dừng ghi, dùng Xóa lịch sử để xóa dữ liệu cũ."
+  it: "Mostra prima gli elementi frequenti. In modalità portatile la cronologia è in data. Disattivando si interrompe la registrazione. Cancella la cronologia per rimuoverla."
+  pl: "Często otwierane elementy są wyżej. W trybie przenośnym historia jest w data. Wyłączenie zatrzymuje zapis. Wyczyść historię, aby ją usunąć."
+  uk: "Часто відкривані елементи показано вище. У портативному режимі історія зберігається в data. Вимкнення зупиняє запис. Щоб видалити історію, очистьте її."
+  sk: "Často otvárané položky sú vyššie. Prenosný režim ukladá históriu do data. Vypnutie zastaví záznam. Históriu odstránite vymazaním."
+  cs: "Často otevírané položky jsou výše. Přenosný režim ukládá historii do data. Vypnutí zastaví záznam. Historii odstraníte vymazáním."
 settings.remember_folders:
   en: "Remember folders you visit"
   zh-TW: "記住造訪過的資料夾"
@@ -5864,23 +6060,23 @@ settings.fast_copy:
   sk: Rýchle kopírovanie
   cs: Rychlé kopírování
 settings.fast_copy_desc:
-  en: "Copies several files at once on local SSDs; Windows handles the rest"
-  zh-TW: "在本機 SSD 上同時複製多個檔案，其他情況交給 Windows"
-  zh-CN: "在本机 SSD 上同时复制多个文件，其他情况交给 Windows"
-  de: "Kopiert auf lokalen SSDs mehrere Dateien gleichzeitig; den Rest übernimmt Windows"
-  es: "Copia varios archivos a la vez en SSD locales; Windows se encarga del resto"
-  pt-BR: "Copia vários arquivos ao mesmo tempo em SSDs locais; o Windows cuida do resto"
-  ja: "ローカル SSD では複数のファイルを同時にコピーし、それ以外は Windows に任せます"
-  ru: "Копирует несколько файлов одновременно на локальных SSD; остальное делает Windows"
-  fr: "Copie plusieurs fichiers à la fois sur les SSD locaux ; Windows s'occupe du reste"
-  ko: "로컬 SSD에서는 여러 파일을 동시에 복사하고 나머지는 Windows가 처리합니다"
-  th: "คัดลอกหลายไฟล์พร้อมกันบน SSD ในเครื่อง ส่วนที่เหลือให้ Windows จัดการ"
-  vi: Sao chép nhiều tệp cùng lúc trên SSD cục bộ; Windows xử lý phần còn lại
-  it: Copia più file contemporaneamente su SSD locali; il resto lo gestisce Windows
-  pl: Kopiuje kilka plików naraz na lokalnych dyskach SSD; resztą zajmuje się system Windows
-  uk: Копіює кілька файлів одночасно на локальних SSD; решту обробляє Windows
-  sk: Kopíruje viac súborov naraz na lokálnych jednotkách SSD; zvyšok rieši Windows
-  cs: Kopíruje více souborů najednou na místních discích SSD; zbytek zajišťuje Windows
+  en: "Copies in parallel on local SSDs and supported SMB shares. Conflicting names use normal copying."
+  zh-TW: "在本機 SSD 與支援的 SMB 共用上平行複製。名稱衝突時使用一般複製。"
+  zh-CN: "在本地 SSD 和支持的 SMB 共享上并行复制。名称冲突时使用普通复制。"
+  de: "Kopiert parallel auf lokalen SSDs und unterstützten SMB-Freigaben. Bei Namenskonflikten wird normal kopiert."
+  es: "Copia en paralelo en SSD locales y recursos SMB compatibles. Si los nombres coinciden, usa la copia normal."
+  pt-BR: "Copia em paralelo em SSDs locais e compartilhamentos SMB compatíveis. Em caso de conflito de nomes, usa a cópia normal."
+  ja: "ローカルSSDと条件を満たすSMB共有で並行コピーします。同名のファイルがある場合などは通常のコピーに戻ります。"
+  ru: "Параллельное копирование на локальных SSD и поддерживаемых ресурсах SMB. При совпадении имён используется обычное копирование."
+  fr: "Copie en parallèle sur les SSD locaux et les partages SMB compatibles. Copie standard en cas de conflit de noms."
+  ko: "로컬 SSD와 지원되는 SMB 공유에서 병렬 복사합니다. 이름이 충돌하면 일반 복사를 사용합니다."
+  th: "คัดลอกพร้อมกันบน SSD ในเครื่องและโฟลเดอร์ SMB ที่รองรับ เมื่อชื่อซ้ำจะใช้การคัดลอกปกติ"
+  vi: "Sao chép song song trên SSD cục bộ và vùng chia sẻ SMB được hỗ trợ. Nếu trùng tên, dùng cách sao chép thông thường."
+  it: "Copia in parallelo su SSD locali e condivisioni SMB supportate. Se i nomi coincidono usa la copia normale."
+  pl: "Kopiuje równolegle na lokalnych SSD i obsługiwanych udziałach SMB. Konflikty nazw powodują zwykłe kopiowanie."
+  uk: "Паралельне копіювання на локальних SSD і підтримуваних ресурсах SMB. Якщо імена збігаються, використовується звичайне копіювання."
+  sk: "Paralelne kopíruje na lokálnych SSD a podporovaných zdieľaniach SMB. Pri zhode názvov použije bežné kopírovanie."
+  cs: "Kopíruje souběžně na místních SSD a podporovaných sdíleních SMB. Při shodě názvů použije běžné kopírování."
 settings.start_session:
   en: "Last tabs"
   zh-TW: "上次的分頁"

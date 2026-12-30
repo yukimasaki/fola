@@ -178,13 +178,17 @@ impl OpenSearch {
     /// finds by itself. Call it before the query looks at an index. Returns the keys
     /// ([`crate::path::key`]) of the paths left out ([`Self::leave_out`]) where something is again.
     pub fn begin(&self, text: &str, clock: Clock) -> Vec<String> {
+        self.begin_parsed(Query::parse(text, clock))
+    }
+
+    /// Keep exactly the predicate used by the visible query for live updates.
+    pub fn begin_parsed(&self, query: Query) -> Vec<String> {
         let mut state = self.search.state.lock();
         state.run += 1;
         state.due = false;
         state.listed = None;
-        state.clock = clock;
-        if *state.text != *text {
-            state.text = Arc::from(text);
+        if *state.request != query {
+            state.request = Arc::new(query);
         }
         std::mem::take(&mut state.back)
     }
@@ -230,8 +234,7 @@ struct Open {
 struct State {
     /// Queries begun.
     run: u64,
-    text: Arc<str>,
-    clock: Clock,
+    request: Arc<Query>,
     /// `None` while the query runs.
     listed: Option<Arc<Listed>>,
     due: bool,
@@ -243,26 +246,21 @@ struct State {
 
 impl Open {
     fn tell(&self, told: &[Told]) {
-        let (run, text, clock, listed, gone) = {
+        let (run, request, listed, gone) = {
             let state = self.state.lock();
             if state.due && state.gone.is_empty() {
                 return;
             }
             (
                 state.run,
-                Arc::clone(&state.text),
-                state.clock,
+                Arc::clone(&state.request),
                 state.listed.clone(),
                 Arc::clone(&state.gone),
             )
         };
         let mut slot = self.tester.lock();
-        // The time only counts for a query of dates.
-        if slot
-            .as_ref()
-            .is_none_or(|t| t.text != text || (t.query.modified.is_some() && t.clock != clock))
-        {
-            *slot = Some(Tester::new(text, clock));
+        if slot.as_ref().is_none_or(|t| t.request != request) {
+            *slot = Some(Tester::new(request));
         }
         let Some(tester) = slot.as_mut() else {
             return;
@@ -321,8 +319,7 @@ enum Match {
 
 /// Tells whether a change concerns a search: its query, taken apart, and what it lists, by path.
 struct Tester {
-    text: Arc<str>,
-    clock: Clock,
+    request: Arc<Query>,
     query: Query,
     /// The query without the filters by what a change can alter (size, date).
     by_name: Query,
@@ -340,12 +337,12 @@ struct Tester {
 }
 
 impl Tester {
-    fn new(text: Arc<str>, clock: Clock) -> Self {
+    fn new(request: Arc<Query>) -> Self {
         let query = Query {
             names: NameMatch::Exact,
-            ..Query::parse(&text, clock)
+            ..(*request).clone()
         };
-        let similar = has_similar(&query.text)
+        let similar = (request.names != NameMatch::Exact && has_similar(&query.text))
             .then(|| {
                 PathMatcher::new(&Query {
                     names: NameMatch::Similar,
@@ -354,8 +351,7 @@ impl Tester {
             })
             .flatten();
         Self {
-            text,
-            clock,
+            request,
             by_name: Query {
                 size: None,
                 modified: None,
@@ -470,10 +466,13 @@ impl Tester {
         let Some(exact) = &mut self.exact else {
             return self.query.has_filters().then_some(Match::AsTyped);
         };
-        if exact.matches(path).is_some() {
+        if exact.matches(path, is_dir).is_some() {
             return Some(Match::AsTyped);
         }
-        self.similar.as_mut()?.matches(path).map(|_| Match::Similar)
+        self.similar
+            .as_mut()?
+            .matches(path, is_dir)
+            .map(|_| Match::Similar)
     }
 
     /// Takes `hits` as what is listed, if they are others than last time.

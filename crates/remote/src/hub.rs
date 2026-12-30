@@ -423,7 +423,11 @@ impl Remotes {
 
     /// The phones and other portable devices connected now.
     pub fn portable_devices(&self) -> RemoteResult<Vec<Device>> {
-        self.portable.devices()
+        let mut devices = self.portable.devices()?;
+        for device in devices.iter_mut().filter(|device| device.name.is_empty()) {
+            device.name = rust_i18n::t!("remote.phone").into_owned();
+        }
+        Ok(devices)
     }
 
     /// The small picture a phone has of one of its photos or videos (#1009), without downloading
@@ -579,6 +583,47 @@ impl Remotes {
         self.delete_tree(url, &entry, sink)
     }
 
+    /// Retire one recorded move source. Never turn a late directory into
+    /// a recursive deletion. WebDAV DELETE cannot express empty-only removal.
+    pub fn remove_moved(
+        &self,
+        url: &RemoteUrl,
+        kind: EntryKind,
+        size: u64,
+        modified: Option<SystemTime>,
+        device_object: Option<&str>,
+        sink: &dyn TransferSink,
+    ) -> RemoteResult<()> {
+        if sink.cancelled() {
+            return Err(RemoteError::Cancelled);
+        }
+        if url.scheme.is_mtp() {
+            self.phone_may_delete(url)?;
+            if let Some(id) = device_object {
+                return self.portable.delete_moved(&url.host, &url.path, id);
+            }
+        }
+        let dir = kind == EntryKind::Dir;
+        if dir && url.scheme.is_dav() {
+            return Err(RemoteError::Unsupported);
+        }
+        let now = self.stat(url)?;
+        if now.kind != kind
+            || (!dir && (now.size != size || now.modified != modified))
+            || (dir && !self.list_as_given(url)?.is_empty())
+        {
+            return Err(RemoteError::Exists);
+        }
+        if sink.cancelled() {
+            return Err(RemoteError::Cancelled);
+        }
+        if url.scheme.is_dav() {
+            self.dav(url).delete(&url.path, false)
+        } else {
+            self.remove_one(url, dir)
+        }
+    }
+
     /// Deletes an item of an SFTP or FTP server or of a device, a folder after what is in it
     /// (none has a call that removes a folder with its contents everywhere). It stops at the first
     /// item that can't be deleted: what went before is gone, the rest stays.
@@ -645,6 +690,19 @@ impl Remotes {
         modified: Option<SystemTime>,
         sink: &dyn TransferSink,
     ) -> RemoteResult<()> {
+        self.download_checked(url, dest, modified, None, sink)
+    }
+
+    /// A move may retire the source only after receiving the expected number of
+    /// bytes. Check the open output before replacing any existing destination.
+    pub fn download_checked(
+        &self,
+        url: &RemoteUrl,
+        dest: &Path,
+        modified: Option<SystemTime>,
+        expected: Option<u64>,
+        sink: &dyn TransferSink,
+    ) -> RemoteResult<()> {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let new = |path: &Path| {
             std::fs::File::options()
@@ -661,7 +719,17 @@ impl Remotes {
             }
             Err(e) => return Err(e.into()),
         };
-        let result = self.download_to(url, &mut out, sink);
+        let result = self.download_to(url, &mut out, sink).and_then(|()| {
+            if sink.cancelled() {
+                return Err(RemoteError::Cancelled);
+            }
+            if let Some(size) = expected
+                && out.metadata()?.len() != size
+            {
+                return Err(RemoteError::Incomplete);
+            }
+            Ok(())
+        });
         // Once it is all written, while it is still open. A drive that can't take the date
         // (FAT begins in 1980) keeps the file all the same.
         if result.is_ok()

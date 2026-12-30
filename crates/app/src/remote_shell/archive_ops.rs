@@ -26,12 +26,11 @@ use arke_core::archive::{
 use arke_core::archive_path::{ArchivePath, in_archive};
 use arke_core::archive_service::{Job, TakeError, fixed_by_name};
 use arke_core::failure::FailReason;
-use arke_remote::NoProgress;
 use arke_remote::hub::local_name;
 
 use super::unpack::{Meter, place_of};
 use super::{
-    RemoteShell, Sink, StageGuard, download_tree, free_name, kept_for_links, outcome, remote,
+    MoveReceipt, RemoteShell, Sink, StageGuard, fetch_tree, free_name, kept_for_links, outcome, remote,
     stage_dir,
 };
 use crate::shell::{
@@ -474,7 +473,7 @@ impl<'a> Work<'a> {
             .map(|item| item.source.as_path())
             .collect();
         // Kept until the zip has them.
-        let staged = self.stage(&outside)?;
+        let mut staged = self.stage(&outside, is_move)?;
         let mut copies = staged.paths.iter();
         let mut incoming = Vec::with_capacity(op.items.len());
         for item in &op.items {
@@ -502,10 +501,10 @@ impl<'a> Work<'a> {
         }
         let mut plan = Plan::default();
         let summary = self.change(dest, &mut |tree| Ok(plan.work_out(tree, op, &incoming)))?;
-        drop(staged.folder);
+        drop(staged.folder.take());
         self.failed.append(&mut plan.failed);
         self.lost |= plan.replaces;
-        self.landed(op, &incoming, &plan.put, &staged.partly, &summary)
+        self.landed(op, &incoming, &plan.put, &staged, &summary)
     }
 
     /// The zip has the items `put` (numbers in `incoming`, and where each is now). The originals of
@@ -515,7 +514,7 @@ impl<'a> Work<'a> {
         op: &SettledOp,
         incoming: &[Incoming<'_>],
         put: &[(usize, PathBuf)],
-        partly: &HashSet<PathBuf>,
+        staged: &Brought,
         summary: &ChangeSummary,
     ) -> Result<OpOutcome, ShellError> {
         let failed = self.failed.len();
@@ -534,15 +533,19 @@ impl<'a> Work<'a> {
             if let Source::Disk(copy) = from {
                 // Links, and what couldn't be read: not in the zip, so the original stays.
                 let left = summary.skipped.iter().any(|path| path.starts_with(copy));
-                if left || partly.contains(&item.source) {
+                if left || staged.partly.contains(&item.source) {
                     if !self.failed.iter().any(|f| f.path.starts_with(copy)) {
                         self.failed.push(kept_for_links(&item.source));
                     }
                     continue;
                 }
-                if let Some(url) = remote(&item.source) {
+                if remote(&item.source).is_some() {
                     lost = true;
-                    self.shell.remotes.delete(&url, &NoProgress)?;
+                    let receipt = staged
+                        .receipts
+                        .get(&item.source)
+                        .ok_or(arke_remote::RemoteError::Incomplete)?;
+                    receipt.finish(&self.shell.remotes, &Sink(self.progress))?;
                     continue;
                 }
                 if in_archive(&item.source) {
@@ -648,7 +651,7 @@ impl<'a> Work<'a> {
         let sources: Vec<PathBuf> = items.iter().map(|item| item.source.clone()).collect();
         let paths: Vec<&Path> = sources.iter().map(PathBuf::as_path).collect();
         // Kept until the server has them.
-        let staged = self.stage(&paths)?;
+        let staged = self.stage(&paths, false)?;
         for (item, copy) in items.iter_mut().zip(&staged.paths) {
             item.source.clone_from(copy);
         }
@@ -802,7 +805,7 @@ impl<'a> Work<'a> {
 
     /// `sources` as files on the disk, which a zip can be given: what isn't there is brought to a
     /// staging folder, each in one of its own, so none loses its name.
-    fn stage(&self, sources: &[&Path]) -> Result<Brought, ShellError> {
+    fn stage(&self, sources: &[&Path], moving: bool) -> Result<Brought, ShellError> {
         let mut brought = Brought::default();
         let mut packed = Vec::new();
         for (n, source) in sources.iter().enumerate() {
@@ -832,7 +835,9 @@ impl<'a> Work<'a> {
                     sink.add_total(entry.size);
                 }
                 let to = own.join(local_name(&entry.name));
-                if !download_tree(&self.shell.remotes, &url, &entry, &to, &sink)? {
+                let receipt =
+                    moving.then(|| brought.receipts.entry(source.to_path_buf()).or_default());
+                if !fetch_tree(&self.shell.remotes, &url, &entry, &to, &sink, receipt)? {
                     brought.partly.insert(source.to_path_buf());
                 }
                 brought.paths.push(to);
@@ -849,6 +854,7 @@ struct Brought {
     paths: Vec<PathBuf>,
     /// The sources that aren't all there: a link was left out.
     partly: HashSet<PathBuf>,
+    receipts: HashMap<PathBuf, MoveReceipt>,
     folder: Option<StageGuard>,
 }
 

@@ -5,6 +5,8 @@
 //! Profile metadata host. Ratings are native. Script discovery and all other providers require Labs.
 mod list;
 pub(crate) mod storage;
+#[cfg(feature = "labs")]
+pub(crate) mod tabs;
 pub(crate) use storage::Cached;
 pub(crate) fn revision() -> u64 {
     HOST.with_borrow(|h| h.revision)
@@ -387,6 +389,8 @@ pub(crate) fn init(cx: &mut App) {
         HOST.with_borrow_mut(|h| h.dir = p);
         #[cfg(feature="labs")]
         crate::tab_transfer::tuning::init(cx);
+        #[cfg(feature = "labs")]
+        tabs::init(cx);
         crate::plugins::ratings::follow(cx);
     }
 }

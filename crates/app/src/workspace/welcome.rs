@@ -304,7 +304,9 @@ impl WelcomePage {
             for item in &items {
                 item.apply(s);
             }
-            connect.apply(s);
+            if !crate::paths::is_portable() {
+                connect.apply(s);
+            }
             for path in &pins {
                 s.pin(path, &places);
             }
@@ -340,35 +342,37 @@ impl WelcomePage {
                     .push(tn!("welcome.will_preset", count, program = source.label()).into_owned());
             }
         }
-        let connect = self.connect_now(s);
-        let setting = |name: Cow<'static, str>, value: Cow<'static, str>| {
-            t!("welcome.will_setting", name = name, value = value).into_owned()
-        };
-        if connect.takeover != Takeover::of(s) {
-            lines.push(setting(
-                t!("settings.takeover"),
-                takeover_title(connect.takeover),
-            ));
-        }
-        if connect.background() != s.keep_running {
-            lines.push(setting(
-                t!("settings.keep_running"),
-                on_off(connect.background()),
-            ));
-        }
-        if let Some(on) = connect.start_menu
-            && on != s.start_menu
-        {
-            lines.push(setting(
-                t!(super::settings_panel::START_MENU_TITLE),
-                on_off(on),
-            ));
-        }
-        if connect.autostart != s.autostart {
-            lines.push(setting(
-                t!(super::settings_panel::AUTOSTART_TITLE),
-                on_off(connect.autostart),
-            ));
+        if !crate::paths::is_portable() {
+            let connect = self.connect_now(s);
+            let setting = |name: Cow<'static, str>, value: Cow<'static, str>| {
+                t!("welcome.will_setting", name = name, value = value).into_owned()
+            };
+            if connect.takeover != Takeover::of(s) {
+                lines.push(setting(
+                    t!("settings.takeover"),
+                    takeover_title(connect.takeover),
+                ));
+            }
+            if connect.background() != s.keep_running {
+                lines.push(setting(
+                    t!("settings.keep_running"),
+                    on_off(connect.background()),
+                ));
+            }
+            if let Some(on) = connect.start_menu
+                && on != s.start_menu
+            {
+                lines.push(setting(
+                    t!(super::settings_panel::START_MENU_TITLE),
+                    on_off(on),
+                ));
+            }
+            if connect.autostart != s.autostart {
+                lines.push(setting(
+                    t!(super::settings_panel::AUTOSTART_TITLE),
+                    on_off(connect.autostart),
+                ));
+            }
         }
         let pins = match &self.pins {
             Pins::Read(list) => list.iter().filter(|(_, on)| *on).count(),
@@ -546,6 +550,20 @@ fn line(
         .child(text)
 }
 
+fn portable_notice() -> AnyElement {
+    div()
+        .id("portable-welcome")
+        .debug_selector(|| "portable-welcome".to_owned())
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(theme::s_4())
+        .text_size(theme::fs_13())
+        .child(line("portable-info", t!("settings.portable").into_owned()))
+        .child(line("portable-exit", t!("portable.exit").into_owned()))
+        .into_any_element()
+}
+
 /// Get started: a large accent button. `focus`: the page's first control, where the keyboard
 /// starts (the one at the top).
 fn start_button(
@@ -595,24 +613,28 @@ impl WelcomePage {
             Pins::Reading => choices = choices.child(line("welcome-reading", t!(onboarding::PINS_READING).into_owned())),
             _ => {}
         }
-        let page = cx.weak_entity();
-        let mode = self.connect_now(s).takeover;
-        choices = choices.child(check_row("welcome-folders", t!("settings.takeover"),
-            mode.needs_background(), move |cx| {
-                let _ = page.update(cx, |p, cx| p.change_connect(cx, |c| {
-                    c.takeover = if c.takeover.needs_background() { Takeover::Off } else { Takeover::Folders };
-                }));
-            }));
-        if cfg!(windows) && mode.needs_background() {
+        if crate::paths::is_portable() {
+            choices = choices.child(portable_notice());
+        } else {
             let page = cx.weak_entity();
-            choices = choices.child(check_row("welcome-win-e", t!("settings.win_e"),
-                mode == Takeover::FoldersAndWinE, move |cx| {
+            let mode = self.connect_now(s).takeover;
+            choices = choices.child(check_row("welcome-folders", t!("settings.takeover"),
+                mode.needs_background(), move |cx| {
                     let _ = page.update(cx, |p, cx| p.change_connect(cx, |c| {
-                        c.takeover = if c.takeover == Takeover::FoldersAndWinE {
-                            Takeover::Folders
-                        } else { Takeover::FoldersAndWinE };
+                        c.takeover = if c.takeover.needs_background() { Takeover::Off } else { Takeover::Folders };
                     }));
                 }));
+            if cfg!(windows) && mode.needs_background() {
+                let page = cx.weak_entity();
+                choices = choices.child(check_row("welcome-win-e", t!("settings.win_e"),
+                    mode == Takeover::FoldersAndWinE, move |cx| {
+                        let _ = page.update(cx, |p, cx| p.change_connect(cx, |c| {
+                            c.takeover = if c.takeover == Takeover::FoldersAndWinE {
+                                Takeover::Folders
+                            } else { Takeover::FoldersAndWinE };
+                        }));
+                    }));
+            }
         }
         div().flex().flex_col().gap(theme::s_8())
             .child(self.tour.clone())
@@ -647,11 +669,12 @@ impl WelcomePage {
             ),
             t!("onboarding.look_desc").into_owned(),
         );
-        let takeover = self.connect_now(s).takeover;
-        let connect = (
-            takeover_title(takeover).into_owned(),
-            takeover_desc(takeover).into_owned(),
-        );
+        let connect = if crate::paths::is_portable() {
+            (t!("portable.title").into_owned(), t!("portable.exit").into_owned())
+        } else {
+            let takeover = self.connect_now(s).takeover;
+            (takeover_title(takeover).into_owned(), takeover_desc(takeover).into_owned())
+        };
         let pins = match &self.pins {
             Pins::Reading => (
                 t!(onboarding::PINS_READING).into_owned(),
@@ -995,6 +1018,9 @@ impl WelcomePage {
 
     /// Open folders in Arke, and keeping Arke running, the Start menu and starting with Windows.
     fn connect_section(&self, s: &Settings, window: &Window, cx: &Context<Self>) -> AnyElement {
+        if crate::paths::is_portable() {
+            return portable_notice();
+        }
         let connect = self.connect_now(s);
         let (focus, (focused, keys)) = self.held(Group::Takeover, window);
         let page = cx.weak_entity();

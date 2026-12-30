@@ -492,9 +492,12 @@ impl PreviewPane {
                             div().debug_selector(|| "hover-pin-button".into())
                                 .rounded(theme::r_4())
                                 .when(pinned, |d| d.bg(crate::plugins::glass::blue()))
-                                .child(super::pane::quiet_button(
+                                .child(super::pane::quiet_button_glyph(
                                     "hover-pin", crate::assets::Icon::Pin, true,
                                     t!("cmd.pin_hover_preview"),
+                                    pinned.then(|| gpui::svg()
+                                        .path(crate::assets::Icon::Pin.path()).size(theme::icon())
+                                        .text_color(theme::preview_pin_ink()).into_any_element()),
                                     cx.listener(|_, _: &ClickEvent, _, cx| {
                                         cx.stop_propagation();
                                         cx.emit(PreviewEvent::PinHover);
@@ -754,7 +757,7 @@ impl PreviewPane {
                 let y = b.center().y - thick / 2.;
                 let x = if rtl { b.right() - filled } else { b.left() + filled };
                 let line = Bounds::new(point(b.left(), y), gpui::size(width, thick));
-                window.paint_quad(gpui::fill(line, theme::line()).corner_radii(thick / 2.));
+                window.paint_quad(gpui::fill(line, theme::gallery_track()).corner_radii(thick / 2.));
                 let done = Bounds::new(point(if rtl { x } else { b.left() }, y), gpui::size(filled, thick));
                 window.paint_quad(gpui::fill(done, theme::signal()).corner_radii(thick / 2.));
                 let r = theme::scaled_px(if active { 5. } else { 3. });
@@ -1244,7 +1247,7 @@ impl PreviewPane {
                 .child(button),
             true,
             px(0.),
-            0.25,
+            if theme::is_dark() { 0.93 } else { 0.25 },
         )
     }
 
@@ -2295,7 +2298,7 @@ fn floating_surface(pill: gpui::Stateful<gpui::Div>, end: bool, lift: Pixels, al
                 .when(alpha == 1., |d| d.shadow(theme::elev_float()))
                 .when(alpha < 1., |d| d.hover(|s| s.bg(theme::overlay())))
                 .text_size(theme::fs_12())
-                .text_color(theme::text_muted()),
+                .text_color(if alpha < 1. && theme::is_dark() { theme::text() } else { theme::text_muted() }),
         )
         .into_any_element()
 }

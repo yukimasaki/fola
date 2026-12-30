@@ -43,6 +43,10 @@ pub(crate) fn view_segment(
         .justify_center()
         .cursor_pointer()
         .map(|d| crate::components::segment(d, active, theme::text_subtle()))
+        .when(active && theme::is_dark(), |d| {
+            let tint = theme::list_selection(true);
+            d.bg(theme::blend(theme::segment_thumb(), tint, tint.a))
+        })
         .toolbar_button(id, on_click)
         .child(
             svg()
@@ -162,7 +166,7 @@ pub(in crate::explorer) fn caption_group(window: &Window, cx: Option<&gpui::App>
                 _ => t!("window.close"),
             })
             // The system handles the mouse here; a screen reader's Enter comes this way (#322).
-            .a11y_on_click(move |window, _| match area {
+            .a11y_on_click(move |window, cx| match area {
                 WindowControlArea::Min => window.minimize_window(),
                 WindowControlArea::Max if maximized => {
                     if let Some(hwnd) = super::super::Explorer::owner_from(window) {
@@ -170,7 +174,7 @@ pub(in crate::explorer) fn caption_group(window: &Window, cx: Option<&gpui::App>
                     }
                 }
                 WindowControlArea::Max => window.zoom_window(),
-                _ => window.remove_window(),
+                _ => crate::finish_first::close(window, cx),
             })
             .group(id)
             .size(theme::h_ctl())

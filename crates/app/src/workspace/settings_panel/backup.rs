@@ -41,6 +41,7 @@ pub(super) enum BackupNote {
     /// have Arke run that isn't here: only shown until the user adds it.
     Imported {
         name: String,
+        restricted: bool,
         before: Box<Settings>,
         programs: Programs,
     },
@@ -116,7 +117,7 @@ impl Workspace {
         }
     }
 
-    /// Context menu "Import Arke settings" on a `.json`: opens Settings > General and imports it.
+    /// Context menu "Import Flutto settings" on a `.json`: opens Settings > General and imports it.
     pub(in crate::workspace) fn import_settings_from_menu(
         &mut self,
         path: PathBuf,
@@ -126,7 +127,7 @@ impl Workspace {
         self.open_settings(&super::OpenSettings, window, cx);
         let panel = self.pages.settings.as_ref().map(|page| {
             page.panel.update(cx, |panel, cx| {
-                panel.category = super::GENERAL;
+                panel.show_category(super::GENERAL, cx);
                 panel.expanded.insert("backup");
                 cx.notify();
             });
@@ -136,7 +137,7 @@ impl Workspace {
     }
 }
 
-/// Imports from `path` on a background thread after checking it is an Arke settings file.
+/// Imports from `path` on a background thread after checking the Flutto export marker.
 /// On success applies it and keeps the previous settings; `panel` notes how it went.
 pub(super) fn import_settings(
     path: PathBuf,
@@ -147,7 +148,7 @@ pub(super) fn import_settings(
         || path.display().to_string(),
         |n| n.to_string_lossy().into_owned(),
     );
-    let (tx, rx) = flume::bounded::<Result<Settings, BackupError>>(1);
+    let (tx, rx) = flume::bounded::<Result<(Settings, bool), BackupError>>(1);
     crate::explorer::spawn_thread("settings-import", move || {
         let result = std::fs::read(&path)
             .map_err(|source| match source.kind() {
@@ -157,7 +158,7 @@ pub(super) fn import_settings(
                     source,
                 },
             })
-            .and_then(|bytes| crate::settings::parse_export(&bytes));
+            .and_then(|bytes| crate::settings::parse_export_for(&bytes, crate::paths::is_portable()));
         let _ = tx.send(result);
     });
     cx.spawn(async move |cx| {
@@ -166,7 +167,7 @@ pub(super) fn import_settings(
         };
         cx.update(|cx| {
             let note = match result {
-                Ok(imported) => {
+                Ok((imported, restricted)) => {
                     let store = SettingsStore::global(cx);
                     let before = store.read(cx).settings.clone();
                     let programs = before.offered_by(&imported);
@@ -175,6 +176,7 @@ pub(super) fn import_settings(
                     });
                     BackupNote::Imported {
                         name,
+                        restricted,
                         before: Box::new(before),
                         programs,
                     }
@@ -217,6 +219,7 @@ impl SettingsPanel {
 
     fn set_backup_note(&mut self, note: BackupNote, cx: &mut Context<Self>) {
         self.backup = Some(note);
+        self.reveal_backup.set(self.category == super::GENERAL);
         self.expanded.insert("backup");
         cx.notify();
     }
@@ -255,12 +258,12 @@ pub(super) fn backup_summary() -> AnyElement {
 
 /// Expanded card content: export, import and result.
 pub(super) fn backup_body(
-    note: Option<&BackupNote>,
-    input: &Entity<TextInput>,
+    panel: &SettingsPanel,
     window: &Window,
     cx: &mut Context<SettingsPanel>,
 ) -> AnyElement {
-    let field = crate::components::field(input, window, cx)
+    let note = panel.backup.as_ref();
+    let field = crate::components::field(&panel.import_input, window, cx)
         .flex_1()
         .min_w_0();
     div()
@@ -302,7 +305,33 @@ pub(super) fn backup_body(
                         )),
                 ),
         )
-        .children(note.map(|note| note_line(note, cx)))
+        .children(note.map(|note| {
+            let line = note_line(note, cx);
+            if !panel.reveal_backup.get() {
+                return line;
+            }
+            let reveal = panel.reveal_backup.clone();
+            // The card can open below the fold after an import from a file menu.
+            // Reveal the result once, using the same viewport as a Settings search.
+            div()
+                .relative()
+                .child(line)
+                .child(
+                    gpui::canvas(
+                        move |bounds, window, _| {
+                            if reveal.replace(false) {
+                                crate::keynav::show(bounds, window);
+                            }
+                        },
+                        |_, (), _, _| {},
+                    )
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+                )
+                .into_any_element()
+        }))
         .children(match note {
             Some(BackupNote::Imported { programs, .. }) if *programs != Programs::default() => {
                 Some(offered_programs(programs, cx))
@@ -439,10 +468,14 @@ fn note_line(note: &BackupNote, cx: &mut Context<SettingsPanel>) -> AnyElement {
                 )),
             )
         }
-        BackupNote::Imported { name, .. } => (
+        BackupNote::Imported { name, restricted, .. } => (
             Icon::Check,
             theme::signal(),
-            t!("backup.imported", name = name).into_owned(),
+            if *restricted {
+                format!("{} {}", t!("backup.imported", name = name), t!("backup.restricted"))
+            } else {
+                t!("backup.imported", name = name).into_owned()
+            },
             Some(button(
                 "backup-undo",
                 t!("backup.undo"),

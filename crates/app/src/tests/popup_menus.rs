@@ -892,6 +892,67 @@ fn click_menu_delete(view: &Entity<Explorer>, cx: &mut VisualTestContext, modifi
     cx.run_until_parked();
 }
 
+/// Hover opens a choice. Only an explicit click followed by confirmation can purge.
+#[cfg(windows)]
+#[gpui::test]
+fn delete_menu_is_a_separate_confirmed_choice(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\m", vec![file("a.txt", 1)]);
+    let shell = Arc::new(FakeShell::default());
+    apply_to_fake_fs(&fs, &shell);
+    let (view, cx) = setup(cx, Arc::clone(&fs), Arc::clone(&shell), r"C:\m");
+    wait_until(cx, &view, "load", loaded(r"C:\m"));
+    for accept in [false, true] {
+        right_click(&view, cx, Some(0));
+        wait_until(cx, &view, "menu loaded", |v| {
+            v.context_menu.open.as_ref().is_some_and(|m| m.shell_state().0)
+        });
+        let (popup, _) = level_popup(&view, cx, 0).unwrap();
+        let mut panel = VisualTestContext::from_window(popup, &cx.cx);
+        let button = panel.debug_bounds("menu-action-Delete").unwrap();
+        assert!(panel.debug_bounds("menu-delete-options").is_none());
+        let cut = panel.debug_bounds("menu-action-Cut").unwrap().center();
+        panel.simulate_mouse_move(button.center(), None, Modifiers::none());
+        cx.executor().advance_clock(std::time::Duration::from_millis(80));
+        assert!(level_popup(&view, cx, 1).is_none());
+        panel.simulate_mouse_move(cut, None, Modifiers::none());
+        cx.executor().advance_clock(std::time::Duration::from_millis(300));
+        cx.run_until_parked();
+        assert!(level_popup(&view, cx, 1).is_none());
+        panel.simulate_mouse_move(button.center(), None, Modifiers::none());
+        cx.executor().advance_clock(std::time::Duration::from_millis(300));
+        panel.run_until_parked();
+        cx.run_until_parked();
+        assert!(shell.ops().is_empty());
+        view.update(cx, |v, _| assert!(v.confirm_title().is_none()));
+        let (child, _) = level_popup(&view, cx, 1).expect("permanent delete choice");
+        let mut child = VisualTestContext::from_window(child, &cx.cx);
+        let at = child.debug_bounds("menu-row-1-0").unwrap().center();
+        child.simulate_mouse_move(at, None, Modifiers::none());
+        child.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+        child.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+        child.run_until_parked();
+        cx.run_until_parked();
+        assert!(shell.ops().is_empty());
+        view.update(cx, |v, _| assert_eq!(v.confirm_title().as_deref(),
+            Some(&*t!("recycle.confirm_purge_title"))));
+        if accept {
+            cx.simulate_keystrokes("space");
+            super::dialog_keys::release(cx, "space");
+        } else {
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+            assert!(shell.ops().is_empty());
+        }
+    }
+    wait_until(cx, &view, "only after confirmation", |v| {
+        v.running.count() == 0 && names(v).is_empty()
+    });
+    assert_eq!(shell.ops(), [FileOp::Delete {
+        paths: vec![PathBuf::from(r"C:\m\a.txt")], recycle: false,
+    }]);
+}
+
 /// Shift+click on the menu's Delete button deletes permanently after asking, as in File Explorer:
 /// nothing is recycled. Space then confirms and the file is purged.
 #[gpui::test]
@@ -993,17 +1054,43 @@ fn a_long_path_bar_folder_menu_has_a_scrollbar(cx: &mut TestAppContext) {
     assert!(top > px(0.), "paged down, to {top:?}");
 }
 
+/// The original hit target still recycles after the submenu opens.
+#[cfg(windows)]
+#[gpui::test]
+fn delete_hover_preserves_the_recycle_action(cx: &mut TestAppContext) {
+    check_delete_click(cx, true);
+}
+
 /// A plain click on the menu's Delete button still recycles, without asking.
 #[gpui::test]
 #[cfg_attr(not(windows), ignore = "written with Windows paths")]
 fn a_plain_click_on_the_menus_delete_button_recycles(cx: &mut TestAppContext) {
+    check_delete_click(cx, false);
+}
+
+fn check_delete_click(cx: &mut TestAppContext, hover: bool) {
     let fs = FakeFs::new();
     fs.insert_dir(r"C:\m", vec![file("a.txt", 1)]);
     let shell = Arc::new(FakeShell::default());
     apply_to_fake_fs(&fs, &shell);
     let (view, cx) = setup(cx, Arc::clone(&fs), Arc::clone(&shell), r"C:\m");
     wait_until(cx, &view, "load", loaded(r"C:\m"));
-    click_menu_delete(&view, cx, Modifiers::none());
+    if hover {
+        right_click(&view, cx, Some(0));
+        let (popup, _) = level_popup(&view, cx, 0).unwrap();
+        let mut panel = VisualTestContext::from_window(popup, &cx.cx);
+        let at = panel.debug_bounds("menu-action-Delete").unwrap().center();
+        panel.simulate_mouse_move(at, None, Modifiers::none());
+        cx.executor().advance_clock(std::time::Duration::from_millis(300));
+        cx.run_until_parked();
+        assert!(level_popup(&view, cx, 1).is_some());
+        assert!(shell.ops().is_empty());
+        panel.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+        panel.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+        panel.run_until_parked();
+    } else {
+        click_menu_delete(&view, cx, Modifiers::none());
+    }
     wait_until(cx, &view, "recycled", |v| {
         v.running.count() == 0 && names(v).is_empty()
     });

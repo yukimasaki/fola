@@ -210,7 +210,7 @@ impl Explorer {
             return None;
         }
         // The clock only shifts date ranges, which aren't in the names.
-        NameWords::of(&Query::parse(&self.query, Clock::default()).text)
+        NameWords::of(&Query::parse(self.query_syntax(), Clock::default()).text)
     }
 
     /// What the search hits `hits`, named by their path below `root`, are decorated by.

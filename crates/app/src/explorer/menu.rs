@@ -907,6 +907,9 @@ pub(crate) struct ContextMenu {
     /// Closes the menu when its window stops being the active one, or moves.
     watch: Vec<gpui::Subscription>,
     pub(crate) entries: Vec<MenuEntry>,
+    /// Hovering Delete opens these choices on demand. They do not occupy
+    /// an extra slot in configured menus or change Delete's access key.
+    delete_choices: Vec<MenuEntry>,
     /// Open submenus: the parent row index at each level.
     open: Vec<usize>,
     /// Keyboard-highlighted row in the innermost level.
@@ -1149,6 +1152,7 @@ impl ContextMenu {
             popup_failed: false,
             watch: Vec::new(),
             entries,
+            delete_choices: Vec::new(),
             open: Vec::new(),
             highlighted: None,
             action: 0,
@@ -1283,6 +1287,12 @@ impl ContextMenu {
         for &ix in self.open.iter().take(level) {
             match entries.get(ix) {
                 Some(MenuEntry::Submenu { children, .. }) => entries = children,
+                Some(MenuEntry::Actions(items)) if items.iter().any(|item| {
+                    item.enabled && item.command == MenuCommand::Delete
+                }) => entries = &self.delete_choices,
+                Some(MenuEntry::Item(item)) if item.enabled && item.command == MenuCommand::Delete => {
+                    entries = &self.delete_choices;
+                }
                 _ => return &[],
             }
         }

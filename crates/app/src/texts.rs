@@ -166,6 +166,7 @@ mod tests {
                 let expected = if !matches!(
                     key.as_str(),
                     "profile.based"
+                        | "portable.separate"
                         | "settings.star_on_github"
                         | "settings.service_from_config"
                 ) {

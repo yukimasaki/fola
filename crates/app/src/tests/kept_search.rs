@@ -33,6 +33,9 @@ fn search(text: &str, scope: Scope, within: Option<&str>) -> SessionSearch {
     SessionSearch {
         text: text.to_owned(),
         scope,
+        method: Default::default(),
+        target: Default::default(),
+        regex_terms: Vec::new(),
         within: within.map(PathBuf::from),
     }
 }

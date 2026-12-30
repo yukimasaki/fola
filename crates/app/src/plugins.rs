@@ -6,6 +6,7 @@
 //! A disabled extension keeps all of its preferences, including custom key bindings.
 #[cfg(windows)]
 pub(crate) mod autoplay;
+pub(crate) mod background;
 pub(crate) mod cache;
 pub(crate) mod glass;
 pub(crate) mod picker;
@@ -64,8 +65,17 @@ impl Plugin {
         !s.disabled_plugins.iter().any(|id| id == self.id)
     }
 
+    // Keep the persisted switch intact when a profile travels between installations.
+    pub(crate) fn available_here(self) -> bool {
+        self.id != PICKER.id || !crate::paths::is_portable()
+    }
+
+    pub(crate) fn active_here(self, s: &Settings) -> bool {
+        self.available_here() && self.enabled(s)
+    }
+
     pub(crate) fn active(self, cx: &App) -> bool {
-        SettingsStore::try_global(cx).is_none_or(|store| self.enabled(&store.read(cx).settings))
+        self.available_here() && SettingsStore::try_global(cx).is_none_or(|store| self.enabled(&store.read(cx).settings))
     }
 
     pub(crate) fn set(self, s: &mut Settings, on: bool) {
@@ -100,6 +110,7 @@ pub(crate) fn migrate_display_switches(s: &mut Settings) {
     if !BACKGROUND.enabled(s) {
         s.background_anchor = Default::default();
         s.background_scale = 100;
+        s.background_transparent = false;
         BACKGROUND.set(s, true);
     }
     if !SCROLLBAR.enabled(s) {

@@ -215,6 +215,128 @@ fn multi_row_limits_height_and_reveals_active_tab(cx: &mut TestAppContext) {
     assert!(strip.contains(&bounds(cx, tab_part("tab", ix)).center()));
 }
 
+#[cfg(feature = "labs")]
+#[gpui::test]
+fn tab_lab_controls_preview_without_changing_shared_settings(cx: &mut TestAppContext) {
+    use crate::labs::tabs;
+    let (_ws, cx) = strip_with_tabs(cx, 4, 4, 1400.);
+    cx.simulate_resize(gpui::size(px(1400.), px(2400.)));
+    cx.dispatch_action(crate::workspace::OpenSettings);
+    settle(cx);
+    settings_category(cx, &t!("settings.page_tabs_windows"));
+    settle(cx);
+    assert!(cx.debug_bounds("active-tab-strength-slider").is_none());
+    assert!(cx.debug_bounds("reset active-tab-strength").is_none());
+    settings_category(cx, &t!("labs.page"));
+    settle(cx);
+    let original = serde_json::to_value(settings(cx)).unwrap();
+    click_drawn_with(cx,"lab-tabs",Modifiers::none());
+    settle(cx);
+    let bar = bounds(cx,"lab-tabs-active");
+    // The knob travels between points 9 px inside either end of this control.
+    let x = bar.left() + px(9.) + (bar.size.width - px(18.)) * 0.95;
+    cx.simulate_click(gpui::point(x,bar.center().y),Modifiers::none());
+    settle(cx);
+    cx.update(|_, cx| assert_eq!(tabs::active(cx).unwrap().tone().active, 95));
+    click_drawn_with(cx, "lab-save-a", Modifiers::none());
+    settle(cx);
+    cx.simulate_click(bar.center(), Modifiers::none());
+    settle(cx);
+    click_drawn_with(cx, "lab-save-b", Modifiers::none());
+    settle(cx);
+    cx.update(|_, cx| {
+        let state = tabs::current(cx);
+        assert_eq!(state.slots[0].unwrap().tone().active, 95);
+        assert_eq!(state.slots[1].unwrap().tone().active, 50);
+    });
+    let tab = bounds(cx, "tab-0");
+    click_drawn_with(cx, "lab-tab-glass", Modifiers::none());
+    settle(cx);
+    cx.update(|_, cx| {
+        let d = tabs::active(cx).unwrap();
+        assert!(d.use_glass);
+        assert_eq!(d.tone().active, 95);
+        assert_eq!(d.tone().shadow, 0);
+    });
+    assert_eq!(bounds(cx, "tab-0"), tab);
+    click_drawn_with(cx, "lab-save-c", Modifiers::none());
+    settle(cx);
+    click_drawn_with(cx, "lab-tab-glass", Modifiers::none());
+    settle(cx);
+    cx.update(|_, cx| {
+        assert_eq!(tabs::active(cx).unwrap().tone().active, 50);
+        assert!(tabs::current(cx).slots[2].unwrap().use_glass);
+    });
+    click_drawn_with(cx, "lab-use-a", Modifiers::none());
+    settle(cx);
+    click_drawn_with(cx, "lab-copy", Modifiers::none());
+    cx.update(|_, cx| {
+        let text = cx.read_from_clipboard().unwrap().text().unwrap();
+        let copy: tabs::Design = serde_json::from_str(&text).unwrap();
+        assert_eq!(copy.tone().active, 95);
+    });
+    assert_eq!(serde_json::to_value(settings(cx)).unwrap(),original);
+    click_drawn_with(cx,"lab-tabs",Modifiers::none());
+    settle(cx);
+    cx.update(|_,cx| {
+        assert!(tabs::active(cx).is_none());
+        assert_eq!(tabs::current(cx).draft.tone().active, 95);
+    });
+    click_drawn_with(cx, "lab-tabs", Modifiers::none());
+    settle(cx);
+    click_drawn_with(cx, "lab-restore", Modifiers::none());
+    settle(cx);
+    cx.update(|_, cx| {
+        assert!(tabs::active(cx).is_none());
+        assert_eq!(tabs::current(cx).draft, tabs::Design::default());
+        assert_eq!(tabs::current(cx).slots[0].unwrap().tone().active, 95);
+    });
+}
+
+#[cfg(feature = "labs")]
+#[gpui::test]
+fn tab_lab_reverses_lines_and_reveals_selection(cx: &mut TestAppContext) {
+    let (ws, cx) = strip_with_tabs(cx, 25, 24, 920.);
+    set_wrap(cx, true);
+    cx.update(|_, cx| {
+        crate::settings::SettingsStore::global(cx).update(cx, |s, cx| {
+            s.update(|st| { st.tab_rows = 3; st.top_ui.end_plus = false; },cx)
+        });
+    });
+    settle(cx);
+    let original = bounds(cx, "tab-0");
+    cx.update(|_, cx| crate::labs::tabs::edit(cx, |d| {
+        d.shape(crate::labs::tabs::Shape::Hanging);
+        d.reverse = true;
+        d.height = 38;
+        d.gap = 6;
+        d.row_gap = 7;
+    }));
+    settle(cx);
+    let first = bounds(cx, "tab-0");
+    assert_eq!(first.size.height, theme::scaled_px(38.));
+    assert_eq!(bounds(cx, "tab-1").top(), first.top());
+    assert_eq!(bounds(cx, "tab-1").left() - first.right(), theme::scaled_px(6.));
+    assert!(first.top() > bounds(cx, "tab-23").top());
+    for ix in [23, 8, 22, 0] {
+        ws.update_in(cx, |ws, window, cx| ws.activate(ix, window, cx));
+        settle(cx);
+        let tab = bounds(cx, tab_part("tab", ix));
+        let area = bounds(cx, if ix == 0 { "tab-strip" } else { "tab-strip-tabs" });
+        assert!(area.contains(&tab.center()), "{ix} {tab:?} {area:?}");
+        let plus = bounds(cx, "strip-new-tab");
+        assert!(bounds(cx, "tab-strip-tabs").contains(&plus.center()));
+        assert!(plus.right() < bounds(cx, "tab-strip-scrollbar").left());
+    }
+    open_more(&ws, cx, 24, 25);
+    settle(cx);
+    assert!(bounds(cx, "tab-strip-tabs").contains(&bounds(cx, "tab-24").center()));
+    ws.update_in(cx, |ws, window, cx| ws.close_tab(24, window, cx));
+    cx.update(|_, cx| crate::labs::tabs::change(cx, |s| s.enabled = false));
+    settle(cx);
+    assert_eq!(bounds(cx, "tab-0"), original);
+}
+
 #[gpui::test]
 fn multi_row_plus_stays_with_last_tab_across_resizes(cx: &mut TestAppContext) {
     let (ws, cx) = strip_with_names(cx, "night", 14, 14, 1400.);
@@ -553,6 +675,16 @@ fn top_tab_width_slider_and_reset(cx: &mut TestAppContext) {
             theme::scaled_px(f32::from(expected))
         );
     }
+    // At 320 px the wrapped tabs take another row. Scroll the settings pane so the
+    // width control and its reset button are both visible in this 700 px window.
+    let position = bounds(cx, "tab-design").center();
+    cx.simulate_event(gpui::ScrollEvent {
+        position,
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-180.))),
+        ..Default::default()
+    });
+    settle(cx);
+    assert!(bounds(cx, "reset top-tab-width").bottom() <= px(700.));
     click_drawn_with(cx, "reset top-tab-width", Modifiers::none());
     settle(cx);
     assert_eq!(settings(cx).top_tab_width, None);

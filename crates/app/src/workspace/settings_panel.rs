@@ -239,6 +239,7 @@ pub(crate) struct SettingsPanel {
     /// Keyboard shortcuts: search and the key being recorded.
     shortcuts: shortcuts::Page,
     backup: Option<backup::BackupNote>,
+    reveal_backup: Rc<Cell<bool>>,
     /// Open dropdown.
     dropdown: Option<rows::Dropdown>,
     /// Scroll position of a long dropdown list (fonts), so the open list can show the selection.
@@ -259,7 +260,10 @@ pub(crate) struct SettingsPanel {
     /// Whether a slider (the background's opacity, the default icon size) is being dragged.
     slider_drag: Rc<Cell<bool>>,
     background_scale_drag: Rc<Cell<bool>>,
+    background_tolerance_drag: Rc<Cell<bool>>,
     tab_width_drag: Rc<Cell<bool>>,
+    #[cfg(feature = "labs")]
+    tab_lab_drag: [Rc<Cell<bool>>; 13],
     hover_width_drag: [Rc<Cell<bool>>; 3],
     /// The details columns' labels while one is dragged or moved by key (#2229).
     column_moves: sorting::ColumnMoves,
@@ -1022,6 +1026,7 @@ impl SettingsPanel {
             switch_input,
             shortcuts,
             backup: None,
+            reveal_backup: Rc::default(),
             dropdown: None,
             list_scroll: UniformListScrollHandle::new(),
             list_scrollbar: ScrollbarDrag::default(),
@@ -1032,7 +1037,10 @@ impl SettingsPanel {
             backdrop: None,
             slider_drag: Rc::default(),
             background_scale_drag: Rc::default(),
+            background_tolerance_drag: Rc::default(),
             tab_width_drag: Rc::default(),
+            #[cfg(feature = "labs")]
+            tab_lab_drag: Default::default(),
             hover_width_drag: Default::default(),
             column_moves: sorting::ColumnMoves::default(),
             #[cfg(windows)]

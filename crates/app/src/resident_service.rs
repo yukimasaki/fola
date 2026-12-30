@@ -21,6 +21,7 @@ use crate::{api, instance, settings, update_quiet};
 pub(crate) fn quit_with_last_window(resident: bool, cx: &mut App) {
     cx.on_window_closed(move |cx, _| {
         let keep = resident
+            && !crate::paths::is_portable()
             && settings::SettingsStore::global(cx)
                 .read(cx)
                 .settings

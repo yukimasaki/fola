@@ -60,6 +60,9 @@ impl Explorer {
     /// A condition typed by hand and ended with a space becomes a token; the one still being
     /// typed (and anything mid composition) stays text.
     pub(super) fn take_typed_conditions(&mut self, cx: &mut Context<Self>) {
+        if self.search.method == super::scope::SearchMethod::Regex {
+            return;
+        }
         let input = self.filter_input.read(cx);
         let typed = input.committed_text();
         if typed != input.text() {

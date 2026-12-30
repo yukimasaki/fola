@@ -84,6 +84,8 @@ pub(crate) mod chosen;
 mod cloud;
 #[cfg(windows)]
 mod shared;
+#[cfg(windows)]
+pub(crate) use shared::protect as protect_cache;
 
 /// System icon pixel size (the grid shows them at 64 px, the list at 16).
 pub(crate) const SYSTEM_ICON_SIZE: u32 = 64;

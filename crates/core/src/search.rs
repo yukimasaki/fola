@@ -434,7 +434,7 @@ fn coordinator(
             c.handle(cmd);
             next = rx.try_recv().ok();
         }
-        c.tick(sink);
+        c.tick(sink, rx);
     }
 }
 
@@ -546,7 +546,7 @@ impl Coordinator {
         self.last_sent = None;
     }
 
-    fn tick(&mut self, sink: &SearchSink) {
+    fn tick(&mut self, sink: &SearchSink, rx: &flume::Receiver<Cmd>) {
         let (Some(a), Some(nucleo)) = (self.active.as_ref(), self.nucleo.as_mut()) else {
             return;
         };
@@ -556,7 +556,18 @@ impl Coordinator {
         let settled = !walking && !status.running;
         let due = self.last_sent.is_none_or(|t| t.elapsed() >= SEND_INTERVAL);
         if self.dirty && (due || settled) {
-            sink(snapshot(nucleo, a, &mut self.made, !settled));
+            // Walking a folder full of videos can yield millions of matches
+            // through the extension alone. Don't make a new keystroke wait
+            // for an obsolete pass. A coalesced Wake is not a new query.
+            let stale = || {
+                rx.is_disconnected()
+                    || rx.len() > usize::from(self.wake_pending.load(Ordering::Acquire))
+            };
+            let result = snapshot(nucleo, a, &mut self.made, !settled, &stale);
+            if stale() {
+                return;
+            }
+            sink(result);
             self.last_sent = Some(Instant::now());
             self.dirty = false;
         }
@@ -588,30 +599,71 @@ fn pattern_text(query: &Query) -> Cow<'_, str> {
     }
 }
 
-/// `hits` (in score order) with the exact matches of `text` first, then the others, and how many
-/// the others are.
-fn exact_first(hits: Vec<Arc<SearchHit>>, text: &str) -> (Vec<Arc<SearchHit>>, usize) {
+/// An exact hit may use the extension, but a similar one must match
+/// without it. Check before taking MAX_HITS so false matches cannot hide
+/// real ones. Paths keep their complete directory part.
+fn similar_hits(
+    nucleo: &Nucleo<Kept>,
+    a: &Active,
+    made: &mut HashMap<Kept, Arc<SearchHit>>,
+    stale: &impl Fn() -> bool,
+) -> (Vec<Arc<SearchHit>>, u32, usize) {
+    let snap = nucleo.snapshot();
+    let total = snap.matched_item_count();
+    let text = &a.query.text;
     let path = is_path_query(text);
-    let pattern = nucleo::pattern::Pattern::parse(
-        &exact_text(text),
-        CaseMatching::Ignore,
-        Normalization::Smart,
-    );
+    let parse =
+        |s: &str| nucleo::pattern::Pattern::parse(s, CaseMatching::Ignore, Normalization::Smart);
+    let exact = parse(&exact_text(text));
+    let fuzzy = parse(&fuzzy_text(text));
     let mut matcher = nucleo::Matcher::new(Config::DEFAULT.match_paths());
     let mut buf = Vec::new();
-    let (mut exact, similar): (Vec<_>, Vec<_>) = hits.into_iter().partition(|hit| {
+    let mut accepts = |pattern: &nucleo::pattern::Pattern, name: &str| {
         if path {
             pattern
-                .score(nucleo::Utf32Str::new(&hit.rel, &mut buf), &mut matcher)
+                .score(nucleo::Utf32Str::new(name, &mut buf), &mut matcher)
                 .is_some()
         } else {
-            // A name with every term in its pinyin is an exact match too (#217).
-            crate::pinyin::name_score(&pattern, &hit.entry.name, &mut matcher, &mut buf).is_some()
+            crate::pinyin::name_score(pattern, name, &mut matcher, &mut buf).is_some()
         }
+    };
+    let mut visited = 0_u32;
+    let kept = snap.matched_items(0..total).map_while(|item| {
+        if visited.is_multiple_of(256) && stale() {
+            return None;
+        }
+        visited += 1;
+        Some(*item.data)
     });
+    let mut as_typed = Vec::new();
+    let hits = a.found.take_hits(kept, made, |hit| {
+        let name = &*hit.entry.name;
+        let full = if path { &*hit.rel } else { name };
+        let typed = accepts(&exact, full);
+        if !typed {
+            let stem = crate::index_query::similar_name(name, hit.entry.is_dir_like());
+            let suffix = name.len() - stem.len();
+            if suffix > 0 && !accepts(&fuzzy, &full[..full.len() - suffix]) {
+                return false;
+            }
+        }
+        as_typed.push(typed);
+        true
+    });
+    // Like the ordinary pass, estimate the number beyond the visible window.
+    let estimate = total - visited + u32::try_from(hits.len()).unwrap_or(0);
+    let mut exact = Vec::new();
+    let mut similar = Vec::new();
+    for (hit, typed) in hits.into_iter().zip(as_typed) {
+        if typed {
+            exact.push(hit);
+        } else {
+            similar.push(hit);
+        }
+    }
     let count = similar.len();
     exact.extend(similar);
-    (exact, count)
+    (exact, estimate, count)
 }
 
 fn reparse(nucleo: &mut Nucleo<Kept>, query: &str, append: bool) {
@@ -644,13 +696,16 @@ fn snapshot(
     a: &Active,
     made: &mut HashMap<Kept, Arc<SearchHit>>,
     searching: bool,
+    stale: &impl Fn() -> bool,
 ) -> SearchResults {
     let snap = nucleo.snapshot();
     // Blank query: nucleo would match everything; show nothing instead. Filters alone list what
     // passed them.
-    let (hits, matched) = if a.query.is_empty() {
+    let (hits, matched, similar) = if a.query.is_empty() {
         made.clear();
-        (Vec::new(), 0)
+        (Vec::new(), 0, 0)
+    } else if a.query.names == NameMatch::Similar && !a.query.text.trim().is_empty() {
+        similar_hits(nucleo, a, made, stale)
     } else {
         let mut matched = snap.matched_item_count();
         let spelled = a.walk.progress.spelled.load(Ordering::Relaxed);
@@ -683,13 +738,7 @@ fn snapshot(
         if a.query.text.trim().is_empty() && a.query.content_needle().is_none() {
             hits.sort_by_key(|h| std::cmp::Reverse(h.entry.modified));
         }
-        (hits, matched)
-    };
-    let similar_wanted = a.query.names == NameMatch::Similar && !a.query.text.trim().is_empty();
-    let (hits, similar) = if similar_wanted {
-        exact_first(hits, &a.query.text)
-    } else {
-        (hits, 0)
+        (hits, matched, 0)
     };
     let p = &a.walk.progress;
     SearchResults {
@@ -1565,6 +1614,34 @@ mod tests {
             (rels(&r), r.similar),
             (vec![r"tools\validrive.exe".to_owned()], 1)
         );
+    }
+
+    #[test]
+    #[cfg_attr(not(windows), ignore = "written with Windows paths")]
+    fn flutto_walk_checks_the_stem_before_limiting_hits() {
+        let fs = FakeFs::new();
+        let mut entries = (0..=MAX_HITS)
+            .map(|i| file(&format!("MVG{i}.mp4")))
+            .collect::<Vec<_>>();
+        entries.push(file("My-Very-long-Presentation.mp4"));
+        entries.push(file("MVP.mov"));
+        fs.insert_dir(r"C:\v", entries);
+        let (sink, rx) = collect();
+        let svc = SearchService::new(fs as Arc<dyn Fs>, sink);
+        let q = Query {
+            names: NameMatch::Similar,
+            ..Query::parse("MVP", Clock::default())
+        };
+        let g = svc.start_parsed(PathBuf::from(r"C:\v"), false, q);
+        let result = settle(&rx, g);
+        assert_eq!(rels(&result), ["MVP.mov", "My-Very-long-Presentation.mp4"]);
+        assert_eq!((result.similar, result.matched), (1, 2));
+        let mut q = Query::parse("type:video", Clock::default());
+        q.expression = Some(crate::index_query::NameRegex::compile(r"^MVG[0-2]\.mp4$"));
+        let result = settle(&rx, svc.set_parsed(q.clone()));
+        assert_eq!((result.similar, result.matched), (0, 3));
+        q.expression = Some(crate::index_query::NameRegex::compile(r"^MVP\.mov$"));
+        assert_eq!(rels(&settle(&rx, svc.set_parsed(q))), ["MVP.mov"]);
     }
 
     /// #1648: names with a full-width mark or an emoji that end with the text typed are exact

@@ -64,7 +64,7 @@ fn invalid() -> io::Error {
     io::Error::other("thumbnail cache unavailable")
 }
 
-fn protect(input: &[u8], seal: bool) -> Result<Zeroizing<Vec<u8>>> {
+pub(crate) fn protect(input: &[u8], seal: bool) -> Result<Zeroizing<Vec<u8>>> {
     let src = CRYPT_INTEGER_BLOB {
         cbData: input.len().try_into().map_err(io::Error::other)?,
         pbData: input.as_ptr().cast_mut(),

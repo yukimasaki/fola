@@ -384,11 +384,12 @@ impl Explorer {
     /// No name and no filters to search for (blank, or `content:""` still being typed).
     pub(crate) fn nothing_to_search(&self) -> bool {
         // The clock only shifts date ranges, which doesn't change whether there are any.
-        Query::parse(&self.query, Clock::default()).is_empty()
+        self.search.expression.is_none()
+            && Query::parse(self.query_syntax(), Clock::default()).is_empty()
     }
 
     pub(super) fn is_filtering(&self) -> bool {
-        !self.search.mode && !self.query.trim().is_empty()
+        !self.search.mode && (!self.query.trim().is_empty() || self.search.expression.is_some())
     }
 
     pub(super) fn ensure_filtered(&mut self, cx: &mut Context<Self>) {
@@ -404,8 +405,18 @@ impl Explorer {
         {
             return;
         }
+        if self.invalid_expression() {
+            self.filter.clear();
+            self.filter.result = Some(Filtered::new(
+                key,
+                &self.filter_query(),
+                arke_core::filter::NameHits::default(),
+            ));
+            self.drop_filtered_out();
+            return;
+        }
         let entries = Arc::clone(&model.entries);
-        if let Some((q, cancel)) = self.labs_job() {
+        if let Some((q, cancel)) = self.labs_job(cx) {
             let root = model.path.clone();
             self.filter.content = None;
             self.filter.inflight = Some(key.clone());
@@ -417,14 +428,15 @@ impl Explorer {
                         .timer(std::time::Duration::from_millis(100))
                         .await;
                 }
-                let Some(filtered) = q.run(move |q| q.filter(&root, &entries)).await else {
+                let Some((query, filtered)) = q.run(move |q| q.filter(&root, &entries)).await
+                else {
                     return;
                 };
                 let _ = this.update(cx, |this, cx| {
                     crate::labs::perf::end("filter", start);
                     this.filter.inflight = None;
                     if this.is_filtering() && this.filter_key(cx).as_ref() == Some(&key) {
-                        this.filter.result = Some(Filtered::labs(key, filtered));
+                        this.filter.result = Some(Filtered::new(key, &query, filtered));
                         this.drop_filtered_out();
                         this.resolve_cursor();
                         cx.notify();
@@ -434,7 +446,7 @@ impl Explorer {
             }));
             return;
         }
-        let mut query = Query::parse(&self.query, crate::platform::sys::clock());
+        let mut query = self.filter_query();
         let among = self.tagged_here(&mut query, cx);
         if query.content_needle().is_some() {
             self.start_content_filter(key, entries, query, among, cx);
@@ -501,10 +513,15 @@ impl Explorer {
                     self.query = query;
                     self.panel.strip_open = false;
                     self.panel.menu = None;
+                    self.panel.extra = None;
+                    self.panel.presets.editor = None;
                     self.on_query_changed(cx);
                 }
             }
             InputEvent::Confirm => {
+                if self.invalid_expression() {
+                    return;
+                }
                 // In the empty box: into the search panel, so the scope and filters are reached
                 // without Tab stopping there (#795).
                 if self.query.is_empty() && self.filter_input.read(cx).text().is_empty() {
@@ -539,6 +556,17 @@ impl Explorer {
                 }
             }
             InputEvent::Cancel => {
+                // Mouse-opened panels can leave the keyboard in the input.
+                // The first Esc then means the same as Esc in the panel.
+                if !self.panel.dismissed
+                    && (self.panel.strip_open
+                        || (self.query.is_empty()
+                            && (!self.search.method.is_normal() || !self.search.target.is_all())))
+                {
+                    self.panel.dismiss();
+                    cx.notify();
+                    return;
+                }
                 // The search box in the path box (tabs in the title bar): Esc empties it first and
                 // keeps it, as a query keeps it there; Esc in the empty box brings the path back.
                 if self.display.search_in_path && self.search_held() {
@@ -554,6 +582,8 @@ impl Explorer {
     }
 
     pub(super) fn on_query_changed(&mut self, cx: &mut Context<Self>) {
+        self.refresh_expression(cx);
+        self.remember_filters(cx);
         // Typed over a search that waited for its folder: this is the one now.
         self.search.kept = None;
         // The first character: the scope chosen with the box empty starts searching (#795).
@@ -566,7 +596,7 @@ impl Explorer {
             return;
         }
         if self.search.mode {
-            self.update_search(cx);
+            self.search_after_edit(cx);
         } else {
             self.similar.unfocus();
             self.ensure_filtered(cx);
@@ -583,6 +613,7 @@ impl Explorer {
             self.filter_input
                 .update(cx, |input, cx| input.set_text("", cx));
         }
+        self.reset_search_options();
         self.query.clear();
         self.filter_terms.clear();
         self.search.kept = None;
@@ -704,6 +735,7 @@ impl Explorer {
 
     pub(super) fn focus_filter_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.panel.dismissed = false;
+        self.inherit_filters(cx);
         self.filter_input.update(cx, TextInput::select_all_text);
         let focus = self.filter_input.read(cx).focus_handle(cx);
         window.focus(&focus, cx);

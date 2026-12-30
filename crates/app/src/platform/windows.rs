@@ -4301,12 +4301,7 @@ pub(crate) fn update_jump_list(
         .then(crate::plugins::profiles::snapshot)
         .and_then(Result::ok)
         .into_iter()
-        .flat_map(|c| c.items)
-        .filter(|p| {
-            !p.name.trim().is_empty()
-                && (p.id == "main"
-                    || (p.id.len() == 32 && p.id.bytes().all(|b| b.is_ascii_hexdigit())))
-        })
+        .flat_map(|c| c.jump_profiles(crate::paths::profile_id()))
         .map(|p| {
             (
                 p.name,

@@ -249,15 +249,16 @@ rest [
     field!(Operations, 19, 8, rating_plugin, null, Rating),
 ]
 extensions [
-    // Append only: (1, Preview, new_option, false, Bool),
+    // Append new IDs only.
     // Freeze its default, domain and category in the schema compatibility test.
+    (1, Tabs, active_tab_strength, 75, Num(7, 0, 100)),
 ]
 local_only [
     version, pinned, favorite_groups, favorite_files, favorites, quick_access_seen,
     recycle_pinned, history_files, history_file_times, history_tabs, history_policy, masking,
     history_limit, picker_places, picker_exclude, disabled_plugins, confirm_organize,
     jump_explorer, top_ui, new_tab_folder, external_preview, external_preview_switch,
-    search_default, global_search, search_skip_build_dirs, search_history, remember_folders,
+    search_default, search_filters, global_search, search_skip_build_dirs, search_history, remember_folders,
     remember_commands, home_recent_files, home_hidden, home_folded, search_network,
     search_network_auto, search_network_excluded, search_skipped_drives, search_excluded,
     search_defaults_added_back, net_places_removed, remote_places, insecure_http, dav_redirects,
@@ -265,6 +266,7 @@ local_only [
     hidden_sections, hidden_places, place_order, sidebar_order, sidebar_foot, pane_bar_order,
     pane_bar_hidden, nav_hidden, nav_sidebar_top, nav_pane_bar, layout_tip_seen, font,
     font_fallback, font_weight, text_size, background_image, background_opacity,
+    background_transparent, background_tolerance, background_edges,
     background_anchor, background_scale, ui_scale, sidebar_width, sidebar_split, show_hidden,
     marker_modes, folder_hidden, child_sorts, start_location, start_folder, start_workspace,
     show_extensions, network_thumbnails, tags, remember_folder_views, keep_running,
@@ -290,3 +292,44 @@ pub(super) static EXAMPLE: &[Field] = &[
     field!(Preview, 0, 2, video_volume, 75, Num(7, 0, 100)),
     field!(Preview, 0, 3, video_muted, false, Bool),
 ];
+
+#[test]
+fn profile_fields_cover_shared_options() {
+    // These behavior switches have no corresponding profile backup section.
+    // Adding a shared setting requires a choice here or in the archive helper.
+    let behavior = [
+        "one_tab_per_folder",
+        "single_window",
+        "swipe_nav",
+        "new_tab",
+        "last_tab",
+        "nav_scope",
+        "double_click_closes_tab",
+        "point_to_select",
+        "double_click_up",
+        "single_click",
+        "archives_as_folders",
+        "expand_more_options",
+        "copy_path_style",
+    ];
+    let fields = include_str!("../../plugins/profiles/Archive.cs")
+        .split_once("static string[] fields =")
+        .unwrap()
+        .1
+        .split_once("};")
+        .unwrap()
+        .0
+        .split('"')
+        .skip(1)
+        .step_by(2)
+        .flat_map(str::split_whitespace)
+        .collect::<std::collections::HashSet<_>>();
+    for field in FIELDS.iter().chain(EXTENSIONS) {
+        let key = field.name.split('.').next().unwrap();
+        assert!(
+            fields.contains(key) || behavior.contains(&key),
+            "classify {key} for profile backups"
+        );
+    }
+    assert!(fields.contains("picker_places"));
+}

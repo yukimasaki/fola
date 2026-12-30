@@ -654,6 +654,9 @@ impl Workspace {
         // Mode priority: ARKE_THEME (for screenshots and tests), then settings, then system.
         apply_theme(window, cx);
         crate::window_place::follow_scale(window, cx);
+        if crate::paths::is_portable() {
+            window.on_window_should_close(cx, |_, cx| !crate::finish_first::hold_last(cx));
+        }
         let appearance =
             cx.observe_window_appearance(window, move |this: &mut Self, window, cx| {
                 this.sync_look(window, cx);
@@ -863,6 +866,7 @@ impl Workspace {
         let redraw = {
             let mut watches = redraw;
             watches.push(cx.observe_global::<crate::tab_transfer::tuning::Tuning>(|_,cx|cx.notify()));
+            watches.push(cx.observe_global::<crate::labs::tabs::Lab>(|_, cx| cx.notify()));
             watches
         };
         let sidebar_events = cx.subscribe_in(&sidebar, window, Self::on_sidebar_event);

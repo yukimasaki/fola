@@ -759,6 +759,8 @@ pub(in crate::workspace) struct SidebarMenu {
     has_keys: bool,
     /// The row the arrow keys are on.
     pub(super) highlighted: Option<usize>,
+    /// Only profile switches move. Common commands below them stay in the popup.
+    profiles: Option<(usize, gpui::ScrollHandle)>,
     /// The letter that picks each row (#795), and whether the underlines are drawn.
     access: Vec<Option<Access>>,
     pub(super) cues: Cues,
@@ -773,6 +775,16 @@ pub(in crate::workspace) struct SidebarMenu {
     pub(super) close_source: Option<u64>,
     over_close_menu: bool,
     leave_close_menu: Option<gpui::Task<()>>,
+}
+
+impl SidebarMenu {
+    fn highlight_key(&mut self, index: usize) {
+        self.highlighted = Some(index);
+        if let Some((count, scroll)) = &self.profiles {
+            // End selects the last command and also brings the last profile into view.
+            scroll.scroll_to_item(index.min(count.saturating_sub(1)));
+        }
+    }
 }
 
 /// How far (physical pixels) the pointer may drift from where a menu opened and still count as
@@ -831,6 +843,7 @@ impl Workspace {
                 }),
             ));
         }
+        let switches = items.len();
         items.push(row(
             t!("profile.guest_mode"),
             SidebarAction::Profile(P::Guest),
@@ -849,6 +862,9 @@ impl Workspace {
             ));
         }
         self.open_sidebar_menu(position, items, cx);
+        if switches > 0 && let Some(menu) = self.menu.as_mut() {
+            menu.profiles = Some((switches, gpui::ScrollHandle::new()));
+        }
     }
 
     /// The menu of a favorite in the sidebar, on a tile or in the list.
@@ -1182,6 +1198,7 @@ impl Workspace {
             focus: cx.focus_handle(),
             has_keys: false,
             highlighted: None,
+            profiles: None,
             hover_wait: None,
             at: (i32::MIN, i32::MIN),
             pointer_moved: false,
@@ -1378,7 +1395,7 @@ impl Workspace {
         if count == 0 {
             return;
         }
-        menu.highlighted = Some(match (menu.highlighted, forward) {
+        menu.highlight_key(match (menu.highlighted, forward) {
             (None, true) => 0,
             (None, false) => count - 1,
             (Some(ix), true) => (ix + 1) % count,
@@ -1395,7 +1412,7 @@ impl Workspace {
         let Some(end) = menu.items.len().checked_sub(1) else {
             return;
         };
-        menu.highlighted = Some(if last { end } else { 0 });
+        menu.highlight_key(if last { end } else { 0 });
         cx.notify();
     }
 
@@ -1861,6 +1878,23 @@ impl Workspace {
                     ))
                     .into_any_element(),
             );
+        }
+        if let Some((count, scroll)) = &menu.profiles {
+            // Switch rows form the first uninterrupted group. Keep the separator
+            // outside the viewport along with the common actions and outer padding.
+            let footer = rows.split_off(*count);
+            let row_h = theme::h_ctl_sm() + theme::s_4();
+            let fixed = row_h * (menu.items.len() - *count) as f32
+                + theme::s_4() * 4. + px(1.);
+            let list = div()
+                .id("profile-switch-list")
+                .debug_selector(|| "profile-switch-list".to_owned())
+                .max_h((max_h - fixed).max(row_h))
+                .overflow_y_scroll()
+                .track_scroll(scroll)
+                .children(rows);
+            rows = vec![list.into_any_element()];
+            rows.extend(footer);
         }
         Some(
             div()

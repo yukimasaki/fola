@@ -35,6 +35,7 @@ pub(crate) fn follow_drive_removals(cx: &mut App, services: &Services) {
     cx.spawn(async move |cx| {
         while let Ok(event) = events.recv_async().await {
             match event {
+                platform::DriveEvent::PortableEject => cx.update(crate::finish_first::eject),
                 platform::DriveEvent::Leaving(drive) => {
                     cx.update(|cx| {
                         explorer::sizes::drive_leaving(&drive, cx);
@@ -284,7 +285,7 @@ pub(crate) fn follow_win_e_hook(
     // `ARKE_WIN_E_HOOK` acts as if Windows sent Win+E straight to File Explorer, so the hook can be
     // checked end to end on a PC without that (live checks also set `ARKE_NO_FOLDER_HANDLER`).
     let forced = std::env::var_os("ARKE_WIN_E_HOOK").is_some();
-    if !forced && !platform::takeover::registration_allowed() {
+    if paths::is_portable() || (!forced && !platform::takeover::registration_allowed()) {
         return;
     }
     let (tx, rx) = flume::bounded::<()>(4);

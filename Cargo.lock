@@ -336,7 +336,7 @@ dependencies = [
 
 [[package]]
 name = "arke-app"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "accesskit",
  "arke-core",
@@ -416,6 +416,7 @@ dependencies = [
  "parking_lot",
  "percent-encoding",
  "rayon-core",
+ "regex",
  "rust-i18n",
  "ruzstd",
  "serde",
@@ -444,7 +445,7 @@ dependencies = [
 
 [[package]]
 name = "arke-indexd"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "arke-core",
  "env_logger",

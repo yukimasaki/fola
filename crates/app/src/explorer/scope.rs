@@ -37,7 +37,8 @@ use gpui::{
 };
 use rust_i18n::t;
 
-use super::filters::PanelGeometry;
+use super::filters::{Measured, PanelGeometry, measure};
+use super::search_presets::{ExtraMenu, Presets};
 use super::search_select::Fresh;
 use super::{Explorer, ExplorerEvent};
 use crate::a11y::A11yExt as _;
@@ -99,6 +100,11 @@ pub(crate) fn bind_keys(cx: &mut App) {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PanelItem {
     Scope(Scope),
+    Target,
+    Method(SearchMethod),
+    Presets,
+    Save,
+    Inherit,
     /// "This PC": live updates (background service).
     IndexService,
     /// "This PC": rebuild the index.
@@ -113,6 +119,10 @@ pub(crate) enum PanelItem {
 pub(super) struct SearchPanel {
     /// Filter whose menu is open in the panel.
     pub(super) menu: Option<Facet>,
+    pub(super) extra: Option<ExtraMenu>,
+    pub(super) presets: Presets,
+    scroll: gpui::ScrollHandle,
+    drag: crate::scrollbar::ScrollbarDrag,
     /// Highlighted row of that menu.
     pub(super) menu_cursor: usize,
     /// Whether that row is lit: only once a key moved it or the menu was opened with the keys.
@@ -136,6 +146,10 @@ impl SearchPanel {
     pub(super) fn new(focus: FocusHandle) -> Self {
         Self {
             menu: None,
+            extra: None,
+            presets: Presets::default(),
+            scroll: gpui::ScrollHandle::new(),
+            drag: crate::scrollbar::ScrollbarDrag::default(),
             menu_cursor: 0,
             menu_keys: false,
             focus,
@@ -151,11 +165,31 @@ impl SearchPanel {
         self.dismissed = false;
         self.strip_open = true;
         self.menu = None;
+        self.extra = None;
+        self.presets.editor = None;
         self.cursor = at;
+        self.scroll.scroll_to_item(0);
+    }
+
+    fn reveal_cursor(&self) {
+        self.scroll.scroll_to_item(match self.cursor {
+            PanelItem::Scope(_)
+            | PanelItem::Target
+            | PanelItem::IndexService
+            | PanelItem::IndexRebuild => 0,
+            PanelItem::Method(_) => 1,
+            PanelItem::Contents => 2,
+            PanelItem::ClearFilters | PanelItem::Filter(_) => 3,
+            PanelItem::Presets | PanelItem::Save | PanelItem::Inherit => 4,
+        });
     }
 
     /// Esc: closed until the box is focused again or Alt+Down.
-    const fn dismiss(&mut self) {
+    pub(super) fn dismiss(&mut self) {
+        self.menu = None;
+        self.extra = None;
+        self.presets.editor = None;
+        self.presets.error = None;
         self.dismissed = true;
         self.strip_open = false;
     }
@@ -229,6 +263,76 @@ pub(crate) enum Scope {
     Here,
     Subfolders,
     Computer,
+}
+
+/// Search options belong to a single pane's active search.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum SearchMethod {
+    Similar,
+    Regex,
+    #[default]
+    #[serde(other)]
+    Normal,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum PcTarget {
+    Local,
+    Network,
+    #[default]
+    #[serde(other)]
+    All,
+}
+
+impl SearchMethod {
+    const ALL: [Self; 3] = [Self::Normal, Self::Similar, Self::Regex];
+    pub(crate) fn label(self) -> Cow<'static, str> {
+        match self {
+            Self::Normal => t!("filter.method_normal"),
+            Self::Similar => t!("filter.method_similar"),
+            Self::Regex => t!("filter.method_regex"),
+        }
+    }
+
+    pub(super) fn chip(self) -> Option<Cow<'static, str>> {
+        match self {
+            Self::Normal => None,
+            Self::Similar => Some(t!("filter.similar_chip")),
+            Self::Regex => Some(Cow::Borrowed(".*")),
+        }
+    }
+
+    pub(crate) const fn is_normal(&self) -> bool {
+        matches!(self, Self::Normal)
+    }
+}
+
+impl PcTarget {
+    pub(super) fn label(self) -> Cow<'static, str> {
+        match self {
+            Self::All => t!("scope.target_all"),
+            Self::Local => t!("scope.target_local"),
+            Self::Network => t!("scope.target_network"),
+        }
+    }
+
+    fn scope_label(self) -> Cow<'static, str> {
+        match self {
+            Self::All => Scope::Computer.label(),
+            Self::Local => t!("scope.pc_local"),
+            Self::Network => t!("scope.pc_network"),
+        }
+    }
+
+    pub(crate) const fn is_all(&self) -> bool {
+        matches!(self, Self::All)
+    }
+
+    pub(crate) fn includes(self, path: &Path) -> bool {
+        self == Self::All || (self == Self::Network) == crate::global_search::is_network_path(path)
+    }
 }
 
 impl Scope {
@@ -524,7 +628,9 @@ impl Explorer {
 
     /// Keyboard stops of the panel, row by row, as drawn.
     pub(crate) fn panel_rows(&self, cx: &App) -> Vec<Vec<PanelItem>> {
-        let mut rows = vec![Scope::ALL.map(PanelItem::Scope).to_vec()];
+        let mut locations = Scope::ALL.map(PanelItem::Scope).to_vec();
+        locations.push(PanelItem::Target);
+        let mut rows = vec![locations];
         if self.scope() == Scope::Computer {
             let (service, rebuild) = index_control_state(cx);
             let controls: Vec<PanelItem> = [
@@ -538,20 +644,24 @@ impl Explorer {
                 rows.push(controls);
             }
         }
-        let mut filters: Vec<PanelItem> = super::filters::FACETS.map(PanelItem::Filter).to_vec();
-        if self.any_filter() {
-            filters.push(PanelItem::ClearFilters);
-        }
-        rows.push(filters);
+        rows.push(SearchMethod::ALL.map(PanelItem::Method).to_vec());
         rows.push(vec![PanelItem::Contents]);
-        {
-            let labs: Vec<_> = super::filters::labs::enabled()
-                .map(PanelItem::Filter)
-                .collect();
-            if !labs.is_empty() {
-                rows.push(labs);
-            }
+        if self.any_filter() {
+            rows.push(vec![PanelItem::ClearFilters]);
         }
+        let geometry = self.panel.geometry.borrow();
+        if geometry.rows.is_empty() {
+            rows.push(super::filters::facets().map(PanelItem::Filter).collect());
+        } else {
+            rows.extend(
+                geometry
+                    .rows
+                    .iter()
+                    .map(|row| row.iter().copied().map(PanelItem::Filter).collect()),
+            );
+        }
+        rows.push(vec![PanelItem::Presets, PanelItem::Save]);
+        rows.push(vec![PanelItem::Inherit]);
         rows
     }
 
@@ -578,12 +688,32 @@ impl Explorer {
     /// Back to the box, the panel staying open.
     fn panel_to_box(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.panel.menu = None;
+        self.panel.extra = None;
         self.keep_filter_focus(window, cx);
     }
 
     fn panel_move(&mut self, mv: Move, window: &mut Window, cx: &mut Context<Self>) {
+        if self.panel.presets.editor.is_some() {
+            return;
+        }
+        if let Some(menu) = self.panel.extra {
+            let count = self.extra_count(menu, cx).max(1);
+            self.panel.menu_keys = true;
+            match mv {
+                Move::Up => self.panel.menu_cursor = (self.panel.menu_cursor + count - 1) % count,
+                Move::Down => self.panel.menu_cursor = (self.panel.menu_cursor + 1) % count,
+                Move::Home => self.panel.menu_cursor = 0,
+                Move::End => self.panel.menu_cursor = count - 1,
+                _ => {
+                    self.panel.extra = None;
+                    self.panel_move(mv, window, cx);
+                }
+            }
+            cx.notify();
+            return;
+        }
         if let Some(facet) = self.panel.menu {
-            let count = self.menu_choices(facet).len().max(1);
+            let count = self.menu_choices(facet, cx).len().max(1);
             self.panel.menu_keys = true;
             match mv {
                 Move::Up => self.panel.menu_cursor = (self.panel.menu_cursor + count - 1) % count,
@@ -630,19 +760,37 @@ impl Explorer {
             return;
         };
         match (next, mv) {
+            (PanelItem::Target, Move::End) => {
+                self.panel.cursor = PanelItem::Scope(Scope::Computer);
+                self.set_scope(Scope::Computer, cx);
+            }
             // Scopes are radio buttons: Left, Right, Home and End select.
             (PanelItem::Scope(scope), Move::Left | Move::Right | Move::Home | Move::End) => {
                 self.panel.cursor = next;
                 self.set_scope(scope, cx);
             }
+            (PanelItem::Method(method), Move::Left | Move::Right | Move::Home | Move::End) => {
+                self.panel.cursor = next;
+                self.set_search_method(method, cx);
+            }
+            (PanelItem::Method(_), _) => self.panel.cursor = PanelItem::Method(self.search.method),
             // Coming into the scope row from another row: the selected one.
             (PanelItem::Scope(_), _) => self.panel.cursor = PanelItem::Scope(self.scope()),
             _ => self.panel.cursor = next,
         }
+        self.panel.reveal_cursor();
         cx.notify();
     }
 
     fn panel_activate(&mut self, _: &PanelActivate, window: &mut Window, cx: &mut Context<Self>) {
+        if self.panel.presets.editor.is_some() {
+            self.finish_preset(true, window, cx);
+            return;
+        }
+        if self.panel.extra.is_some() {
+            self.pick_extra(self.panel.menu_cursor, window, cx);
+            return;
+        }
         if let Some(facet) = self.panel.menu {
             let ix = self.panel.menu_cursor;
             self.pick_menu_choice(facet, ix, window, cx);
@@ -651,6 +799,11 @@ impl Explorer {
         let rows = self.panel_rows(cx);
         match self.panel_at(&rows) {
             PanelItem::Scope(scope) => self.set_scope(scope, cx),
+            PanelItem::Target => self.toggle_extra(ExtraMenu::Target, true, window, cx),
+            PanelItem::Method(method) => self.set_search_method(method, cx),
+            PanelItem::Presets => self.toggle_extra(ExtraMenu::Presets, true, window, cx),
+            PanelItem::Save => self.save_filters(window, cx),
+            PanelItem::Inherit => self.toggle_inherit(cx),
             PanelItem::Filter(facet) => self.toggle_filter_menu(facet, true, window, cx),
             PanelItem::ClearFilters => {
                 self.clear_filters(window, cx);
@@ -680,7 +833,11 @@ impl Explorer {
 
     /// Esc: closes the open menu, else the panel (back to the box, which keeps its text).
     fn panel_close(&mut self, _: &PanelClose, window: &mut Window, cx: &mut Context<Self>) {
-        if self.panel.menu.take().is_some() {
+        if self.panel.presets.editor.is_some() {
+            self.finish_preset(false, window, cx);
+            return;
+        }
+        if self.panel.menu.take().is_some() || self.panel.extra.take().is_some() {
             cx.notify();
             return;
         }
@@ -691,6 +848,8 @@ impl Explorer {
     /// Delete on a filter removes it.
     fn panel_clear(&mut self, _: &PanelClear, window: &mut Window, cx: &mut Context<Self>) {
         if self.panel.menu.is_none()
+            && self.panel.extra.is_none()
+            && self.panel.presets.editor.is_none()
             && let PanelItem::Filter(facet) = self.panel.cursor
         {
             self.set_facet(facet, None, window, cx);
@@ -704,6 +863,9 @@ impl Explorer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.panel.presets.editor.is_some() {
+            return;
+        }
         let keys = &event.keystroke;
         if keys.modifiers.control || keys.modifiers.alt || keys.modifiers.platform {
             return;
@@ -720,6 +882,7 @@ impl Explorer {
         });
         self.query = arke_core::index_query::join_conditions(&self.filter_terms, &typed);
         self.panel.menu = None;
+        self.panel.extra = None;
         self.panel.strip_open = false;
         self.on_query_changed(cx);
         self.keep_filter_focus(window, cx);
@@ -761,7 +924,7 @@ impl Explorer {
     /// Query "this PC" in the background and swap in results when they arrive (dropped if the text
     /// or scope changed meanwhile). Old results stay until then to avoid flicker.
     pub(super) fn labs_search(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some((q, cancel)) = self.labs_job() else {
+        let Some((q, cancel)) = self.labs_job(cx) else {
             return false;
         };
         self.search.service.stop();
@@ -772,13 +935,15 @@ impl Explorer {
             .search
             .within
             .clone()
-            .or_else(|| self.current_path().map(|p| p.to_owned()))
+            .or_else(|| self.current_path().map(ToOwned::to_owned))
         {
             path
         } else {
             return false;
         };
-        self.pc_query.cancel();
+        self.search.tagged = None;
+        self.search.metadata_tag_revision = self.tags_revision(cx);
+        self.pc_query.close();
         let serial = self.pc_query.serial;
         let generation = self.search.service.current_gen();
         let hidden = self.display.show_hidden;
@@ -825,7 +990,7 @@ impl Explorer {
             Ask::Typed => Fresh::Query,
             Ask::Changed => Fresh::Changed,
         };
-        if self.search_tagged(why, cx) || self.labs_search(cx) {
+        if self.labs_search(cx) || self.search_tagged(why, cx) {
             return;
         }
         self.watch_global(cx);
@@ -833,13 +998,15 @@ impl Explorer {
         self.pc_query.cancel();
         let serial = self.pc_query.serial;
         // The index has names only: `content:` is left out (the result area says so).
-        let query = iq::without_content(&self.query).trim().to_string();
+        let mut query = self.filter_query();
+        query.content = None;
+        query.best = iq::BestBy::from(self.search.sort);
         // Before the query looks at an index: what is recorded from here on is told.
         let back = self
             .pc_query
             .open
             .as_ref()
-            .map_or_default(|open| open.search.begin(&query, crate::platform::sys::clock()));
+            .map_or_default(|open| open.search.begin_parsed(query.clone()));
         if !back.is_empty() {
             self.search
                 .gone
@@ -851,10 +1018,10 @@ impl Explorer {
             || (ask == Ask::Changed && self.search.results.as_ref().is_some_and(|r| r.similar > 0));
         let global = GlobalSearch::global(cx).filter(|_| !query.is_empty());
         let on = global.as_ref().is_some_and(|g| g.read(cx).enabled());
-        let best = iq::BestBy::from(self.search.sort);
+        let best = query.best;
         let search = global.filter(|_| on).and_then(|g| {
             g.read(cx)
-                .search(query, MAX_COMPUTER_HITS, similar, best, cx)
+                .search(query, MAX_COMPUTER_HITS, similar, self.search.target, cx)
         });
         let Some(search) = search else {
             // The index is being started again: what it found stays until it can be asked.
@@ -1081,7 +1248,7 @@ impl Explorer {
         if !Self::computer_enabled(cx) && !self.searches_tags() {
             return Some(Self::computer_off_state(cx));
         }
-        if iq::has_content_term(&self.query) {
+        if iq::has_content_term(self.query_syntax()) {
             return Some(self.no_match_state(
                 t!("scope.contents_unavailable").into_owned(),
                 Some(t!("scope.contents_unavailable_hint").into_owned()),
@@ -1183,7 +1350,7 @@ impl Explorer {
                 t!("scope.widen_computer"),
             )],
             // Content search needs the files themselves: offer the scopes that read them.
-            Scope::Computer if iq::has_content_term(&self.query) => &[
+            Scope::Computer if iq::has_content_term(self.query_syntax()) => &[
                 (
                     Scope::Subfolders,
                     "narrow-subfolders",
@@ -1191,9 +1358,49 @@ impl Explorer {
                 ),
                 (Scope::Here, "narrow-here", t!("scope.search_here")),
             ],
-            Scope::Computer => return None,
+            Scope::Computer => &[],
         };
-        let mut row = div().mt(theme::s_8()).flex().gap(theme::s_8());
+        let clear = self.any_filter();
+        let similar = self.search.method == SearchMethod::Normal && self.name_can_match_similar();
+        if targets.is_empty() && !clear && !similar {
+            return None;
+        }
+        let mut row = div()
+            .mt(theme::s_8())
+            .flex()
+            .flex_wrap()
+            .justify_center()
+            .gap(theme::s_8());
+        if clear {
+            row = row.child(Self::own_press(
+                crate::components::Button::new(
+                    "retry-clear",
+                    t!("filter.retry_clear").into_owned(),
+                )
+                .size(crate::components::ButtonSize::Regular)
+                .into_div()
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.clear_filters(window, cx);
+                    this.panel.dismiss();
+                })),
+                cx,
+            ));
+        }
+        if similar {
+            row = row.child(Self::own_press(
+                crate::components::Button::new(
+                    "retry-similar",
+                    t!("filter.retry_similar").into_owned(),
+                )
+                .size(crate::components::ButtonSize::Regular)
+                .into_div()
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.set_search_method(SearchMethod::Similar, cx);
+                    this.panel.dismiss();
+                })),
+                cx,
+            ));
+        }
         for (target, id, label) in targets {
             let target = *target;
             row = row.child(Self::own_press(
@@ -1220,7 +1427,7 @@ impl Explorer {
         let folder = match scope {
             Scope::Here => self.folder_label(),
             Scope::Subfolders => self.search_in_name(),
-            Scope::Computer => None,
+            Scope::Computer => Some(self.search.target.scope_label().into_owned()),
         };
         folder.unwrap_or_else(|| scope.label().to_string())
     }
@@ -1241,7 +1448,13 @@ impl Explorer {
             (self.scope(), self.search.within.as_deref())
         };
         Some(match scope {
-            Scope::Computer => Scope::Computer.label().into_owned(),
+            Scope::Computer => self
+                .search
+                .kept
+                .as_ref()
+                .map_or(self.search.target, |s| s.target)
+                .scope_label()
+                .into_owned(),
             Scope::Here | Scope::Subfolders => within.map_or_else(
                 || self.folder_title().to_string(),
                 |dir| self.name_from_here(dir),
@@ -1258,7 +1471,15 @@ impl Explorer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.reset_search_options();
         self.set_scope(scope, cx);
+        let text = if super::filters::take_conditions(&text, false).0.is_empty()
+            && let Some(terms) = self.previous_filters(cx)
+        {
+            iq::join_conditions(&terms, &text)
+        } else {
+            text
+        };
         self.write_query(text, None, true, window, cx);
         // Typed text closes the scope strip, as typing in the folder's own box does; `write_query`
         // opens it for the panel's own picks.
@@ -1399,30 +1620,39 @@ impl Explorer {
     /// One segment of the scope row; `at`: the keyboard is on it; `key`: the shortcut that picks
     /// it, which a screen reader gets as the segment's key shortcut (#1033).
     fn scope_segment(
+        &self,
         scope: Scope,
         on: bool,
-        at: bool,
+        cursor: Option<PanelItem>,
         key: Option<String>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let at = cursor == Some(PanelItem::Scope(scope));
+        let computer = scope == Scope::Computer;
+        let label = if computer {
+            self.search.target.scope_label()
+        } else {
+            scope.label()
+        };
+        let limited = computer && !self.search.target.is_all();
         div()
             .id(match scope {
                 Scope::Here => "scope-here",
                 Scope::Subfolders => "scope-subfolders",
                 Scope::Computer => "scope-computer",
             })
-            .a11y_lazy(gpui::Role::RadioButton, || scope.label().to_string())
+            .a11y_lazy(gpui::Role::RadioButton, || label.to_string())
             .aria_toggled(crate::a11y::toggled(on))
             .when_some(key, gpui::StatefulInteractiveElement::aria_keyshortcuts)
             .when(at, gpui::StatefulInteractiveElement::aria_active_descendant)
             .flex_1()
             .min_w_0()
             .h(theme::h_ctl_md())
-            .px(theme::s_8())
+            .px(if computer { theme::s_2() } else { theme::s_8() })
             .flex()
             .items_center()
             .justify_center()
-            .gap(theme::s_6())
+            .gap(if computer {theme::s_2()} else {theme::s_6()})
             .cursor_pointer()
             .text_size(theme::fs_12())
             .whitespace_nowrap()
@@ -1438,7 +1668,7 @@ impl Explorer {
                     theme::focus_ring()
                 })
             })
-            .child(
+            .when(!limited, |d| d.child(
                 svg()
                     .path(scope.icon().path())
                     .flex_none()
@@ -1448,9 +1678,26 @@ impl Explorer {
                     } else {
                         theme::text_muted()
                     }),
-            )
-            .child(div().min_w_0().truncate().child(scope.label().to_string()))
+            ))
+            .child(div().min_w_0().truncate().child(label.into_owned()))
+            .when(computer, |d| d.child(
+                div().id("pc-target").debug_selector(|| "pc-target".into())
+                    .a11y_combo_named(t!("scope.target").into_owned(), self.search.target.label().into_owned(),
+                        self.panel.extra == Some(ExtraMenu::Target))
+                    .relative().flex_none().w(theme::s_20()).h(theme::h_ctl_xs()).flex()
+                    .items_center().justify_center().rounded(theme::r_4())
+                    .hover(|s| s.bg(theme::wash_strong()))
+                    .when(cursor == Some(PanelItem::Target), |d| d.aria_active_descendant().shadow(theme::focus_ring()))
+                    .when(self.panel.extra != Some(ExtraMenu::Target), |d| d.tooltip_below(t!("scope.target_tip")))
+                    .child(measure(&self.panel.geometry, Measured::Target))
+                    .child(super::filters::chevron())
+                    .on_click(cx.listener(|this, e: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.toggle_extra(ExtraMenu::Target, e.is_keyboard(), window, cx);
+                    }))
+            ))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.panel.presets.editor = None;
                 this.set_scope(scope, cx);
                 this.panel.cursor = PanelItem::Scope(scope);
                 if !this.panel.focus.is_focused(window) {
@@ -1458,6 +1705,87 @@ impl Explorer {
                 }
             }))
             .into_any_element()
+    }
+
+    fn method_segments(&self, cursor: Option<PanelItem>, cx: &mut Context<Self>) -> AnyElement {
+        let segments = SearchMethod::ALL.map(|method| {
+            let on = self.search.method == method;
+            let id = match method {
+                SearchMethod::Normal => "method-normal",
+                SearchMethod::Similar => "method-similar",
+                SearchMethod::Regex => "method-regex",
+            };
+            div()
+                .id(id)
+                .debug_selector(move || id.into())
+                .a11y(gpui::Role::RadioButton, method.label().into_owned())
+                .aria_toggled(crate::a11y::toggled(on))
+                .flex_1()
+                .min_w_0()
+                .min_h(theme::h_ctl_md())
+                .px(theme::s_4())
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .text_center()
+                .text_size(theme::fs_12())
+                .map(|d| crate::components::segment(d, on, theme::text_muted()))
+                .when(cursor == Some(PanelItem::Method(method)), |d| {
+                    d.aria_active_descendant().shadow(theme::focus_ring())
+                })
+                .tooltip_below(match method {
+                    SearchMethod::Normal => t!("filter.normal_tip"),
+                    SearchMethod::Similar => t!("filter.similar_tip"),
+                    SearchMethod::Regex => t!("filter.regex_tip"),
+                })
+                .child(method.label().into_owned())
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.panel.cursor = PanelItem::Method(method);
+                    this.set_search_method(method, cx);
+                    if !this.panel.focus.is_focused(window) {
+                        this.keep_filter_focus(window, cx);
+                    }
+                }))
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap(theme::s_6())
+            .child(panel_heading(t!("filter.match_method"), None))
+            .child(
+                crate::components::Segmented::new()
+                    .into_div()
+                    .id("method-group")
+                    .a11y(gpui::Role::RadioGroup, t!("filter.match_method"))
+                    .children(segments),
+            )
+            .into_any_element()
+    }
+
+    fn outside_search_press(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let g = self.panel.geometry.borrow();
+        if g.search_box
+            .is_some_and(|bounds| bounds.contains(&event.position))
+            || ((self.panel.menu.is_some() || self.panel.extra.is_some())
+                && g.dropdown.is_some_and(|b| b.contains(&event.position)))
+        {
+            return;
+        }
+        drop(g);
+        // Do not consume the press. A file click or title-bar drag must still
+        // reach the original target and must not clear the results.
+        let inside = self.panel_has_focus(window, cx);
+        self.panel.dismiss();
+        if inside {
+            self.keep_filter_focus(window, cx);
+        }
+        cx.notify();
     }
 
     /// The keys that choose each scope, in the order of [`Scope::ALL`], as set in Settings
@@ -1493,31 +1821,13 @@ impl Explorer {
             .into_any_element()
     }
 
-    /// The search panel below the focused box (floats over the content): where to search, what
-    /// that scope does (index status for "this PC"), the filters, and a keyboard hint.
-    pub(super) fn render_scope_strip(
+    fn scope_status(
         &self,
-        box_width: Pixels,
-        window: &Window,
+        current: Scope,
+        cursor: Option<PanelItem>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let current = self.scope();
-        let keyboard = self.panel.focus.is_focused(window);
-        let rows = self.panel_rows(cx);
-        // The keyboard position, while the panel has focus and no menu is open.
-        let cursor = (keyboard && self.panel.menu.is_none()).then(|| self.panel_at(&rows));
-        let keys = Self::scope_keys(cx);
-        let mut shortcuts = keys.clone().into_iter();
-        let segments = Scope::ALL.map(|scope| {
-            Self::scope_segment(
-                scope,
-                scope == current,
-                cursor == Some(PanelItem::Scope(scope)),
-                shortcuts.next().flatten(),
-                cx,
-            )
-        });
-        let status = div()
+        div()
             .min_h(theme::s_24())
             .flex()
             .items_center()
@@ -1536,7 +1846,38 @@ impl Explorer {
             }))
             .when(current == Scope::Computer, |d| {
                 d.children(index_controls(cursor, cx))
-            });
+            })
+            .into_any_element()
+    }
+
+    /// The search panel below the focused box (floats over the content): where to search, what
+    /// that scope does (index status for "this PC"), the filters, and a keyboard hint.
+    pub(super) fn render_scope_strip(
+        &self,
+        box_width: Pixels,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let current = self.scope();
+        let keyboard = self.panel.focus.is_focused(window);
+        let width = panel_width(box_width).min(window.viewport_size().width - theme::s_16());
+        self.measure_filter_rows(width - theme::s_16() * 2., window, cx);
+        let rows = self.panel_rows(cx);
+        // The keyboard position, while the panel has focus and no menu is open.
+        let cursor = (keyboard && self.panel.menu.is_none() && self.panel.extra.is_none())
+            .then(|| self.panel_at(&rows));
+        let keys = Self::scope_keys(cx);
+        let mut shortcuts = keys.clone().into_iter();
+        let segments = Scope::ALL.map(|scope| {
+            self.scope_segment(
+                scope,
+                scope == current,
+                cursor,
+                shortcuts.next().flatten(),
+                cx,
+            )
+        });
+        let status = self.scope_status(current, cursor, cx);
         let footer = div()
             .flex()
             .justify_end()
@@ -1549,17 +1890,14 @@ impl Explorer {
             });
         let panel = div()
             .id("search-panel")
-            .key_context(PANEL_CONTEXT)
+            .when(!self.editing_name(), |d| d.key_context(PANEL_CONTEXT))
             .track_focus(&self.panel.focus)
             .a11y(gpui::Role::Group, t!("search.panel"))
             .relative()
             // At least as wide as the box above it, so the two line up.
-            .w(panel_width(box_width))
-            .p(theme::s_16())
+            .w(width)
             .flex()
             .flex_col()
-            // Sections apart, their parts close: everything on one left edge.
-            .gap(theme::s_16())
             // No border: GPUI draws it over the children, through an open filter menu.
             .rounded(theme::r_12())
             .bg(theme::overlay())
@@ -1570,9 +1908,14 @@ impl Explorer {
             .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, _, cx| {
                 cx.stop_propagation();
             })
+            .on_mouse_down_out(cx.listener(Self::outside_search_press))
             .child(super::filters::panel_measure(&self.panel.geometry))
+            .child(div().id("search-options-scroll").max_h((window.viewport_size().height - theme::scaled_px(65.)).max(theme::scaled_px(120.)))
+                .overflow_y_scroll().track_scroll(&self.panel.scroll)
+                .flex().flex_col().p(theme::s_16()).gap(theme::s_12())
             .child(
                 div()
+                    .flex_none()
                     .flex()
                     .flex_col()
                     .gap(theme::s_8())
@@ -1588,10 +1931,15 @@ impl Explorer {
                     .child(Self::scope_keys_row(keys))
                     .child(status),
             )
-            .child(self.render_filter_section(cursor, cx))
-            .child(footer)
-            // Last, so it covers what is below its button.
-            .children(self.render_filter_menu(keyboard, cx));
+            .child(div().flex_none().child(self.method_segments(cursor, cx)))
+            .child(div().flex_none().child(self.contents_row(cursor == Some(PanelItem::Contents), cx)))
+            .child(div().flex_none().child(self.render_filter_section(cursor, cx)))
+            .child(div().flex_none().child(self.render_presets(cursor, cx)))
+            .child(footer.flex_none()))
+            .child(crate::scrollbar::scrollbar(self.panel.scroll.clone(), Rc::clone(&self.panel.drag)))
+            // Menus float independently of the scrolling panel.
+            .children(self.render_filter_menu(keyboard, cx))
+            .children(self.render_extra(keyboard, cx));
         let panel = Self::bind_panel_actions(panel, cx);
         float_under_box(
             box_width,

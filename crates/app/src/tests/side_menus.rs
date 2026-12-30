@@ -200,3 +200,48 @@ pub(super) fn run_tab_menu(cx: &mut VisualTestContext, ix: usize, label: &str) {
     open_tab_menu(cx, ix);
     pick(cx, label);
 }
+
+#[cfg(windows)]
+#[gpui::test]
+fn many_profiles_keep_the_keyboard_row_and_common_commands_visible(cx: &mut gpui::TestAppContext) {
+    use gpui::{point, px};
+    let tmp = tempfile::tempdir().unwrap();
+    let _catalog = crate::plugins::profiles::use_test_catalog(tmp.path());
+    let items: Vec<_> = (0..64).map(|i| serde_json::json!({
+        "Id": if i == 0 { "main".to_owned() } else { format!("{i:032x}") },
+        "Name": format!("Profile {i}"), "Auth": 1,
+    })).collect();
+    std::fs::write(tmp.path().join("profiles.json"),
+        serde_json::to_vec(&serde_json::json!({"Items": items})).unwrap()).unwrap();
+    let fs = super::FakeFs::new();
+    fs.insert_dir(r"C:\profiles", vec![]);
+    let (ws, cx) = super::setup_workspace(cx, fs, r"C:\profiles");
+    cx.update(|window, cx| {
+        ws.update(cx, |ws, cx| ws.open_profile_menu(point(px(8.), px(36.)), window, cx));
+    });
+    cx.run_until_parked();
+    let mut menu = first_level(cx).expect("profile menu");
+    let list = menu.debug_bounds("profile-switch-list").expect("switches");
+    let commands = ["sidebar-menu-item-64", "sidebar-menu-item-65",
+        "sidebar-menu-item-66", "sidebar-menu-item-67"];
+    let positions = commands.map(|id| menu.debug_bounds(id).unwrap());
+    assert!(positions[0].top() >= list.bottom());
+    let check = |menu: &mut VisualTestContext, item: &'static str| {
+        let bounds = menu.debug_bounds(item).unwrap();
+        assert!(bounds.top() >= list.top() - px(1.) && bounds.bottom() <= list.bottom() + px(1.),
+            "{item}: {bounds:?} outside {list:?}");
+        assert_eq!(commands.map(|id| menu.debug_bounds(id).unwrap()), positions);
+    };
+    check(&mut menu, "sidebar-menu-item-0");
+    for (key, item) in [
+        ("end", "sidebar-menu-item-63"),
+        ("up up up up", "sidebar-menu-item-63"),
+        ("home", "sidebar-menu-item-0"),
+        ("up", "sidebar-menu-item-63"),
+        ("down", "sidebar-menu-item-0"),
+    ] {
+        cx.simulate_keystrokes(key);
+        cx.run_until_parked();
+        check(&mut menu, item);
+    }
+}

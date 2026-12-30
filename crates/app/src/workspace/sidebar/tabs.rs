@@ -759,6 +759,25 @@ impl Sidebar {
             return div().into_any_element();
         };
         let active = ix == tabs.active;
+        let horizontal = Workspace::horizontal_tabs(cx);
+        #[cfg(feature = "labs")]
+        let preview = crate::labs::tabs::active(cx);
+        #[cfg(feature = "labs")]
+        let custom = preview.is_some();
+        #[cfg(not(feature = "labs"))]
+        let custom = false;
+        let (strength, decoration) = SettingsStore::try_global(cx).map_or((1., None), |store| {
+            let settings = &store.read(cx).settings;
+            // Preserve the dev.212 appearance when comparing with the original in Labs.
+            #[cfg(feature = "labs")]
+            let strength = f32::from(settings.active_tab_strength.min(100)) / 100.;
+            #[cfg(not(feature = "labs"))]
+            let strength = 1.;
+            let decoration = if custom { None } else {
+                crate::plugins::tab_style::decoration(settings, active, strength)
+            };
+            (strength, decoration)
+        });
         let beside = tabs.beside == Some(ix);
         let split = tab.is_split();
         let group = SharedString::from(format!("tab-{ix}"));
@@ -822,7 +841,6 @@ impl Sidebar {
                 });
                 ws.tools.hover = Some((id, timer));
             }));
-        let horizontal = Workspace::horizontal_tabs(cx);
         // Tabs on top: the close button sits over the end of the tab and takes its room from the
         // title only where it shows (the active tab, the one under the pointer), so the other
         // titles keep it (#533). The title doesn't move, its end is cut sooner.
@@ -842,6 +860,8 @@ impl Sidebar {
         } else {
             row_h
         };
+        #[cfg(feature = "labs")]
+        let row_h = preview.filter(|_| horizontal).map_or(row_h, |d| d.height_px());
         // Keyed by the tab's identity rather than its place: GPUI keeps the hover and tooltip
         // state per id, so a place-based id left a moved tab with the tooltip of the tab that
         // used to sit there.
@@ -867,25 +887,33 @@ impl Sidebar {
             // Slides from the old position after a reorder (the offset is relative).
             .relative()
             // The active tab shares the paper surface with the list.
-            .when(active, |d| {
+            .when(active && custom, |d| d.text_color(theme::text()))
+            .when(active && !custom, |d| {
                 // Drawn by the tab once its highlight has travelled here (#605).
                 let glide = &self.tabs_glide[usize::from(tabs.beside.is_some_and(|b| b < ix))];
-                d.when(!glide.moving(), |d| d.child(here_layer()))
-                    .child(glide.mark(here_look()))
+                let look = here_look(strength);
+                d.when(!glide.moving(), |d| d.child(here_layer(look, strength)))
+                    .child(glide.mark(look))
                     .text_color(theme::text())
             })
-            .when(!active && !tab.selected && crate::plugins::glass::enabled(), |d| {
+            .when(!custom && !active && !tab.selected && crate::plugins::glass::enabled(), |d| {
                 d.bg(crate::plugins::glass::facet()).child(
                     div().absolute().inset_0().rounded(theme::r_8())
                         .border_t_1().border_color(crate::plugins::glass::sheen(0.95, 0.29)),
                 )
             })
-            .children(SettingsStore::try_global(cx).and_then(|store| {
-                crate::plugins::tab_style::decoration(&store.read(cx).settings,active)
-            }))
+            .map(|d| {
+                #[cfg(feature = "labs")]
+                if let Some(style) = preview {
+                    return style.corners(d).child(style.layer(active, horizontal,
+                        tabs.colors.get(ix).copied().flatten().is_some(), tab.color.is_some()));
+                }
+                d
+            })
+            .children(decoration)
             .children(tab.flow.clone())
             // Asked for again in the background (middle click): fades out from the accent color.
-            .when(active && horizontal && crate::plugins::glass::frosted()
+            .when(!custom && active && horizontal && crate::plugins::glass::frosted()
                 && tabs.colors.get(ix).copied().flatten().is_none(), |d| {
                 d.child(div().absolute().bottom_0().left(theme::s_4()).right(theme::s_4())
                     .h(theme::scaled_px(3.)).rounded(theme::R_FULL).bg(crate::plugins::glass::blue()))

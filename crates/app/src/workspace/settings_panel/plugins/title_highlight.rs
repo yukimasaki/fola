@@ -4,16 +4,13 @@
 
 //! Per-window title highlight. Changing the local color never changes the theme accent.
 use std::borrow::Cow;
-use std::rc::Rc;
 
 use gpui::{AnyElement, App, Context, Entity, Focusable as _, Window, div, prelude::*};
 use rust_i18n::t;
 
-use super::super::rows::{choice, expander, set};
+use super::super::rows::{choice, expander, percent_slider, set};
 use super::super::{Page, SettingsPanel};
-use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
-use crate::keynav::KeyStop as _;
 use crate::settings::{Accent, SettingsStore, TitleStyle};
 use crate::text_input::{InputEvent, TextInput};
 use crate::theme;
@@ -144,52 +141,13 @@ fn set_strength(value: u8, cx: &mut App) {
 }
 
 fn strength(p: &Page<'_>) -> AnyElement {
-    let value = p.s.title_highlight.opacity.min(100);
-    let track = crate::slider::slider(
-        f32::from(value) / 100.,
-        Rc::clone(&p.panel.title_strength_drag),
-        Rc::new(|fraction, _, cx| set_strength((fraction * 100.).round() as u8, cx)),
+    percent_slider(
+        "title-strength",
+        t!("settings.title_opacity"),
+        p.s.title_highlight.opacity,
+        p.panel.title_strength_drag.clone(),
+        set_strength,
     )
-    .w(theme::scaled_px(180.));
-    let slider = div()
-        .id("title-strength")
-        .debug_selector(|| "title-strength".to_owned())
-        .a11y(
-            gpui::Role::Slider,
-            t!("settings.title_opacity").into_owned(),
-        )
-        .a11y_node(move |node| {
-            node.set_numeric_value(f64::from(value));
-            node.set_min_numeric_value(0.);
-            node.set_max_numeric_value(100.);
-            node.set_numeric_value_step(1.);
-        })
-        .key_stop()
-        .rounded(theme::r_8())
-        .on_key_down(move |event: &gpui::KeyDownEvent, _, cx| {
-            if event.keystroke.modifiers.modified() {
-                return;
-            }
-            let to = match event.keystroke.key.as_str() {
-                "left" | "down" => value.saturating_sub(1),
-                "right" | "up" => value + 1,
-                "pagedown" => value.saturating_sub(10),
-                "pageup" => value + 10,
-                "home" => 0,
-                "end" => 100,
-                _ => return,
-            };
-            cx.stop_propagation();
-            set_strength(to, cx);
-        })
-        .child(track);
-    div()
-        .flex()
-        .items_center()
-        .gap(theme::s_12())
-        .child(slider)
-        .child(div().w(theme::scaled_px(48.)).child(format!("{value}%")))
-        .into_any_element()
 }
 
 impl SettingsPanel {

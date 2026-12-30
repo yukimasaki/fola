@@ -134,6 +134,9 @@ def sources(keys):
 
 # Reviewed shared spellings, units, product names and plural forms.
 SHARED = {
+    'Normal': ['de', 'es', 'pt-BR'],
+    'Similar': ['es', 'pt-BR'],
+    'PC (local)': ['es', 'pt-BR', 'fr'],
     'Description': ['fr'],
     'Version': ['de', 'fr'],
     'Tags': ['de'],

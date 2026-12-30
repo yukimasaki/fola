@@ -113,7 +113,15 @@ pub fn encode(thumb: &Thumbnail) -> Option<Vec<u8>> {
             .write_image(&rgb, thumb.width, thumb.height, ExtendedColorType::Rgb8)
             .ok()?;
     } else {
-        image::codecs::webp::WebPEncoder::new_lossless(&mut out)
+        return encode_lossless(thumb);
+    }
+    Some(out)
+}
+
+/// Lossless even for an opaque picture. Background masks must not gain JPEG halos.
+pub fn encode_lossless(thumb: &Thumbnail) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    image::codecs::webp::WebPEncoder::new_lossless(&mut out)
             .write_image(
                 &thumb.rgba,
                 thumb.width,
@@ -121,7 +129,6 @@ pub fn encode(thumb: &Thumbnail) -> Option<Vec<u8>> {
                 ExtendedColorType::Rgba8,
             )
             .ok()?;
-    }
     Some(out)
 }
 

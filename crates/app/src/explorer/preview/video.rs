@@ -1335,7 +1335,8 @@ impl PreviewPane {
                 .bg(linear_gradient(
                     180.,
                     linear_color_stop(theme::video_scrim_clear(), 0.),
-                    linear_color_stop(theme::video_scrim(), 1.),
+                    // Reach full strength by the seek row. Keep the top edge clear.
+                    linear_color_stop(theme::player_scrim(), 0.43),
                 )))
             .text_size(theme::fs_12())
             .text_color(theme::video_ink())
@@ -1609,6 +1610,9 @@ fn track(
                 point(bounds.origin.x, mid - thick / 2.),
                 size(bounds.size.width, thick),
             );
+            let edge = theme::scaled_px(1.);
+            window.paint_quad(gpui::fill(line.dilate(edge), theme::video_tip())
+                .corner_radii(thick / 2. + edge));
             window.paint_quad(gpui::fill(line, theme::video_track()).corner_radii(thick / 2.));
             let done = Bounds::new(line.origin, size(bounds.size.width * fraction, thick));
             window.paint_quad(gpui::fill(done, theme::video_ink()).corner_radii(thick / 2.));

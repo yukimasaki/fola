@@ -771,6 +771,9 @@ impl Explorer {
         }
         let shell = Arc::clone(&self.services.shell);
         let tx = self.events_tx.clone();
+        let notice = cx
+            .default_global::<crate::explorer::packed::CopyNotice>()
+            .clone();
         crate::explorer::spawn_thread("choose-app", move || {
             if let Err(err) = shell.choose_app(&path, owner) {
                 let name = path
@@ -782,6 +785,8 @@ impl Explorer {
                     error = err
                 )
                 .into_owned())));
+            } else {
+                notice.say_once(&path, &tx);
             }
         });
     }

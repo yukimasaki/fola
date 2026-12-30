@@ -54,6 +54,7 @@ icons![
     Close => "close",
     Plus => "plus",
     Search => "search",
+    SaveFilter => "save-filter",
     Subfolders => "subfolders",
     FolderPlus => "folder-plus",
     Cut => "cut",

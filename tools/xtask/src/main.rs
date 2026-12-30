@@ -1080,6 +1080,10 @@ fn latest_names(version: &str) -> Vec<(String, String)> {
                 exe_name(version, *arch),
                 format!("flutto{}.exe", arch.suffix),
             ),
+            (
+                portable_name(version, *arch),
+                format!("flutto{}-portable.zip", arch.suffix),
+            ),
         ]
     });
     let linux = LINUX_ARCHES.iter().map(|arch| {
@@ -1113,6 +1117,10 @@ fn make_latest_copies(packaged: &[PathBuf], version: &str) -> Result<Vec<PathBuf
     Ok(copies)
 }
 
+fn portable_name(version: &str, arch: Arch) -> String {
+    format!("flutto-{version}{}-portable.zip", arch.suffix)
+}
+
 /// The release page: the download table, then the notes. Flutto's own notes file stays the list.
 /// The Linux row is there when the release has Linux files.
 fn release_page(repo: &str, version: &str, packaged: &[PathBuf], notes: &str) -> String {
@@ -1121,14 +1129,14 @@ fn release_page(repo: &str, version: &str, packaged: &[PathBuf], notes: &str) ->
         .any(|f| f.to_string_lossy().ends_with(LINUX_FILES[0]));
     format!(
         "{}\n\n[Flutto {version} source (AGPL-3.0-only)](https://github.com/{repo}/releases/download/v{version}/flutto-{version}-source.zip)\n\n{notes}",
-        download_table(repo, version, linux)
+        download_table(repo, version, linux, packaged)
     )
 }
 
-/// The table that opens the release page: the installer and the portable exe for each
+/// The table that opens the release page: the installer and the portable ZIP for each
 /// architecture, linked to this release's files (`repo` is `owner/name`); with `linux`, a row
 /// with the Linux tarball and packages too (x86_64 under x64, aarch64 under ARM64).
-fn download_table(repo: &str, version: &str, linux: bool) -> String {
+fn download_table(repo: &str, version: &str, linux: bool, packaged: &[PathBuf]) -> String {
     let link = |file: &str, label: &str| {
         format!("[{label}](https://github.com/{repo}/releases/download/v{version}/{file})")
     };
@@ -1137,7 +1145,11 @@ fn download_table(repo: &str, version: &str, linux: bool) -> String {
             .iter()
             .map(|arch| {
                 let file = name(version, *arch);
-                link(&file, &file)
+                if packaged.iter().any(|path| path.ends_with(&file)) {
+                    link(&file, &file)
+                } else {
+                    "—".to_owned()
+                }
             })
             .collect();
         format!("| **{label}** | {} |", cells.join(" | "))
@@ -1145,7 +1157,7 @@ fn download_table(repo: &str, version: &str, linux: bool) -> String {
     let mut table = format!(
         "| | x64 | ARM64 |\n| --- | --- | --- |\n{}\n{}",
         row("Installer", setup_name),
-        row("Portable", exe_name)
+        row("Portable (ZIP)", portable_name)
     );
     if linux {
         let cells: Vec<String> = LINUX_ARCHES
@@ -1490,6 +1502,19 @@ fn cmd_build(args: &[String]) -> Result<(String, Vec<PathBuf>)> {
             len as f64 / 1_048_576.0
         );
         packaged.push(exe.clone());
+        // Sign the executable first. Portable and single-file updates must be byte-identical.
+        let portable = dist.join(portable_name(&version, arch));
+        ensure!(
+            Command::new("python")
+                .arg("-B")
+                .arg(root().join("tools/portable_zip.py"))
+                .arg(&exe)
+                .arg(&portable)
+                .status()?.success(),
+            "Flutto portable packaging failed"
+        );
+        write_sha256(&portable)?;
+        packaged.push(portable);
         // Its symbols, from the same link: only these match this exe's offsets.
         let symbols = root()
             .join("target/private-symbols")
@@ -1574,6 +1599,9 @@ fn prebuilt(args: &[String]) -> Result<(String, Vec<PathBuf>)> {
             exe.display()
         );
         packaged.push(exe);
+        let portable = dist.join(portable_name(&version, arch));
+        ensure!(portable.is_file(), "{} not found", portable.display());
+        packaged.push(portable);
         let setup = dist.join(setup_name(&version, arch));
         if setup.is_file() {
             packaged.push(setup);
@@ -1708,7 +1736,9 @@ fn cmd_publish(args: &[String]) -> Result<()> {
     )?;
     if let Some(signer) = &signer {
         for file in &packaged {
-            signer.verify(file)?;
+            if file.extension().is_some_and(|ext| ext == "exe") {
+                signer.verify(file)?;
+            }
         }
     }
     // The notes written with the build, so a prebuilt dist/ publishes what it was built with.
@@ -1937,6 +1967,7 @@ mod tests {
                     "flutto-setup.exe".to_owned()
                 ),
                 ("flutto-0.12.0.exe".to_owned(), "flutto.exe".to_owned()),
+                ("flutto-0.12.0-portable.zip".to_owned(), "flutto-portable.zip".to_owned()),
                 (
                     "flutto-0.12.0-arm64-setup.exe".to_owned(),
                     "flutto-arm64-setup.exe".to_owned()
@@ -1945,6 +1976,7 @@ mod tests {
                     "flutto-0.12.0-arm64.exe".to_owned(),
                     "flutto-arm64.exe".to_owned()
                 ),
+                ("flutto-0.12.0-arm64-portable.zip".to_owned(), "flutto-arm64-portable.zip".to_owned()),
                 (
                     "flutto-0.12.0-linux-x86_64.tar.gz".to_owned(),
                     "flutto-linux-x86_64.tar.gz".to_owned()
@@ -2057,7 +2089,7 @@ mod tests {
             .collect();
         let copies = make_latest_copies(&packaged, "0.12.0");
         let copies = copies.unwrap();
-        assert_eq!(copies.len(), 6);
+        assert_eq!(copies.len(), 8);
         for ((versioned, fixed), copy) in latest_names("0.12.0").iter().zip(&copies) {
             assert_eq!(copy, &dir.join(fixed));
             assert_eq!(
@@ -2074,6 +2106,7 @@ mod tests {
             .iter()
             .filter(|f| !f.to_string_lossy().contains("setup"))
             .filter(|f| !f.to_string_lossy().contains("linux"))
+            .filter(|f| f.extension().is_some_and(|ext| ext == "exe"))
             .cloned()
             .collect();
         assert_eq!(make_latest_copies(&exes, "0.12.0").unwrap().len(), 2);
@@ -2082,7 +2115,9 @@ mod tests {
 
     #[test]
     fn the_release_page_opens_on_a_download_table() {
-        let table = download_table("example/Flutto", "0.12.0", false);
+        let files: Vec<PathBuf> = latest_names("0.12.0").into_iter()
+            .map(|(name, _)| PathBuf::from(name)).collect();
+        let table = download_table("example/Flutto", "0.12.0", false, &files);
         let lines: Vec<&str> = table.lines().collect();
         assert_eq!(lines.len(), 4);
         assert_eq!(lines[0], "| | x64 | ARM64 |");
@@ -2094,10 +2129,14 @@ mod tests {
                  [flutto-0.12.0-arm64-setup.exe]({base}/flutto-0.12.0-arm64-setup.exe) |"
             )
         );
-        assert!(lines[3].starts_with("| **Portable** | [flutto-0.12.0.exe]("));
-        assert!(lines[3].contains("[flutto-0.12.0-arm64.exe]("));
+        assert!(lines[3].starts_with("| **Portable (ZIP)** | [flutto-0.12.0-portable.zip]("));
+        assert!(lines[3].contains("[flutto-0.12.0-arm64-portable.zip]("));
         // A release with Linux files has a row for them.
-        let table = download_table("example/Flutto", "0.12.0", true);
+        let x64: Vec<_> = files.iter().filter(|p| !p.to_string_lossy().contains("-arm64")).cloned().collect();
+        let page = release_page("example/Flutto", "0.12.0", &x64, "changes");
+        assert!(!page.contains("arm64-setup.exe") && !page.contains("-arm64-portable.zip"));
+        assert!(page.contains("-portable.zip") && !page.contains("[flutto-0.12.0.exe]"));
+        let table = download_table("example/Flutto", "0.12.0", true, &files);
         let linux = table.lines().nth(4).unwrap();
         assert_eq!(
             linux,

@@ -64,7 +64,12 @@ pub(super) fn layer(window: &mut Window, cx: &mut App) -> Option<impl IntoElemen
         release(cx);
         return None;
     };
-    let image = image(path, window, cx);
+    let image = if let Some(masked) = crate::plugins::background::image(&path, window, cx) {
+        release(cx);
+        masked
+    } else {
+        image(path, window, cx)
+    };
     Some(
         div()
             .absolute()

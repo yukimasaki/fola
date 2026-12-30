@@ -161,6 +161,21 @@ uk.WindowsVersionNotSupported=Це версія Flutto для ARM64. Для ць
 #endif
 
 [CustomMessages]
+en.PortableFolder=Choose a separate folder. This location contains a portable copy or Arke.
+zhtw.PortableFolder=請選擇其他資料夾。此處已有可攜版或 Arke。
+zhcn.PortableFolder=请选择其他文件夹。此处已有便携版或 Arke。
+de.PortableFolder=Bitte einen anderen Ordner auswählen. Hier befindet sich eine portable Version oder Arke.
+es.PortableFolder=Elige otra carpeta. Esta contiene una versión portátil o Arke.
+ptbr.PortableFolder=Escolha outra pasta. Esta contém uma versão portátil ou o Arke.
+ja.PortableFolder=ポータブル版または Arke があるため、別のフォルダーを選んでください。
+ru.PortableFolder=Выберите другую папку. Здесь находится переносная версия или Arke.
+fr.PortableFolder=Choisissez un autre dossier. Celui-ci contient une version portable ou Arke.
+ko.PortableFolder=다른 폴더를 선택하세요. 이 폴더에는 포터블 버전 또는 Arke가 있습니다.
+th.PortableFolder=เลือกโฟลเดอร์อื่น ที่นี่มีรุ่นพกพาหรือ Arke อยู่แล้ว
+vi.PortableFolder=Chọn thư mục khác. Thư mục này chứa bản di động hoặc Arke.
+it.PortableFolder=Scegli un’altra cartella. Questa contiene una versione portatile o Arke.
+pl.PortableFolder=Wybierz inny folder. Tutaj znajduje się wersja przenośna lub Arke.
+uk.PortableFolder=Виберіть іншу теку. Тут є переносна версія або Arke.
 en.ArkeNotice=Arke is installed. Enable Windows integration in only one app.
 ja.ArkeNotice=Arke を検出しました。Windows 統合は片方だけで有効にしてください。
 zhtw.ArkeNotice=已安裝 Arke。為避免衝突，請只在其中一個應用程式啟用 Windows 整合。
@@ -411,6 +426,15 @@ var
   Location: String;
 begin
   Result := '';
+  { Refuse before executing or replacing anything, including silent updates. }
+  if FileExists(ExpandConstant('{app}\portable')) or
+     FileExists(ExpandConstant('{app}\portable.txt')) or
+     DirExists(ExpandConstant('{app}\data')) or
+     FileExists(ExpandConstant('{app}\arke.exe')) then
+  begin
+    Result := CustomMessage('PortableFolder');
+    Exit;
+  end;
   Exe := ExpandConstant('{app}\flutto.exe');
   Kept := Exe + '.kept';
   Updating := RegKeyExists(HKA, UninstallKey);

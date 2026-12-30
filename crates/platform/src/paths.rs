@@ -149,6 +149,35 @@ pub fn is_portable() -> bool {
     portable_dir().is_some()
 }
 
+/// Does a device notification refer to the drive where this portable copy lives?
+#[cfg(windows)]
+pub fn portable_on_drive(drive: &Path) -> bool {
+    portable_dir().is_some_and(|data| same_drive(data, drive))
+}
+
+#[cfg(windows)]
+fn same_drive(data: &Path, drive: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    fn disk(path: &Path) -> Option<u8> {
+        let Component::Prefix(prefix) = path.components().next()? else { return None };
+        match prefix.kind() {
+            Prefix::Disk(c) | Prefix::VerbatimDisk(c) => Some(c.to_ascii_uppercase()),
+            _ => None,
+        }
+    }
+    disk(data).is_some_and(|letter| disk(drive) == Some(letter))
+}
+
+#[cfg(all(windows, test))]
+#[test]
+fn only_the_drive_containing_the_portable_copy_may_close_it() {
+    let same = |p: &str| same_drive(Path::new(p), Path::new(r"F:\"));
+    assert!(same(r"f:\Flutto\data"));
+    assert!(same(r"\\?\F:\Flutto\data"));
+    assert!(!same(r"G:\Flutto\data"));
+    assert!(!same(r"\\server\share\data"));
+}
+
 /// `exe_dir\data` when `exe_dir` has a `data` folder or a `portable` marker file.
 pub fn detect_portable(exe_dir: &Path) -> Option<PathBuf> {
     let data = exe_dir.join(PORTABLE_DATA_DIR);

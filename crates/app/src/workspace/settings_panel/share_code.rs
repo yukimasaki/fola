@@ -310,7 +310,11 @@ pub(super) fn card(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> AnyElement 
                 .items_center()
                 .flex_wrap()
                 .gap(theme::s_8())
+                .when(crate::a11y::active(), |d| {
+                    d.child(crate::a11y::label_scope(t!("sharecode.title").into_owned().into()))
+                })
                 .child(scope)
+                .when(crate::a11y::active(), |d| d.child(crate::a11y::end_label_scope()))
                 .child(button(
                     "share-generate",
                     t!("sharecode.generate"),

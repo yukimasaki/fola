@@ -139,6 +139,11 @@ pub(super) fn panel_name(item: crate::explorer::scope::PanelItem) -> String {
     use crate::explorer::scope::PanelItem;
     match item {
         PanelItem::Scope(scope) => scope.label().into_owned(),
+        PanelItem::Target => t!("scope.target").into_owned(),
+        PanelItem::Method(method) => method.label().into_owned(),
+        PanelItem::Presets => t!("filter.presets").into_owned(),
+        PanelItem::Save => t!("filter.save").into_owned(),
+        PanelItem::Inherit => t!("filter.inherit").into_owned(),
         PanelItem::Filter(facet) => filter_name(facet),
         PanelItem::ClearFilters => t!("filter.clear_all").into_owned(),
         PanelItem::Contents => t!("filter.contents_tip").into_owned(),
@@ -286,6 +291,109 @@ fn search_subfolders_and_open_location(cx: &mut TestAppContext) {
     });
 }
 
+#[gpui::test]
+#[cfg_attr(not(windows), ignore = "written with Windows paths")]
+fn flutto_edit_filters_and_keep_their_identity(cx: &mut TestAppContext) {
+    use arke_core::index_query::Facet;
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\m", vec![file("clip.mp4", 1), file("clip.png", 1)]);
+    let (ws, cx) = setup_workspace_with(cx, fs, Arc::new(FakeShell::default()), r"C:\m");
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "load", loaded(r"C:\m"));
+    cx.simulate_resize(gpui::size(gpui::px(1380.), gpui::px(920.)));
+    let saved = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            crate::settings::SettingsStore::global(cx)
+                .read(cx)
+                .settings
+                .search_filters
+                .saved
+                .clone()
+        })
+    };
+    let pick = |cx: &mut VisualTestContext, keys: &str| {
+        click_drawn(cx, "filter-presets");
+        cx.simulate_keystrokes(keys);
+        cx.run_until_parked();
+    };
+    let condition = |cx: &mut VisualTestContext, facet, term| {
+        cx.update(|w, cx| view.update(cx, |v, cx| v.set_facet(facet, Some(term), w, cx)))
+    };
+    cx.dispatch_action(FocusFilter);
+    condition(cx, Facet::Type, "type:video");
+    click_drawn(cx, "filter-save");
+    cx.simulate_input("Video");
+    cx.simulate_keystrokes("enter");
+    pick(cx, "home down enter");
+    cx.simulate_input("Clips");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(saved(cx)[0].name, "Clips");
+    condition(cx, Facet::Size, "size:>1mb");
+    pick(cx, "home down down down enter");
+    cx.simulate_input(" cLips ");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(saved(cx).len(), 1);
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("Large");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(saved(cx)[1].name, "Large");
+    assert_eq!(saved(cx)[1].terms, ["type:video", "size:>1mb"]);
+    pick(cx, "end up enter");
+    assert_eq!(saved(cx)[0].name, "Large");
+    cx.simulate_keystrokes("escape");
+    // Editing a selection so it matches the other preset must not switch
+    // the target of an overwrite or deletion.
+    cx.update(|w, cx| view.update(cx, |v, cx| v.set_facet(Facet::Size, None, w, cx)));
+    click_drawn(cx, "filter-save");
+    let s = saved(cx);
+    assert_eq!(s[0].terms, s[1].terms);
+    pick(cx, "end enter escape");
+    assert_eq!(saved(cx).len(), 2);
+    pick(cx, "end enter enter");
+    let s = saved(cx);
+    assert_eq!(s.len(), 1);
+    assert_eq!(s[0].name, "Clips");
+    assert_eq!(view.update(cx, |v, _| view_names(v)), ["clip.mp4"]);
+}
+
+#[gpui::test]
+#[cfg_attr(not(windows), ignore = "written with Windows paths")]
+fn flutto_search_restores_regex_without_parsing_text_as_commands(cx: &mut TestAppContext) {
+    use crate::explorer::scope::{Scope, SearchMethod};
+    let fs = FakeFs::new();
+    fs.insert_dir(
+        r"C:\m",
+        vec![file("MVG.mp4", 1), file("MVP.mov", 1), file("MVP.png", 1)],
+    );
+    let (view, cx) = setup(cx, fs, Arc::default(), r"C:\m");
+    wait_until(cx, &view, "load", loaded(r"C:\m"));
+    let mut search = crate::settings::SessionSearch {
+        scope: Scope::Here,
+        within: None,
+        method: SearchMethod::Regex,
+        target: Default::default(),
+        text: r"^MV[PG]\..*$".into(),
+        regex_terms: vec!["type:video".into(), "content:invalid".into()],
+    };
+    view.update(cx, |v, cx| {
+        v.keep_search(search.clone(), cx);
+        v.run_kept_search(cx);
+        search.regex_terms.pop();
+        assert_eq!(v.stored_search().unwrap(), search);
+        assert_eq!(view_names(v), ["MVG.mp4", "MVP.mov"]);
+        assert!(!v.content_searching());
+    });
+    cx.dispatch_action(FocusFilter);
+    cx.simulate_input("[");
+    assert!(view.update(cx, |v, _| view_names(v)).is_empty());
+    cx.simulate_keystrokes("enter");
+    assert!(view.update(cx, |v, _| view_names(v)).is_empty());
+    cx.simulate_keystrokes("escape");
+    assert_eq!(
+        view.update(cx, |v, _| v.search.method),
+        SearchMethod::Normal
+    );
+}
 /// "Select an item when the pointer rests on it" works in the results of "Search subfolders" as it
 /// does in a folder's list (#1275): resting on a hit selects only that hit.
 #[gpui::test]
@@ -760,6 +868,24 @@ fn whole_computer_search_includes_chosen_network_locations(cx: &mut TestAppConte
         std::thread::sleep(Duration::from_millis(5));
     }
 
+    // Switching targets narrows the query only and leaves the registered locations intact.
+    use crate::explorer::scope::{PcTarget, SearchMethod};
+    for (target, path) in [
+        (PcTarget::Network, r"\nas\share\team\report-nas.txt"),
+        (PcTarget::Local, r"C:\docs\report-local.txt"),
+    ] {
+        view.update(cx, |v, cx| v.set_pc_target(target, cx));
+        wait_until(cx, &view, "one target", |v| final_hits(v) == [path]);
+        assert_eq!(global.update(cx, |g, _| g.net.len()), 1);
+    }
+    view.update(cx, |v, cx| {
+        v.set_search_method(SearchMethod::Regex, cx);
+        v.set_pc_target(PcTarget::All, cx);
+    });
+    wait_until(cx, &view, "both targets with a regular expression", |v| {
+        final_hits(v).len() == 2
+    });
+    view.update(cx, |v, cx| v.set_search_method(SearchMethod::Normal, cx));
     // Removed in settings: network results no longer appear.
     cx.update(|_, cx| {
         crate::settings::SettingsStore::global(cx)
@@ -909,6 +1035,15 @@ fn search_panel_keyboard(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(state(cx), on(PanelItem::Scope(Scope::Here)));
     cx.simulate_keystrokes("down");
+    assert_eq!(
+        state(cx),
+        on(PanelItem::Method(
+            crate::explorer::scope::SearchMethod::Normal
+        ))
+    );
+    cx.simulate_keystrokes("down");
+    assert_eq!(state(cx), on(PanelItem::Contents));
+    cx.simulate_keystrokes("down");
     assert_eq!(state(cx), on(PanelItem::Filter(Facet::Type)));
     // Enter opens the menu on "Any type"; Images is three rows down.
     cx.simulate_keystrokes("enter");
@@ -923,15 +1058,14 @@ fn search_panel_keyboard(cx: &mut TestAppContext) {
         "the menu closes, focus stays on its button"
     );
     wait_until(cx, &view, "type filter", |v| view_names(v) == ["a.jpg"]);
-    // Right to Clear filters (shown while a filter is set), Delete on a filter removes it.
-    cx.simulate_keystrokes("right right right");
+    // Clear filters is in the heading above the filters.
+    cx.simulate_keystrokes("up");
     assert_eq!(state(cx).1, Some(panel_name(PanelItem::ClearFilters)));
-    cx.simulate_keystrokes("left left left delete");
+    cx.simulate_keystrokes("down delete");
     assert!(view.update(cx, |v, _| v.query.is_empty()));
 
-    // Down to Contents (Tab would leave the panel: it is one stop), Space: the box takes focus
-    // inside the empty quotes.
-    cx.simulate_keystrokes("down");
+    // Up to Contents, Space puts the caret inside the empty quotes.
+    cx.simulate_keystrokes("up");
     assert_eq!(state(cx).1, Some(panel_name(PanelItem::Contents)));
     cx.simulate_keystrokes("space");
     cx.run_until_parked();
@@ -1320,7 +1454,7 @@ fn labs_filter_panel(cx: &mut TestAppContext) {
         cx.update(|w, cx| {
             view.update(cx, |v, cx| {
                 let ix = v
-                    .menu_choices(facet)
+                    .menu_choices(facet, cx)
                     .iter()
                     .position(|c| c.term.as_deref() == Some(term))
                     .unwrap();
@@ -1328,7 +1462,7 @@ fn labs_filter_panel(cx: &mut TestAppContext) {
                 assert!(v.query.contains(term));
                 assert!(v.facet_value(Facet::Labs(Rating)).is_some());
                 assert!(v.facet_value(facet).is_some());
-                assert!(v.menu_choices(facet)[ix].selected);
+                assert!(v.menu_choices(facet, cx)[ix].selected);
             })
         });
         cx.run_until_parked();
@@ -1542,4 +1676,226 @@ fn native_rating_search_without_scripts(cx: &mut TestAppContext) {
     view.update(cx,|v,cx|v.set_scope(Scope::Subfolders,cx));
     wait_until_ticking(cx,&view,"rated subfolder",|v|final_hits(v).len()==1);
     assert_eq!(view.update(cx,|v,_|v.search.results.as_ref().unwrap().hits[0].entry.name.to_string()),"travelA.jpg");
+}
+
+#[gpui::test]
+#[cfg_attr(not(windows), ignore = "written with Windows paths")]
+fn flutto_search_modes_keep_names_filters_and_the_active_scope(cx: &mut TestAppContext) {
+    use crate::explorer::scope::{Scope, SearchMethod};
+    use arke_core::index_query::Facet;
+    let fs = FakeFs::new();
+    fs.insert_dir(
+        r"C:\m",
+        vec![
+            file("MVG.mp4", 1),
+            file("MV-P.mp4", 1),
+            file("MVP.mkv", 1),
+            file("MVP.png", 1),
+        ],
+    );
+    let (view, cx) = setup(cx, fs, Arc::default(), r"C:\m");
+    wait_until(cx, &view, "load", loaded(r"C:\m"));
+    cx.simulate_resize(gpui::size(gpui::px(1350.), gpui::px(920.)));
+    cx.dispatch_action(FocusFilter);
+    cx.simulate_input("MVP");
+    view.update(cx, |v, _| {
+        assert_eq!(v.search.method, SearchMethod::Normal);
+        assert_eq!(view_names(v), ["MVP.mkv", "MVP.png"]);
+        assert!(v.similar_row().is_none());
+    });
+    cx.simulate_keystrokes("alt-down");
+    click_drawn(cx, "method-similar");
+    view.update(cx, |v, cx| {
+        assert_eq!(v.search.method, SearchMethod::Similar);
+        assert!(v.similar_row().is_some());
+        v.toggle_similar(cx);
+        assert_eq!(view_names(v), ["MVP.mkv", "MVP.png", "MV-P.mp4"]);
+    });
+    click_drawn(cx, "method-regex");
+    assert!(!view.update(cx, |v, _| v.contents_usable()));
+    cx.simulate_keystrokes("escape");
+    cx.dispatch_action(FocusFilter);
+    cx.simulate_input(r"^mv[gp]\.(mp4|mkv)$");
+    cx.update(|w, cx| {
+        view.update(cx, |v, cx| {
+            v.set_facet(Facet::Type, Some("type:video"), w, cx)
+        })
+    });
+    assert_eq!(
+        view.update(cx, |v, _| view_names(v)),
+        ["MVG.mp4", "MVP.mkv"]
+    );
+    view.update(cx, |v, cx| v.set_scope(Scope::Subfolders, cx));
+    wait_until(cx, &view, "expression in subfolders", |v| {
+        final_hits(v).len() == 2
+    });
+    view.update(cx, |v, cx| {
+        let stored = v.stored_search().unwrap();
+        assert_eq!(stored.method, SearchMethod::Regex);
+        assert_eq!(stored.regex_terms, ["type:video"]);
+        assert_eq!(stored.text, r"^mv[gp]\.(mp4|mkv)$");
+        assert!(v.search_matches(Some(&stored)));
+        v.set_scope(Scope::Here, cx);
+    });
+    cx.dispatch_action(FocusFilter);
+    cx.simulate_input("type:image .* content:foo [");
+    view.update(cx, |v, _| {
+        assert_eq!(v.stored_search().unwrap().regex_terms, ["type:video"]);
+        assert!(view_names(v).is_empty());
+        assert!(!v.content_searching());
+    });
+    cx.simulate_keystrokes("escape");
+    assert_eq!(
+        view.update(cx, |v, _| v.search.method),
+        SearchMethod::Normal
+    );
+}
+
+#[gpui::test]
+#[cfg_attr(not(windows), ignore = "written with Windows paths")]
+fn flutto_search_filter_save_recall_and_inheritance(cx: &mut TestAppContext) {
+    use crate::explorer::scope::SearchMethod;
+    use arke_core::index_query::Facet;
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\m", vec![file("clip.mp4", 1), file("clip.png", 1)]);
+    let (ws, cx) = setup_workspace_with(cx, fs, Arc::new(FakeShell::default()), r"C:\m");
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "load", loaded(r"C:\m"));
+    cx.simulate_resize(gpui::size(gpui::px(1380.), gpui::px(920.)));
+    let settings = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            crate::settings::SettingsStore::global(cx)
+                .read(cx)
+                .settings
+                .search_filters
+                .clone()
+        })
+    };
+    let chip = |cx: &mut VisualTestContext, term| {
+        cx.update(|w, cx| view.update(cx, |v, cx| v.set_facet(Facet::Type, term, w, cx)))
+    };
+    cx.dispatch_action(FocusFilter);
+    cx.simulate_input("clip");
+    chip(cx, Some("type:video"));
+    click_drawn(cx, "filter-save");
+    cx.simulate_input("My videos");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let s = settings(cx);
+    assert!(s.inherit);
+    assert_eq!(s.last, ["type:video"]);
+    assert_eq!(s.saved[0].name, "My videos");
+    assert_eq!(s.saved[0].terms, ["type:video"]);
+    assert_eq!(view.update(cx, |v, _| v.query.clone()), "type:video clip");
+    cx.simulate_keystrokes("escape escape");
+    cx.dispatch_action(FocusFilter);
+    assert_eq!(view.update(cx, |v, _| v.query.clone()), "type:video");
+    assert_eq!(view.update(cx, |v, _| view_names(v)), ["clip.mp4"]);
+    cx.update(|w, cx| view.update(cx, |v, cx| v.clear_filters(w, cx)));
+    assert!(settings(cx).last.is_empty());
+    assert_eq!(settings(cx).saved.len(), 1);
+    click_drawn(cx, "filter-presets");
+    click_drawn(cx, "preset-menu-0");
+    assert_eq!(view.update(cx, |v, _| v.query.clone()), "type:video");
+    click_drawn(cx, "filter-inherit");
+    assert!(!settings(cx).inherit);
+    cx.simulate_keystrokes("escape escape");
+    cx.dispatch_action(FocusFilter);
+    assert_eq!(view.update(cx, |v, _| v.query.clone()), "");
+    assert_eq!(settings(cx).saved.len(), 1);
+    assert_eq!(
+        view.update(cx, |v, _| v.search.method),
+        SearchMethod::Normal
+    );
+}
+
+#[gpui::test]
+#[cfg_attr(not(windows), ignore = "written with Windows paths")]
+fn flutto_imported_filters_never_inject_search_words_or_contents(cx: &mut TestAppContext) {
+    use crate::settings::{SavedFilter, SettingsStore};
+
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\m", vec![file("clip.mp4", 1), file("clip.png", 1)]);
+    let (ws, cx) = setup_workspace_with(cx, fs, Arc::new(FakeShell::default()), r"C:\m");
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "load", loaded(r"C:\m"));
+    cx.simulate_resize(gpui::size(gpui::px(1380.), gpui::px(920.)));
+    cx.update(|_, cx| {
+        SettingsStore::global(cx).update(cx, |store, cx| {
+            store.update(
+                |s| {
+                    let filters = &mut s.search_filters;
+                    filters.last = vec!["type:video".to_owned(), "content:unexpected".to_owned()];
+                    filters.saved = vec![
+                        SavedFilter {
+                            name: "Other PC".to_owned(),
+                            terms: filters.last.clone(),
+                        },
+                        SavedFilter {
+                            name: "Unknown".to_owned(),
+                            terms: vec!["not-a-condition".to_owned()],
+                        },
+                    ];
+                },
+                cx,
+            );
+        });
+    });
+    cx.dispatch_action(FocusFilter);
+    cx.run_until_parked();
+    assert_eq!(view.update(cx, |v, _| v.query.clone()), "");
+    cx.simulate_input("clip");
+    cx.simulate_keystrokes("alt-down");
+    for selector in ["preset-menu-0", "preset-menu-1"] {
+        click_drawn(cx, "filter-presets");
+        click_drawn(cx, selector);
+        assert_eq!(view.update(cx, |v, _| v.query.clone()), "clip");
+    }
+    // They can still be removed without running them or clearing the active search.
+    click_drawn(cx, "filter-presets");
+    cx.simulate_keystrokes("end enter enter");
+    cx.run_until_parked();
+    assert_eq!(view.update(cx, |v, _| v.query.clone()), "clip");
+    cx.update(|_, cx| {
+        let store = SettingsStore::global(cx);
+        let settings = &store.read(cx).settings;
+        assert_eq!(settings.search_filters.saved.len(), 1);
+        assert_eq!(settings.search_filters.saved[0].name, "Other PC");
+    });
+}
+
+#[gpui::test]
+#[cfg_attr(not(windows), ignore = "written with Windows paths")]
+fn flutto_pc_selector_and_outside_click_preserve_the_search(cx: &mut TestAppContext) {
+    use crate::explorer::scope::{PcTarget, Scope, SearchMethod};
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\m", vec![file("MVP.mp4", 1)]);
+    let (view, cx) = setup(cx, fs, Arc::default(), r"C:\m");
+    wait_until(cx, &view, "load", loaded(r"C:\m"));
+    cx.simulate_resize(gpui::size(gpui::px(1350.), gpui::px(920.)));
+    cx.dispatch_action(FocusFilter);
+    cx.simulate_input("MVP");
+    cx.simulate_keystrokes("alt-down");
+    click_drawn(cx, "method-similar");
+    click_drawn(cx, "pc-target");
+    click_drawn(cx, "pc-target-menu-2");
+    assert!(panel_shown(cx));
+    cx.simulate_click(
+        gpui::point(gpui::px(1100.), gpui::px(18.)),
+        gpui::Modifiers::none(),
+    );
+    cx.run_until_parked();
+    assert!(!panel_shown(cx));
+    view.update(cx, |v, _| {
+        assert_eq!(v.scope(), Scope::Computer);
+        assert_eq!(v.search.target, PcTarget::Network);
+        assert_eq!(v.search.method, SearchMethod::Similar);
+        assert_eq!(v.query, "MVP");
+    });
+    cx.dispatch_action(crate::explorer::FocusComputerSearch);
+    cx.simulate_keystrokes("escape");
+    view.update(cx, |v, _| {
+        assert_eq!(v.search.target, PcTarget::All);
+        assert_eq!(v.search.method, SearchMethod::Normal);
+    });
 }

@@ -103,6 +103,7 @@ enum What {
     Delete {
         device: String,
         path: String,
+        expected: Option<String>,
     },
     Rename {
         device: String,
@@ -205,6 +206,7 @@ enum Answer {
 /// An [`Object`] on the wire.
 #[derive(Debug, Serialize, Deserialize)]
 struct Item {
+    object_id: Option<String>,
     name: String,
     is_folder: bool,
     size: u64,
@@ -214,6 +216,7 @@ struct Item {
 impl From<&Object> for Item {
     fn from(o: &Object) -> Self {
         Self {
+            object_id: o.object_id.clone(),
             name: o.name.clone(),
             is_folder: o.is_folder,
             size: o.size,
@@ -225,6 +228,7 @@ impl From<&Object> for Item {
 impl From<Item> for Object {
     fn from(i: Item) -> Self {
         Self {
+            object_id: i.object_id,
             name: i.name,
             is_folder: i.is_folder,
             size: i.size,
@@ -651,7 +655,14 @@ fn answer(
             .access(&device, &path)
             .map_or_else(failed, |a| Answer::Access(a.into())),
         What::CreateFolder { device, path } => done(devices.create_folder(&device, &path)),
-        What::Delete { device, path } => done(devices.delete(&device, &path)),
+        What::Delete {
+            device,
+            path,
+            expected,
+        } => done(match expected {
+            Some(id) => devices.delete_moved(&device, &path, &id),
+            None => devices.delete(&device, &path),
+        }),
         What::Rename { device, path, name } => done(devices.rename(&device, &path, &name)),
         What::MoveInto {
             device,
@@ -959,6 +970,18 @@ impl PhoneHost {
         }
         link.say(id, what);
         Ok((link, id, rx))
+    }
+
+    fn request_delete(&self, device: &str, path: &str, expected: Option<&str>) -> RemoteResult<()> {
+        let what = || What::Delete {
+            expected: expected.map(str::to_owned),
+            device: device.to_owned(),
+            path: path.to_owned(),
+        };
+        match self.ask(Errand::Work, &what)? {
+            Answer::Done => Ok(()),
+            other => Err(unexpected(other)),
+        }
     }
 
     /// One request and its one answer. A request the host hadn't begun when it left is asked
@@ -1292,14 +1315,11 @@ impl Portable for PhoneHost {
     }
 
     fn delete(&self, device: &str, path: &str) -> RemoteResult<()> {
-        let what = || What::Delete {
-            device: device.to_owned(),
-            path: path.to_owned(),
-        };
-        match self.ask(Errand::Work, &what)? {
-            Answer::Done => Ok(()),
-            other => Err(unexpected(other)),
-        }
+        self.request_delete(device, path, None)
+    }
+
+    fn delete_moved(&self, device: &str, path: &str, expected: &str) -> RemoteResult<()> {
+        self.request_delete(device, path, Some(expected))
     }
 
     fn rename(&self, device: &str, path: &str, name: &str) -> RemoteResult<()> {

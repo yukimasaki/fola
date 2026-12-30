@@ -97,6 +97,7 @@ impl Node {
 
     fn object(name: &str, node: &Self) -> Object {
         Object {
+            object_id: None,
             name: name.to_owned(),
             is_folder: matches!(node, Self::Folder(_)),
             size: match node {
@@ -144,12 +145,18 @@ struct Fake {
     kept: Vec<String>,
     /// It gives no last-change date for anything it lists.
     undated: bool,
+    versions: BTreeMap<String, u64>,
 }
 
 impl Fake {
     /// `object`, without its date when the device gives none.
-    fn shown(&self, object: Object) -> Object {
+    fn shown(&self, path: &str, object: Object) -> Object {
         Object {
+            object_id: Some(format!(
+                "{}:{}",
+                path,
+                self.versions.get(path).copied().unwrap_or(0)
+            )),
             modified: object.modified.filter(|_| !self.undated),
             ..object
         }
@@ -199,11 +206,17 @@ pub struct FakeDevices {
     away: Mutex<Vec<Fake>>,
     /// What the devices were asked to change, in order: "write /a", "move /a -> /b".
     journal: Mutex<Vec<String>>,
+    reads: std::sync::atomic::AtomicUsize,
     /// Each file written and the date it was given, in order ([`Self::written_dates`]).
     dates: Mutex<Vec<(String, Option<SystemTime>)>>,
 }
 
 impl FakeDevices {
+    /// Number of requests for file contents (not metadata).
+    pub fn reads(&self) -> usize {
+        self.reads.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// Connects a device named `name` with key `key` holding `root` (its storages). It allows
     /// everything, with no limit of space.
     pub fn plug(&self, key: &str, name: &str, root: Node) {
@@ -218,6 +231,7 @@ impl FakeDevices {
             trip: None,
             kept: Vec::new(),
             undated: false,
+            versions: BTreeMap::new(),
         });
     }
 
@@ -335,7 +349,12 @@ impl Portable for FakeDevices {
         self.with(device, |fake| match fake.root.at(path) {
             Some(Node::Folder(items)) => Ok(items
                 .iter()
-                .map(|(k, v)| fake.shown(Node::object(k, v)))
+                .map(|(k, v)| {
+                    fake.shown(
+                        &format!("{}/{k}", path.trim_end_matches('/')),
+                        Node::object(k, v),
+                    )
+                })
                 .collect()),
             Some(Node::File(_)) => Err(RemoteError::Server("not a folder".into())),
             None => Err(RemoteError::NotFound),
@@ -346,7 +365,7 @@ impl Portable for FakeDevices {
         self.with(device, |fake| {
             let node = fake.root.at(path).ok_or(RemoteError::NotFound)?;
             let name = segments(path).last().copied().unwrap_or_default();
-            Ok(fake.shown(Node::object(name, node)))
+            Ok(fake.shown(path, Node::object(name, node)))
         })
     }
 
@@ -358,6 +377,8 @@ impl Portable for FakeDevices {
         max: u64,
         sink: &dyn TransferSink,
     ) -> RemoteResult<u64> {
+        self.reads
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let bytes = self.with(device, |fake| match fake.root.at(path) {
             Some(Node::File(bytes)) => Ok(bytes.clone()),
             Some(Node::Folder(_)) => Err(RemoteError::Server("not a file".into())),
@@ -478,6 +499,7 @@ impl Portable for FakeDevices {
                 Some(_) => {}
             }
             let freed = items.remove(name).map_or(0, |node| node.size());
+            *fake.versions.entry(path.to_owned()).or_default() += 1;
             if let Some(free) = &mut fake.access.free {
                 *free += freed;
             }

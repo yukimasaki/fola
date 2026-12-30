@@ -35,6 +35,9 @@ fn whole_pc<'a>(
         GlobalSearch::enable(cx);
     });
     cx.dispatch_action(FocusFilter);
+    view.update(cx, |v, cx| {
+        v.set_search_method(crate::explorer::scope::SearchMethod::Similar, cx)
+    });
     cx.simulate_input(query);
     cx.update(|window, cx| {
         view.update(cx, |v, cx| {
@@ -184,6 +187,9 @@ fn subfolder_search_lists_similar_names_after_exact_ones(cx: &mut TestAppContext
     let (view, cx) = setup(cx, Arc::clone(&fs), Arc::default(), r"C:\s");
     wait_until(cx, &view, "load", loaded(r"C:\s"));
     cx.dispatch_action(FocusSearch);
+    view.update(cx, |v, cx| {
+        v.set_search_method(crate::explorer::scope::SearchMethod::Similar, cx)
+    });
     cx.simulate_input("notes");
     wait_until(cx, &view, "the exact hit", |v| {
         final_hits(v) == ["notes.txt"]
@@ -251,6 +257,9 @@ fn the_similar_results_row_is_a_keyboard_stop(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx, fs, Arc::clone(&shell), r"C:\k");
     wait_until(cx, &view, "load", loaded(r"C:\k"));
     cx.dispatch_action(FocusSearch);
+    view.update(cx, |v, cx| {
+        v.set_search_method(crate::explorer::scope::SearchMethod::Similar, cx)
+    });
     cx.simulate_input("notes");
     wait_until(cx, &view, "the exact hits", |v| {
         final_hits(v).len() == 2 && v.similar_row() == Some((2, SimilarRow::Closed))
@@ -320,6 +329,9 @@ fn this_folder<'a>(
     let (view, cx) = setup(cx, fs, Arc::clone(&shell), r"C:\h");
     wait_until(cx, &view, "load", loaded(r"C:\h"));
     cx.dispatch_action(FocusFilter);
+    view.update(cx, |v, cx| {
+        v.set_search_method(crate::explorer::scope::SearchMethod::Similar, cx)
+    });
     cx.simulate_input(query);
     view.update(cx, |v, _| assert_eq!(v.scope(), Scope::Here));
     (view, shell, cx)
@@ -421,6 +433,13 @@ fn this_folder_shows_similar_names_when_none_match_as_typed(cx: &mut TestAppCont
     ] {
         cx.simulate_keystrokes("escape");
         cx.dispatch_action(FocusFilter);
+        // Check each expression independently in the same matching mode.
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                v.clear_filters(window, cx);
+                v.set_search_method(crate::explorer::scope::SearchMethod::Similar, cx);
+            })
+        });
         cx.simulate_input(query);
         let names: Vec<String> = names.into_iter().map(ToOwned::to_owned).collect();
         assert_eq!(shown(cx), (names, None), "{query}");
@@ -453,6 +472,9 @@ fn this_folder_reads_the_files_whose_name_matches_as_typed(cx: &mut TestAppConte
     let (view, cx) = setup(cx, fs, Arc::default(), r"C:\r");
     wait_until(cx, &view, "load", loaded(r"C:\r"));
     cx.dispatch_action(FocusFilter);
+    view.update(cx, |v, cx| {
+        v.set_search_method(crate::explorer::scope::SearchMethod::Similar, cx)
+    });
     cx.simulate_input("notes content:invoice");
     wait_until_ticking(cx, &view, "read", |v| !v.content_searching());
     view.update(cx, |v, _| {
@@ -469,6 +491,9 @@ fn this_folder_reads_the_files_whose_name_matches_as_typed(cx: &mut TestAppConte
     // The only name as typed doesn't have the words in it: the similar one is read too.
     cx.simulate_keystrokes("escape");
     cx.dispatch_action(FocusFilter);
+    view.update(cx, |v, cx| {
+        v.set_search_method(crate::explorer::scope::SearchMethod::Similar, cx)
+    });
     cx.simulate_input("empty content:invoice");
     wait_until_ticking(cx, &view, "read", |v| !v.content_searching());
     view.update(cx, |v, _| {

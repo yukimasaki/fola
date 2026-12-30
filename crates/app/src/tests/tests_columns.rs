@@ -1534,6 +1534,7 @@ fn labs_media_columns_and_filter(cx: &mut TestAppContext) {
     wait_until(cx, &view, "codec sorted", |v| {
         view_names(v)[0] == "labs38.mp4"
     });
+    // Each query tests a single column independently of prior searches.
     for (query, want) in [
         ("width:>=1000", "labs38.mp4"),
         ("duration:>3m", "labs38.mp4"),
@@ -1541,6 +1542,7 @@ fn labs_media_columns_and_filter(cx: &mut TestAppContext) {
         ("codec:AVC", "labs38.mp4"),
     ] {
         cx.dispatch_action(FocusFilter);
+        cx.update(|window, cx| view.update(cx, |v, cx| v.clear_filters(window, cx)));
         cx.simulate_input(query);
         wait_until(cx, &view, query, |v| view_names(v) == [want]);
         cx.simulate_keystrokes("escape");

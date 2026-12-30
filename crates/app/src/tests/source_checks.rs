@@ -302,6 +302,10 @@ const STAYS_LOCAL: &[&str] = &[
     "workspace/menu_editor.rs letter_button",
     // Delegates to pane::quiet_button, which builds the standard IconButton.
     "explorer/preview/quick_look.rs hover_open_button",
+    // Both wrappers only adapt arguments to the same component. The former
+    // delegates to quiet_button_glyph, the latter to rows::guarded_switch.
+    "explorer/preview/pane.rs quiet_button",
+    "workspace/settings_panel/startup.rs local_switch",
     // The layout editor's choices of the pane bar's states: one stop of its own keyboard walk
     // each (the editor takes every key), lit by its cursor, not focusable controls.
     "workspace/edit_layout.rs chip",
@@ -1022,7 +1026,10 @@ const SHARED_STATE: &[(&str, &str)] = &[
         "api.rs WINDOWS",
         "what the integration API reports of each window; never drawn",
     ),
-    ("brand.rs LIGHT", "immutable light artwork decoded once"),
+    ("brand.rs LOGO", "immutable light wordmark decoded once"),
+    ("brand.rs LOGO_DARK", "immutable dark wordmark decoded once"),
+    ("plugins/background/disk.rs WRITER", "serializes replacement of one encrypted file, never drawn"),
+    ("workspace/settings_panel/appearance.rs PREVIEW_SOURCE", "small original for the panel to process on slider changes, not a texture"),
     ("platform/windows/overlay_host.rs SYNCED", "shell overlay lookup cache"),
     ("platform/windows/overlay_host.rs ROOT_HOST", "one bounded cloud query helper per process"),
     ("explorer/preview/fast_picture.rs RECENT", "decoded frames delivered by preview events"),
@@ -1034,7 +1041,6 @@ const SHARED_STATE: &[(&str, &str)] = &[
     ("plugins/glass.rs STRENGTH", "theme snapshot; settings changes invalidate the windows"),
     ("plugins/glass.rs ANGLE", "theme snapshot; settings changes invalidate the windows"),
     ("plugins/glass.rs OPACITY", "theme snapshot; settings changes invalidate the windows"),
-    ("brand.rs DARK", "immutable dark artwork decoded once"),
     ("explorer/labs_media.rs CACHE", "worker result cache; views receive their own completion"),
     ("explorer/preview/pane.rs NEXT", "identifier allocator, not presentation state"),
     ("labs/windows/batch.rs RUNNING", "worker guard; SettingsChanged signals start and completion"),
@@ -1859,10 +1865,6 @@ const NOT_DRAWN: &[(&str, &str)] = &[
         "prevents duplicate switch requests across windows, no view reads this guard",
     ),
     (
-        "finish_first.rs Waiting",
-        "a quit waiting for file operations; nothing draws from it",
-    ),
-    (
         "explorer/top_bar.rs AdminAlone",
         "set before the first window opens, if at all, and never changed",
     ),
@@ -2477,7 +2479,7 @@ const TEST_HOOKS: &[(&str, &str)] = &[
         REACHES,
     ),
     // Stands in for a server that keeps no extended attributes (#2228).
-    ("platform/windows/fast_copy.rs refuse_eas_for_test", SETS_UP),
+    ("platform/windows/fast_copy.rs refuse_extras_for_test", SETS_UP),
     // Stands in for security software that refuses Arke's own copy of a file.
     ("platform/windows/fast_copy.rs refuse_for_test", SETS_UP),
     // Stands in for a drive that refuses copy flags (Remote Desktop's redirected drives, #1804),

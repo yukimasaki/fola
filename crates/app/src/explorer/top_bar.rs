@@ -297,7 +297,7 @@ impl Explorer {
             .focus_handle(cx)
             .contains_focused(window, cx);
         // The search panel below counts as part of the box.
-        if in_box || self.panel.focus.contains_focused(window, cx) {
+        if in_box || self.panel_has_focus(window, cx) {
             return SearchBox::Typing;
         }
         SearchBox::Idle {
@@ -337,6 +337,10 @@ impl Explorer {
             + theme::s_6() * 3.
             + theme::s_20()
             + chip
+            + self.search.method.chip().map_or(Pixels::ZERO, |label| {
+                text_width(&label, theme::fs_12(), theme::FW_STRONG, window).ceil()
+                    + theme::s_6() * 3.
+            })
             + theme::s_8()
     }
 
@@ -889,6 +893,11 @@ impl Explorer {
                     .is_focused(window);
                 this.top_row.search_press = (!typing && moves_window).then_some(e.position);
                 this.top_row.search_typing_on_press = typing;
+                if this.panel.dismissed {
+                    this.panel.dismissed = false;
+                    this.panel.strip_open = true;
+                    cx.notify();
+                }
             }
         }))
         .on_mouse_down(

@@ -184,7 +184,7 @@ pub(crate) fn follow(
         if !store.loaded {
             return;
         }
-        let enabled = super::PICKER.enabled(&store.settings);
+        let enabled = super::PICKER.active_here(&store.settings);
         let list = &store.settings.picker_exclude;
         if active
             .as_ref()

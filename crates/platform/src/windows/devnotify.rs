@@ -374,12 +374,12 @@ impl Watcher {
 }
 
 /// `WM_DEVICECHANGE`: broadcasts about drive letters, and notices on our volume handles.
-fn on_device_change(wparam: WPARAM, lparam: LPARAM) {
+fn on_device_change(wparam: WPARAM, lparam: LPARAM) -> bool {
     if lparam.0 == 0 {
-        return;
+        return false;
     }
     let Ok(kind) = u32::try_from(wparam.0) else {
-        return;
+        return false;
     };
     // SAFETY: for these events lparam points at a DEV_BROADCAST_HDR from Windows, valid for the
     // duration of the message.
@@ -387,10 +387,10 @@ fn on_device_change(wparam: WPARAM, lparam: LPARAM) {
     WATCHER.with(|cell| {
         // A notice sent while one is being handled (shouldn't happen) is skipped, not a panic.
         let Ok(mut watcher) = cell.try_borrow_mut() else {
-            return;
+            return false;
         };
         let Some(watcher) = watcher.as_mut() else {
-            return;
+            return false;
         };
         if header.dbch_devicetype == DBT_DEVTYP_VOLUME {
             // SAFETY: the header says this is a DEV_BROADCAST_VOLUME.
@@ -424,6 +424,11 @@ fn on_device_change(wparam: WPARAM, lparam: LPARAM) {
             };
             if let (Some(event), Some(letter)) = (event, watcher.letter_of(notice.dbch_hdevnotify))
             {
+                // The exe and the last settings write still need this volume. Never wait for
+                // GPUI in a window procedure. Finish on the UI thread, then the user retries.
+                if event == DevEvent::QueryRemove && crate::paths::portable_on_drive(&root(letter)) {
+                    return watcher.events.send(DriveEvent::PortableEject).is_ok();
+                }
                 let was_gone = watcher
                     .volumes
                     .get(&letter)
@@ -438,7 +443,8 @@ fn on_device_change(wparam: WPARAM, lparam: LPARAM) {
                 }
             }
         }
-    });
+        false
+    })
 }
 
 /// The path a shell item id list names, if it is a file system folder (not longer than
@@ -587,8 +593,9 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
         on_setting_change(wparam, lparam);
     }
     if msg == WM_DEVICECHANGE {
-        on_device_change(wparam, lparam);
-        // TRUE: never deny a removal (BROADCAST_QUERY_DENY); Arke only gets out of the way.
+        if on_device_change(wparam, lparam) {
+            return LRESULT(windows::Win32::UI::WindowsAndMessaging::BROADCAST_QUERY_DENY as isize);
+        }
         return LRESULT(1);
     }
     if msg == WM_SHELL_NOTICE {

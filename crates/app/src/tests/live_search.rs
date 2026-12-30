@@ -346,6 +346,9 @@ fn sorted_by_date_the_newest_of_all_matches_are_listed(cx: &mut TestAppContext) 
 #[cfg_attr(not(windows), ignore = "written with Windows paths")]
 fn similar_results_stay_listed_when_a_match_comes(cx: &mut TestAppContext) {
     let mut pc = Pc::search(cx, vec![file("r_e_p_o_r_t.txt", 1)], "report", false);
+    pc.view.update(pc.cx, |v, cx| {
+        v.set_search_method(crate::explorer::scope::SearchMethod::Similar, cx)
+    });
     pc.wait_hits("the similar one", &["r_e_p_o_r_t.txt"]);
     pc.make("report.txt");
     pc.wait_hits("both", &["r_e_p_o_r_t.txt", "report.txt"]);

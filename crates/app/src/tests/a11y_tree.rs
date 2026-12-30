@@ -446,9 +446,16 @@ fn tab_passes_the_search_panel_and_crosses_the_pane_row(cx: &mut TestAppContext)
     );
     // Every control of the panel is reached with the arrows, not with more Tabs.
     cx.simulate_keystrokes("down");
-    assert_eq!(panel(cx).1, Some(on(PanelItem::Filter(Facet::Type))));
+    assert_eq!(
+        panel(cx).1,
+        Some(on(PanelItem::Method(
+            crate::explorer::scope::SearchMethod::Normal
+        )))
+    );
     cx.simulate_keystrokes("down");
     assert_eq!(panel(cx).1, Some(on(PanelItem::Contents)));
+    cx.simulate_keystrokes("down");
+    assert_eq!(panel(cx).1, Some(on(PanelItem::Filter(Facet::Type))));
     cx.simulate_keystrokes("tab");
     assert_eq!(stop(cx), "list0", "Tab leaves the panel");
 
@@ -742,6 +749,9 @@ fn the_similar_results_row_reads_as_the_focused_item(cx: &mut TestAppContext) {
     wait_until(cx, &view, "load", loaded(r"C:\k"));
     cx.simulate_a11y_activation();
     cx.dispatch_action(FocusSearch);
+    view.update(cx, |v, cx| {
+        v.set_search_method(crate::explorer::scope::SearchMethod::Similar, cx)
+    });
     cx.simulate_input("notes");
     wait_until(cx, &view, "the exact hit", |v| {
         final_hits(v) == ["notes.txt"] && v.similar_row() == Some((1, SimilarRow::Closed))

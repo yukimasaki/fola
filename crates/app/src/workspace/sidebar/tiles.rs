@@ -331,7 +331,7 @@ impl Sidebar {
             .cursor_pointer()
             .text_size(theme::fs_12())
             .relative()
-            // One faint frame, like a group's, in every state: what the state changes is the fill.
+            // Keep one inset frame. The current tile also has an accent in dark mode.
             // A layer, so it takes no room, inside the tile: outside, the scrolling sidebar's edge
             // cuts it off (#220).
             .child(
@@ -340,7 +340,9 @@ impl Sidebar {
                     .inset_0()
                     .rounded(theme::r_8())
                     .border_1()
-                    .border_color(if crate::plugins::glass::enabled() {
+                    .border_color(if here && theme::is_dark() {
+                        theme::signal_line()
+                    } else if crate::plugins::glass::enabled() {
                         crate::plugins::glass::sheen(0.86, 0.21)
                     } else {
                         theme::line()

@@ -7,11 +7,13 @@ use crate::{assets::Icon, components::Switch, labs, theme};
 use gpui::{AnyElement, Context, div, prelude::*};
 use rust_i18n::t;
 
+mod tab_design;
+
 impl SettingsPanel {
     pub(super) fn labs_cards(
         &self,
         window: &gpui::Window,
-        _ui: &super::Ui,
+        ui: &super::Ui,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let busy = labs::busy();
@@ -27,6 +29,7 @@ impl SettingsPanel {
             }),
         );
         let mut cards = vec![title.into_any_element(), rows::group(None, vec![header])];
+        self.tab_design_lab(&mut cards, ui, cx);
         #[cfg(windows)]
         {
             use crate::platform::sys::video_labs as engine;

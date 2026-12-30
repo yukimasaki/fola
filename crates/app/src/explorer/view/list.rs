@@ -136,8 +136,9 @@ impl Explorer {
     /// The buttons of the page of a folder that can't be opened, in the order drawn; none while
     /// it isn't shown.
     fn failed_buttons(&self) -> Vec<FocusHandle> {
-        // A search across the PC shows over it.
-        let Some(failed) = self.failed.as_ref().filter(|_| !self.search.mode) else {
+        // A search across the PC shows over it, and so does the note for a blank disc.
+        let covered = self.search.mode || self.blank_disc.is_some();
+        let Some(failed) = self.failed.as_ref().filter(|_| !covered) else {
             return Vec::new();
         };
         let [action, up, edit, retry] = &self.failed_keys;
@@ -146,8 +147,11 @@ impl Explorer {
             return vec![action.clone(), retry.clone()];
         }
         let mut out = vec![action.clone()];
-        // Format, beside Try again (#1516).
-        if matches!(self.error_action, Some(ErrorAction::BrokenDrive(_))) {
+        // Format (#1516) or File Explorer, beside Try again.
+        if matches!(
+            self.error_action,
+            Some(ErrorAction::BrokenDrive(_) | ErrorAction::UnlistedDisc(_))
+        ) {
             out.push(retry.clone());
         }
         if arke_core::path::parent(&failed.path).is_some() {
@@ -158,10 +162,16 @@ impl Explorer {
     }
 
     /// What that page's button `ix` does (0 Retry, Sign in or Get access, 1 Up, 2 Edit path, 3
-    /// Retry beside Get access, or Format beside Try again), clicked or pressed from the keyboard.
+    /// Retry beside Get access, or Format or File Explorer beside Try again), clicked or pressed
+    /// from the keyboard.
     fn press_failed(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         match ix {
             0 if self.error_action.is_some() => self.run_error_action(window, cx),
+            3 if matches!(self.error_action, Some(ErrorAction::UnlistedDisc(_))) => {
+                if let Some(ErrorAction::UnlistedDisc(root)) = self.error_action.clone() {
+                    self.disc_in_file_explorer(root);
+                }
+            }
             3 if matches!(self.error_action, Some(ErrorAction::BrokenDrive(_))) => {
                 if let Some(ErrorAction::BrokenDrive(root)) = self.error_action.clone() {
                     // Windows' own dialog, as the drive's menu has it; the drive is tried again
@@ -382,6 +392,7 @@ impl Explorer {
             focused,
             drop_ok.as_ref().map(Rc::clone),
         )
+        .when(self.retained_selection(is_selected), Self::show_retained)
         .group_drag_over::<TagDrag>(group.clone(), tag_over);
         // The row's wash draws the highlight of a folder or program row; a file inside an expanded
         // folder passes drops to that folder and isn't highlighted itself.
@@ -415,6 +426,14 @@ impl Explorer {
             .child(wash)
     }
 
+    pub(super) fn retained_selection(&self, selected: bool) -> bool {
+        selected && self.pane.split && !self.pane.active && theme::is_dark()
+    }
+
+    fn show_retained<T: gpui::Styled>(el: T) -> T {
+        el.bg(theme::signal_wash()).border_color(theme::retained_selection_line())
+    }
+
     /// A tile: [`Self::item_events`], with the selection background, cursor ring and drop
     /// target drawn on the tile itself. `program`: it is a program or shortcut that takes the files
     /// dropped on it ([`Self::drop_program`]).
@@ -443,6 +462,7 @@ impl Explorer {
                 theme::clear()
             })
             .when(is_selected, |d| d.bg(theme::list_selection(focused)))
+            .when(self.retained_selection(is_selected), Self::show_retained)
             .when(!is_selected, |d| d.hover(|s| s.bg(theme::wash())))
             .drag_over::<TagDrag>(|s, _, _, _| tag_over(s))
     }
@@ -1711,13 +1731,21 @@ impl Explorer {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let mut others: Vec<AnyElement> = Vec::new();
-        if matches!(self.error_action, Some(ErrorAction::BrokenDrive(_))) {
-            // Format, beside Try again, on the page of a drive that can't be read (#1516).
+        // Beside Try again, on the page of a drive that can't be read: Format (#1516), or for a disc
+        // File Explorer.
+        let beside = match &self.error_action {
+            Some(ErrorAction::BrokenDrive(_)) => Some(("failed-format", t!("menu.format_drive"))),
+            Some(ErrorAction::UnlistedDisc(_)) => {
+                Some(("failed-disc", t!("menu.open_in_explorer")))
+            }
+            _ => None,
+        };
+        if let Some((id, label)) = beside {
             others.push(
                 outline_button(
-                    "failed-format",
+                    id,
                     Some(&self.failed_keys[3]),
-                    t!("menu.format_drive"),
+                    label,
                     cx.listener(|this, _: &ClickEvent, w, cx| this.press_failed(3, w, cx)),
                     cx,
                 )
@@ -1967,6 +1995,17 @@ impl Explorer {
                 .child(text)
                 .into_any_element()
         };
+        if self.invalid_expression() {
+            return Self::empty_state(
+                svg()
+                    .path(Icon::Search.path())
+                    .size(theme::icon_empty())
+                    .text_color(theme::danger())
+                    .into_any_element(),
+                t!("filter.regex_invalid").into_owned(),
+                None,
+            );
+        }
         if self.search.global
             && let Some(placeholder) = self.computer_placeholder(cx)
         {
@@ -2025,11 +2064,9 @@ impl Explorer {
                 Some(_) if view_len == Some(0) && self.content_searching() => {
                     message(t!("list.searching_contents").to_string().into())
                 }
-                Some(_) if view_len == Some(0) && self.is_filtering() => self.no_match_state(
-                    t!("list.no_filter_match").into_owned(),
-                    Some(t!("list.no_filter_hint").into_owned()),
-                    cx,
-                ),
+                Some(_) if view_len == Some(0) && self.is_filtering() => {
+                    self.no_match_state(t!("list.no_match").into_owned(), None, cx)
+                }
                 // A server without (visible) shares takes no new folders.
                 Some(model)
                     if view_len == Some(0) && model.complete && lists_shares(Some(&model.path)) =>

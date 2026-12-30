@@ -18,9 +18,7 @@
 pub(super) mod labs;
 
 pub(crate) fn facets() -> impl Iterator<Item = Facet> {
-    let base = FACETS.into_iter();
-    let base = base.chain(labs::enabled());
-    base
+    FACETS.into_iter().chain(labs::enabled())
 }
 
 use std::borrow::Cow;
@@ -74,7 +72,15 @@ pub(crate) const FACETS: [Facet; 3] = [Facet::Type, Facet::Size, Facet::Date];
 /// Inputs a filter result depends on: directory, content version, sort, query, and whether the
 /// names similar to it are listed too; when it asks for tags, the state of the list of those too.
 /// Any change means recompute.
-pub(super) type FilterKey = (Gen, u64, SortSpec, String, bool, Option<u64>);
+pub(super) type FilterKey = (
+    Gen,
+    u64,
+    SortSpec,
+    String,
+    bool,
+    Option<u64>,
+    super::scope::SearchMethod,
+);
 
 /// A filter result and the inputs it was made from.
 pub(super) struct Filtered {
@@ -87,21 +93,13 @@ pub(super) struct Filtered {
 }
 
 impl Filtered {
-    pub(super) fn labs(key: FilterKey, entries: Vec<Entry>) -> Self {
-        Self {
-            key,
-            entries: Arc::new(entries),
-            similar: 0,
-            possible: false,
-        }
-    }
     /// What was `found` for `query` with the inputs `key`.
     pub(super) fn new(key: FilterKey, query: &Query, found: NameHits) -> Self {
         Self {
             key,
             entries: Arc::new(found.entries),
             similar: found.similar,
-            possible: iq::has_similar(&query.text),
+            possible: query.names != iq::NameMatch::Exact && iq::has_similar(&query.text),
         }
     }
 
@@ -194,19 +192,74 @@ struct Reading {
     tx: flume::Sender<Found>,
 }
 
+fn tag_facet(facet: Facet) -> bool {
+    match facet {
+        Facet::Tag => true,
+        #[cfg(feature = "labs")]
+        Facet::Labs(iq::LabFacet::Tags) => true,
+        _ => false,
+    }
+}
+
+/// Keep rating and tags together when they fit. Extra Labs media filters
+/// start on their own row and wrap using the same rules.
+fn wrap_filters(items: &[(Facet, Pixels)], width: Pixels, gap: Pixels) -> Vec<Vec<Facet>> {
+    let mut rows = Vec::new();
+    let mut row = Vec::new();
+    let mut used = Pixels::ZERO;
+    let mut i = 0;
+    while i < items.len() {
+        let (facet, w) = items[i];
+        let pair = facet == Facet::Labs(iq::LabFacet::Rating)
+            && items.get(i + 1).is_some_and(|next| tag_facet(next.0));
+        let need = if pair && w + gap + items[i + 1].1 <= width {
+            w + gap + items[i + 1].1
+        } else {
+            w
+        };
+        let media = |f| matches!(f, Facet::Labs(v) if v != iq::LabFacet::Rating && !tag_facet(f));
+        if !row.is_empty()
+            && (used + gap + need > width || (media(facet) && !media(items[i - 1].0)))
+        {
+            rows.push(std::mem::take(&mut row));
+            used = Pixels::ZERO;
+        }
+        if !row.is_empty() {
+            used += gap;
+        }
+        used += w;
+        row.push(facet);
+        i += 1;
+    }
+    if !row.is_empty() {
+        rows.push(row);
+    }
+    rows
+}
+
 /// Where the panel and its filter buttons were drawn last frame, so a filter's menu can open
 /// right under its button inside the panel (screen readers then keep it in the panel's tree).
 #[derive(Default)]
 pub(crate) struct PanelGeometry {
-    panel: Option<Bounds<Pixels>>,
-    buttons: [Option<Bounds<Pixels>>; 9],
-    scroll: gpui::ScrollHandle,
+    pub(super) panel: Option<Bounds<Pixels>>,
+    pub(super) search_box: Option<Bounds<Pixels>>,
+    pub(super) dropdown: Option<Bounds<Pixels>>,
+    pub(super) target: Option<Bounds<Pixels>>,
+    pub(super) presets: Option<Bounds<Pixels>>,
+    pub(super) rows: Vec<Vec<Facet>>,
+    buttons: [Option<Bounds<Pixels>>; 10],
+    pub(super) scroll: gpui::ScrollHandle,
+    pub(super) drag: crate::scrollbar::ScrollbarDrag,
 }
 
 /// Which bounds a [`measure`] element records.
 #[derive(Clone, Copy)]
-enum Measured {
+pub(super) enum Measured {
     Panel,
+    SearchBox,
+    Dropdown,
+    Target,
+    Presets,
     Button(usize),
 }
 
@@ -215,6 +268,10 @@ impl PanelGeometry {
     fn set(&mut self, what: Measured, bounds: Bounds<Pixels>) -> bool {
         let slot = match what {
             Measured::Panel => &mut self.panel,
+            Measured::SearchBox => &mut self.search_box,
+            Measured::Dropdown => &mut self.dropdown,
+            Measured::Target => &mut self.target,
+            Measured::Presets => &mut self.presets,
             Measured::Button(ix) => &mut self.buttons[ix],
         };
         let moved = *slot != Some(bounds);
@@ -223,8 +280,43 @@ impl PanelGeometry {
     }
 }
 
+/// Anchor every dropdown to its button, including in short or scaled windows.
+/// Place it outside the clipping scroll area and keep the options accessible.
+pub(super) fn place_menu(
+    panel: Bounds<Pixels>,
+    button: Bounds<Pixels>,
+    viewport_height: Pixels,
+    count: usize,
+    width: Pixels,
+) -> (gpui::Div, Pixels) {
+    let width = width.min(panel.size.width);
+    let left = (button.left() - panel.left())
+        .min(panel.size.width - width)
+        .max(Pixels::ZERO);
+    let gap = theme::s_4();
+    let below = viewport_height - button.bottom() - gap - theme::s_8();
+    let above = button.top() - gap - theme::s_8();
+    let ideal = (theme::h_ctl_md() * (count as f32)
+        + theme::menu_inset() * 2.
+        + theme::s_4()
+        + gpui::px(1.))
+    .min(theme::scaled_px(360.));
+    let up = below < ideal && above > below;
+    let height = if up { above } else { below }
+        .min(ideal)
+        .max(theme::h_ctl_md());
+    let positioned = div().absolute().left(left).w(width).map(|d| {
+        if up {
+            d.bottom(panel.bottom() - button.top() + gap)
+        } else {
+            d.top(button.bottom() - panel.top() + gap)
+        }
+    });
+    (positioned, height)
+}
+
 /// Invisible element recording where its parent was drawn.
-fn measure(geometry: &Rc<RefCell<PanelGeometry>>, what: Measured) -> impl IntoElement {
+pub(super) fn measure(geometry: &Rc<RefCell<PanelGeometry>>, what: Measured) -> impl IntoElement {
     let geometry = Rc::clone(geometry);
     canvas(
         move |bounds, window, _| {
@@ -312,7 +404,8 @@ const fn facet_id(facet: Facet) -> &'static str {
 
 const fn facet_slot(facet: Facet) -> usize {
     match facet {
-        Facet::Type | Facet::Content | Facet::Tag => 0,
+        Facet::Type | Facet::Content => 0,
+        Facet::Tag => 9,
         Facet::Size => 1,
         Facet::Date => 2,
         Facet::Labs(f) => 3 + f as usize,
@@ -405,6 +498,7 @@ impl Explorer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.reset_search_options();
         self.set_scope(crate::explorer::scope::Scope::Computer, cx);
         self.write_query(text, None, true, window, cx);
     }
@@ -422,6 +516,11 @@ impl Explorer {
         // The conditions become the box's tokens, the rest its text (`search_tokens.rs`); a caret
         // keeps its distance from the end, where `content:"…"` is.
         let (terms, rest) = take_conditions(&text, false);
+        let rest = if self.search.method == super::scope::SearchMethod::Regex {
+            self.filter_input.read(cx).query_text()
+        } else {
+            rest
+        };
         let caret = caret.map(|at| rest.len().saturating_sub(text.len().saturating_sub(at)));
         self.filter_terms = terms;
         // Ctrl+Z in the box takes the filter back out.
@@ -450,7 +549,7 @@ impl Explorer {
         if let Facet::Labs(f) = facet {
             self.panel.menu = None;
             self.write_query(
-                labs::rewrite(&self.query, Some(f), term),
+                labs::rewrite(self.query_syntax(), Some(f), term),
                 None,
                 false,
                 window,
@@ -458,13 +557,16 @@ impl Explorer {
             );
             return;
         }
-        let text = iq::set_facet(&self.query, facet, term);
+        let text = iq::set_facet(self.query_syntax(), facet, term);
         self.panel.menu = None;
         self.write_query(text, None, false, window, cx);
     }
 
     pub(crate) fn toggle_contents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let on = !iq::has_content_term(&self.query);
+        if self.search.method == super::scope::SearchMethod::Regex {
+            return;
+        }
+        let on = !iq::has_content_term(self.query_syntax());
         let (terms, words) = take_conditions(&self.query, false);
         let text = iq::join_conditions(&terms, &iq::set_content_search(&words, on));
         // Empty `content:""`: put the caret between the quotes, ready to type.
@@ -476,7 +578,7 @@ impl Explorer {
 
     /// Removes every filter (the name text stays; content text becomes name text again).
     pub(crate) fn clear_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let mut text = iq::set_content_search(&self.query, false);
+        let mut text = iq::set_content_search(self.query_syntax(), false);
         {
             text = labs::rewrite(&text, None, None);
         }
@@ -492,6 +594,8 @@ impl Explorer {
     fn contents_unavailable(&self) -> Option<Cow<'static, str>> {
         if self.scope() == Scope::Computer {
             Some(t!("filter.contents_unavailable"))
+        } else if self.search.method == super::scope::SearchMethod::Regex {
+            Some(t!("filter.regex_names_only"))
         } else {
             self.display_path().and_then(no_contents)
         }
@@ -499,12 +603,12 @@ impl Explorer {
 
     /// Contents can be switched now (it can always be turned off).
     pub(crate) fn contents_usable(&self) -> bool {
-        self.contents_unavailable().is_none() || iq::has_content_term(&self.query)
+        self.contents_unavailable().is_none() || iq::has_content_term(self.query_syntax())
     }
 
     /// The value a Type, Size or Date filter shows; `None` when off.
     pub(crate) fn facet_value(&self, facet: Facet) -> Option<String> {
-        let text = self.query.as_str();
+        let text = self.query_syntax();
         match facet {
             Facet::Type => state_label(&iq::type_state(text), type_label),
             Facet::Size => state_label(&iq::size_state(text), size_label),
@@ -514,18 +618,27 @@ impl Explorer {
             ),
             Facet::Content => iq::has_content_term(text).then(|| facet_name(facet).into_owned()),
             Facet::Labs(f) => labs::value(f, text),
-            Facet::Tag => iq::has_tag_term(text).then(|| facet_name(facet).into_owned()),
+            Facet::Tag => iq::has_tag_term(text).then(|| {
+                iq::tokens(text)
+                    .iter()
+                    .filter_map(|(_, term)| iq::tag_term_names(term))
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            }),
         }
     }
 
     /// Some filter is set (Clear filters shows).
     pub(crate) fn any_filter(&self) -> bool {
-        facets().any(|f| self.facet_value(f).is_some()) || iq::has_content_term(&self.query)
+        facets().any(|f| self.facet_value(f).is_some())
+            || iq::has_content_term(self.query_syntax())
+            || iq::has_tag_term(self.query_syntax())
     }
 
     /// Rows of `facet`'s menu for the current text.
-    pub(crate) fn menu_choices(&self, facet: Facet) -> Vec<MenuChoice> {
-        let text = self.query.as_str();
+    pub(crate) fn menu_choices(&self, facet: Facet, cx: &App) -> Vec<MenuChoice> {
+        let text = self.query_syntax();
         match facet {
             Facet::Type => choices(
                 facet,
@@ -548,7 +661,20 @@ impl Explorer {
                 date_label,
                 DatePreset::term,
             ),
-            Facet::Content | Facet::Tag => Vec::new(),
+            Facet::Content => Vec::new(),
+            Facet::Tag => {
+                let mut choices = vec![MenuChoice {
+                    label: t!("filter.remove").into_owned(),
+                    term: None,
+                    selected: !iq::has_tag_term(text),
+                }];
+                choices.extend(crate::tags::tags(cx).into_iter().map(|tag| MenuChoice {
+                    term: Some(iq::tag_term("tag", [tag.name.as_str()])),
+                    selected: self.facet_value(facet).as_deref() == Some(tag.name.as_str()),
+                    label: tag.name,
+                }));
+                choices
+            }
             Facet::Labs(f) => labs::choices(f, text),
         }
     }
@@ -563,16 +689,16 @@ impl Explorer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.panel.extra = None;
+        self.panel.presets.editor = None;
         if self.panel.menu == Some(facet) {
             self.panel.menu = None;
         } else {
             self.panel.menu = Some(facet);
-            if matches!(facet, Facet::Labs(_)) {
-                self.panel.geometry.borrow_mut().scroll = gpui::ScrollHandle::new();
-            }
+            self.panel.geometry.borrow_mut().scroll = gpui::ScrollHandle::new();
             self.panel.menu_keys = keys;
             self.panel.menu_cursor = self
-                .menu_choices(facet)
+                .menu_choices(facet, cx)
                 .iter()
                 .position(|c| c.selected)
                 .unwrap_or(0);
@@ -591,15 +717,51 @@ impl Explorer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(choice) = self.menu_choices(facet).into_iter().nth(ix) {
+        if let Some(choice) = self.menu_choices(facet, cx).into_iter().nth(ix) {
             self.set_facet(facet, choice.term.as_deref(), window, cx);
         }
         self.panel.menu = None;
         cx.notify();
     }
 
-    /// The Filters section of the panel: heading (with Clear filters), the three dropdowns and the
-    /// Contents switch. `cursor` is the keyboard position while the panel has focus.
+    /// Measure the actual translated chips, including values in bold and the
+    /// removal button. Keyboard navigation reads the same rows as the renderer.
+    pub(super) fn measure_filter_rows(&self, width: Pixels, window: &Window, cx: &App) {
+        let mut items = Vec::new();
+        let mut enabled = facets().collect::<Vec<_>>();
+        // The native tag store and the optional Labs label store each have
+        // their own syntax. Offer one button and keep either kind of typed chip.
+        if !enabled.iter().copied().any(tag_facet)
+            && crate::tags::on(cx)
+            && !crate::tags::tags(cx).is_empty()
+        {
+            let after_rating = usize::from(enabled.contains(&Facet::Labs(iq::LabFacet::Rating)));
+            enabled.insert(FACETS.len() + after_rating, Facet::Tag);
+        }
+        for facet in enabled {
+            let name = facet_name(facet);
+            let label = |s: &str, weight| {
+                super::top_bar::text_width(s, theme::fs_12(), weight, window).ceil()
+            };
+            let inner = if let Some(value) = self.facet_value(facet) {
+                label(&format!("{name}:"), gpui::FontWeight::NORMAL)
+                    + label(&value, theme::FW_STRONG).min(theme::filter_value_max_w())
+                    + theme::s_6() * 2.
+                    + theme::s_20()
+                    + theme::s_4()
+            } else {
+                label(&name, gpui::FontWeight::NORMAL)
+                    + theme::s_6()
+                    + theme::icon_sm()
+                    + theme::s_8()
+            };
+            items.push((facet, inner + theme::scaled_px(10.) + gpui::px(2.)));
+        }
+        let rows = wrap_filters(&items, width, theme::s_6());
+        self.panel.geometry.borrow_mut().rows = rows;
+    }
+
+    /// The filter heading and buttons, in their keyboard order.
     pub(super) fn render_filter_section(
         &self,
         cursor: Option<PanelItem>,
@@ -620,9 +782,15 @@ impl Explorer {
                 }))
                 .into_any_element()
         });
-        let buttons = FACETS.map(|facet| {
-            let at = cursor == Some(PanelItem::Filter(facet));
-            self.filter_button(facet, at, cx)
+        let geometry = self.panel.geometry.borrow();
+        let rows = geometry.rows.iter().map(|row| {
+            div()
+                .flex()
+                .gap(theme::s_6())
+                .children(row.iter().copied().map(|facet| {
+                    let at = cursor == Some(PanelItem::Filter(facet));
+                    self.filter_button(facet, at, cx)
+                }))
         });
         div()
             .flex()
@@ -634,31 +802,10 @@ impl Explorer {
                     .id("filter-group")
                     .a11y(gpui::Role::Group, t!("filter.section"))
                     .flex()
-                    .flex_wrap()
-                    .gap(theme::s_8())
-                    .children(buttons),
+                    .flex_col()
+                    .gap(theme::s_6())
+                    .children(rows),
             )
-            .child(self.contents_row(cursor == Some(PanelItem::Contents), cx))
-            .map(|d| {
-                let d = d.when(labs::enabled().next().is_some(), |d| {
-                    d.child(
-                        div()
-                            .id("labs-filter-group")
-                            .a11y(gpui::Role::Group, t!("plugins.ratings"))
-                            .flex()
-                            .flex_wrap()
-                            .gap(theme::s_8())
-                            .children(labs::enabled().map(|facet| {
-                                self.filter_button(
-                                    facet,
-                                    cursor == Some(PanelItem::Filter(facet)),
-                                    cx,
-                                )
-                            })),
-                    )
-                });
-                d
-            })
             .into_any_element()
     }
 
@@ -678,7 +825,8 @@ impl Explorer {
                 match facet {
                     Facet::Type => "filter-type-clear",
                     Facet::Size => "filter-size-clear",
-                    Facet::Date | Facet::Content | Facet::Tag => "filter-date-clear",
+                    Facet::Date | Facet::Content => "filter-date-clear",
+                    Facet::Tag => "filter-tag-clear",
                     Facet::Labs(f) => labs::clear_id(f),
                 },
                 Icon::Close,
@@ -707,7 +855,8 @@ impl Explorer {
             .relative()
             .flex_none()
             .h(theme::h_ctl_md())
-            .pl(theme::s_12())
+            .pl(theme::scaled_px(10.))
+            .max_w_full()
             // The ×'s center sits 14 px from the edge.
             .pr(if set { theme::s_4() } else { theme::s_8() })
             .flex()
@@ -787,31 +936,25 @@ impl Explorer {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let facet = self.panel.menu?;
-        let (left, top) = {
-            let g = self.panel.geometry.borrow();
-            let (panel, button) = (g.panel?, g.buttons[facet_slot(facet)]?);
-            // Under the button, but not past the panel's right edge (the window edge may be
-            // right there).
-            let room = (panel.size.width - theme::filter_menu_w()).max(gpui::px(0.));
-            (
-                (button.left() - panel.left()).min(room),
-                button.bottom() - panel.top() + theme::s_4(),
-            )
-        };
-        let choices = self.menu_choices(facet);
+        let choices = self.menu_choices(facet, cx);
         let count = choices.len();
-        let top = if matches!(facet, Facet::Labs(_)) {
-            let g = self.panel.geometry.borrow();
-            let y = g.panel?.top();
-            let h = theme::scaled_px(260.);
-            if top + y + h > self.measured.screen.0.height && top > h + theme::h_ctl_md() {
-                g.buttons[facet_slot(facet)]?.top() - y - h - theme::s_4()
-            } else {
-                top
-            }
+        let g = self.panel.geometry.borrow();
+        let width = if matches!(facet, Facet::Labs(_) | Facet::Tag) {
+            theme::scaled_px(300.)
         } else {
-            top
+            theme::filter_menu_w().max(theme::scaled_px(218.))
         };
+        let (anchor, height) = place_menu(
+            g.panel?,
+            g.buttons[facet_slot(facet)]?,
+            self.measured.screen.0.height,
+            count,
+            width,
+        );
+        if self.panel.menu_keys {
+            let ix = self.panel.menu_cursor;
+            g.scroll.scroll_to_item(ix + usize::from(ix > 0));
+        }
         let mut rows: Vec<AnyElement> = Vec::with_capacity(count + 1);
         for (ix, choice) in choices.into_iter().enumerate() {
             let at = ix == self.panel.menu_cursor;
@@ -830,30 +973,17 @@ impl Explorer {
             }
         }
         Some(
-            div()
-                .absolute()
-                .left(left)
-                .top(top)
+            anchor
                 .child(
                     crate::components::Dropdown::new(("filter-menu", facet_slot(facet)), count)
                         .label(facet_name(facet).into_owned())
-                        .min_w(theme::filter_menu_w())
+                        .scrolls(true)
                         .children(rows)
                         .into_div()
-                        .map(|d| {
-                            let d = d.when(matches!(facet, Facet::Labs(_)), |d| {
-                                let g = self.panel.geometry.borrow();
-                                if self.panel.menu_keys {
-                                    let ix = self.panel.menu_cursor;
-                                    g.scroll.scroll_to_item(ix + usize::from(ix > 0));
-                                }
-                                d.overflow_y_scroll()
-                                    .track_scroll(&g.scroll)
-                                    .max_h(theme::scaled_px(260.))
-                                    .max_w(theme::scaled_px(300.))
-                            });
-                            d
-                        })
+                        .relative()
+                        .w_full()
+                        .track_scroll(&g.scroll)
+                        .max_h(height)
                         .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, _, cx| {
                             cx.stop_propagation();
                         })
@@ -877,13 +1007,18 @@ impl Explorer {
                             crate::motion::fade_in,
                         ),
                 )
+                .child(measure(&self.panel.geometry, Measured::Dropdown))
+                .child(crate::scrollbar::scrollbar(
+                    g.scroll.clone(),
+                    Rc::clone(&g.drag),
+                ))
                 .into_any_element(),
         )
     }
 
     /// "Search file contents" switch, with what it does or why it can't be used here.
-    fn contents_row(&self, at: bool, cx: &mut Context<Self>) -> AnyElement {
-        let on = iq::has_content_term(&self.query);
+    pub(super) fn contents_row(&self, at: bool, cx: &mut Context<Self>) -> AnyElement {
+        let on = iq::has_content_term(self.query_syntax());
         let usable = self.contents_usable();
         let label = t!("filter.contents_tip").into_owned();
         let detail = self
@@ -976,6 +1111,7 @@ impl Explorer {
             self.query.clone(),
             self.similar_opened(),
             self.tags_revision(cx),
+            self.search.method,
         ))
     }
 
@@ -1189,7 +1325,7 @@ const fn type_term(t: TypeFilter) -> &'static str {
 }
 
 /// Down chevron of a closed dropdown.
-fn chevron() -> impl IntoElement {
+pub(super) fn chevron() -> impl IntoElement {
     svg()
         .path(Icon::ChevronRight.path())
         .flex_none()

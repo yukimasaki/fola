@@ -13,6 +13,7 @@ use arke_core::{Entry, NavKind, SearchHit, Selection};
 use gpui::{App, Context, KeyDownEvent, MouseDownEvent, Pixels, ScrollStrategy, Window};
 
 use super::enter::{EnterIn, as_folder, folder_shortcut_target, is_shortcut_file, opens_here};
+use super::packed::CopyNotice;
 use super::{
     AppEvent, CursorFirst, CursorLast, CursorLeft, CursorNext, CursorPrev, CursorRight, Escape,
     Explorer, ExplorerEvent, ExtendFirst, ExtendLast, ExtendLeft, ExtendNext, ExtendPageDown,
@@ -862,6 +863,7 @@ impl Explorer {
         let shell = Arc::clone(&self.services.shell);
         let tx = self.events_tx.clone();
         let archive = as_folder(&path);
+        let notice = cx.default_global::<CopyNotice>().clone();
         spawn_thread("shell-open", move || {
             if let Some(folder) = archive
                 && opens_here(&*shell, &path)
@@ -890,8 +892,11 @@ impl Explorer {
             if start_ms.is_some_and(|ms| shell.play_at(&path, ms)) {
                 return;
             }
-            if let Err(error) = shell.open(&path, sort) {
-                let _ = tx.send(AppEvent::OpenFailed { path, error });
+            match shell.open(&path, sort) {
+                Ok(()) => notice.say_once(&path, &tx),
+                Err(error) => {
+                    let _ = tx.send(AppEvent::OpenFailed { path, error });
+                }
             }
         });
     }
@@ -917,7 +922,7 @@ impl Explorer {
     /// call, as File Explorer hands them over, so three videos open as one playlist in one
     /// window. Shortcuts open one by one (one to a folder opens it in Arke). A single file
     /// takes [`Self::open_file`]'s way.
-    pub(in crate::explorer) fn open_files(&self, mut paths: Vec<PathBuf>, cx: &mut App) {
+    pub(crate) fn open_files(&self, mut paths: Vec<PathBuf>, cx: &mut App) {
         if let Some(p)=&self.picker {let _=p.send(paths);return;}
         if paths.len() < 2 {
             if let Some(path) = paths.pop() {
@@ -947,6 +952,7 @@ impl Explorer {
         let shell = Arc::clone(&self.services.shell);
         let tx = self.events_tx.clone();
         let sort = self.sort;
+        let notice = cx.default_global::<CopyNotice>().clone();
         spawn_thread("shell-open", move || {
             // Archives Arke goes into, each in a tab.
             let (folders, files): (Vec<PathBuf>, Vec<PathBuf>) = files
@@ -967,7 +973,15 @@ impl Explorer {
             if files.is_empty() {
                 return;
             }
-            for (path, error) in shell.open_many(&files, Some(sort)) {
+            let failed = shell.open_many(&files, Some(sort));
+            let failures: std::collections::HashSet<_> =
+                failed.iter().map(|(path, _)| path).collect();
+            for path in &files {
+                if !failures.contains(path) {
+                    notice.say_once(path, &tx);
+                }
+            }
+            for (path, error) in failed {
                 let _ = tx.send(AppEvent::OpenFailed { path, error });
             }
         });

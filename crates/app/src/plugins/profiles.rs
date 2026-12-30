@@ -53,6 +53,46 @@ mod win {
         pub default: String,
         pub display: i32,
     }
+    impl Catalog {
+        /// User tasks displace favorites and recent destinations in the Windows
+        /// jump list. Keep the default and active profiles, then catalog order.
+        pub(crate) fn jump_profiles(self, active: &str) -> Vec<Item> {
+            let mut result: Vec<Item> = Vec::with_capacity(3);
+            let valid = |p: &&Item| {
+                !p.name.trim().is_empty() && (p.id == "main"
+                    || (p.id.len() == 32 && p.id.bytes().all(|b| b.is_ascii_hexdigit())))
+            };
+            let preferred = [self.default.as_str(), active].into_iter()
+                .filter_map(|id| self.items.iter().find(|p| p.id == id));
+            for item in preferred.chain(&self.items).filter(valid) {
+                if !result.iter().any(|p| p.id == item.id) {
+                    result.push(item.clone());
+                    if result.len() == 3 {
+                        break;
+                    }
+                }
+            }
+            result
+        }
+    }
+
+    #[test]
+    fn jump_list_leaves_room_for_folders_and_excludes_guest() {
+        let mut items: Vec<_> = ["guest", "invalid", "main"].into_iter()
+            .map(|id| Item { id: id.into(), name: id.into(), ..Item::default() }).collect();
+        for i in 2..=65 {
+            items.push(Item { id: format!("{i:032x}"), name: i.to_string(), ..Item::default() });
+        }
+        items[3].name.clear();
+        let names = |active: &str| {
+            Catalog { items: items.clone(), default: format!("{:032x}", 64), display: 0 }
+                .jump_profiles(active).into_iter().map(|p| p.name).collect::<Vec<_>>()
+        };
+        assert_eq!(names(&format!("{:032x}", 65)), ["64", "65", "main"]);
+        assert_eq!(names(&format!("{:032x}", 64)), ["64", "main", "3"]);
+        assert_eq!(names("guest"), ["64", "main", "3"]);
+    }
+
     static VIEW: RwLock<Option<(Item, i32)>> = RwLock::new(None);
     static ROOT: OnceLock<PathBuf> = OnceLock::new();
     #[cfg(not(test))]

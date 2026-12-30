@@ -588,7 +588,7 @@ impl Workspace {
                 }
                 return;
             }
-            window.remove_window();
+            crate::finish_first::close(window, cx);
             return;
         }
         self.remember_closed(ix, cx);

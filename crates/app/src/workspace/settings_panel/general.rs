@@ -44,20 +44,20 @@ pub(super) fn language(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> AnyEleme
     )
 }
 
-/// A portable copy writes nothing outside its folder: this says why what would is off (#345).
+/// Explain which integrations are off and where portable settings live (#345).
 /// Only drawn in a portable copy (`registry.rs`).
 pub(super) fn portable_note(_: &Page<'_>, _: &mut Context<SettingsPanel>) -> AnyElement {
     div()
         .px(theme::s_4())
         .text_size(theme::fs_12())
         .text_color(theme::text_subtle())
-        .child(readable(t!("settings.portable").into_owned()))
+        .child(readable(format!("{} {}", t!("settings.portable"), t!("portable.details"))))
         .into_any_element()
 }
 
 /// The settings' backup: export to Downloads, import from a file, and how it went.
 pub(super) fn backup(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> AnyElement {
-    let body = backup::backup_body(p.panel.backup.as_ref(), &p.panel.import_input, p.window, cx);
+    let body = backup::backup_body(p.panel, p.window, cx);
     expander(
         "backup",
         Icon::Restore,

@@ -223,17 +223,18 @@ macro_rules! settings {
 
 settings! {
     plain:
+        active_tab_strength
         recycle_pinned one_tab_per_folder
         double_click_closes_tab preview_pane
         external_preview external_preview_switch global_search search_skip_build_dirs
-        search_history remember_folders remember_commands home_recent_files
+        search_filters search_history remember_folders remember_commands home_recent_files
         search_network_auto
         dav_redirects place_names favorite_names favorite_icons sidebar_collapsed
         sidebar_peek sidebar_follow
         layout_tip_seen font font_fallback font_weight text_size background_image background_opacity ui_scale sidebar_width
         sidebar_split show_hidden show_extensions show_thumbnails network_thumbnails status_marks
         tags_on tag_names masking
-        history_files history_file_times menu_letters folder_hidden child_sorts history_tabs history_policy history_limit group_children group_duplicates desktop_sessions multi_row_tabs top_tab_width tab_design picker_exclude picker_places disabled_plugins rating_plugin confirm_organize hover_disabled_types hover_enabled hover_name_only hover_list hover_icons hover_photos image_rtl archive_rtl hover_pin_button hover_archive_pair hover_folders hover_tabs tab_hover_delay_ms hover_delay_ms folder_close_delay_ms hover_inactive marker_modes scroll_markers scroll_ends hover_grid tile_size_px tile_frame tile_art tool_art tile_names tile_images tile_fixed hover_sidebar hover_order hover_reverse hover_placement pane_grid pane_order pane_reverse pane_placement tab_minimum file_style thumb_start thumb_images thumb_video thumb_zip thumb_pdf thumb_folders jump_explorer folder_menu_width folder_menu_fit folder_menu_max_width hover_media_width fit_tab_titles tab_parents tab_parent_width tab_parent_scale tab_parent_smart tab_parent_grow top_ui tab_rows tab_icons tab_progress tab_flow tab_mru tab_insert tab_after tab_force tab_close_delay tab_undo show_top_pin remember_top glass_style frosted_glass glass_opacity glass_strength glass_angle middle_click_foreground scrollbar_opacity background_scale zip_cover
+        history_files history_file_times menu_letters folder_hidden child_sorts history_tabs history_policy history_limit group_children group_duplicates desktop_sessions multi_row_tabs top_tab_width tab_design picker_exclude picker_places disabled_plugins rating_plugin confirm_organize hover_disabled_types hover_enabled hover_name_only hover_list hover_icons hover_photos image_rtl archive_rtl hover_pin_button hover_archive_pair hover_folders hover_tabs tab_hover_delay_ms hover_delay_ms folder_close_delay_ms hover_inactive marker_modes scroll_markers scroll_ends hover_grid tile_size_px tile_frame tile_art tool_art tile_names tile_images tile_fixed hover_sidebar hover_order hover_reverse hover_placement pane_grid pane_order pane_reverse pane_placement tab_minimum file_style thumb_start thumb_images thumb_video thumb_zip thumb_pdf thumb_folders jump_explorer folder_menu_width folder_menu_fit folder_menu_max_width hover_media_width fit_tab_titles tab_parents tab_parent_width tab_parent_scale tab_parent_smart tab_parent_grow top_ui tab_rows tab_icons tab_progress tab_flow tab_mru tab_insert tab_after tab_force tab_close_delay tab_undo show_top_pin remember_top glass_style frosted_glass glass_opacity glass_strength glass_angle middle_click_foreground scrollbar_opacity background_scale background_transparent background_tolerance background_edges zip_cover
         sort_descending default_icon_size remember_folder_views keep_running open_folders_in_arke
         win_e_opens_arke autoplay_drives autoplay_phones autoplay_tabs single_window swipe_nav fast_recycle fast_copy transfer_toast drag_choices confirm_recycle
         warn_extension_change queue_same_drive verify_copies external_copy image_editor video_editor double_click_up

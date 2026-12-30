@@ -474,12 +474,16 @@ impl Open {
     }
 
     /// Deletes one file, or a folder with nothing in it.
-    pub(super) fn delete(&mut self, path: &str) -> RemoteResult<()> {
+    pub(super) fn delete(&mut self, path: &str, expected: Option<&str>) -> RemoteResult<()> {
         if segments(path).len() < 2 {
             // A storage, or the device itself.
             return Err(RemoteError::ReadOnly);
         }
         let id = self.resolve(path)?;
+        // Check the very ID passed to WPD, on the same serialized worker.
+        if expected.is_some_and(|expected| id != expected) {
+            return Err(RemoteError::Exists);
+        }
         if self.can_delete(&id) == Some(false) {
             return Err(RemoteError::Denied);
         }

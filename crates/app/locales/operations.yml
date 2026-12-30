@@ -2802,6 +2802,38 @@ undo.blocked:
   uk: Останню операцію не можна скасувати, тому нічого не скасовано
   sk: Poslednú operáciu nie je možné vrátiť späť, preto sa nevrátilo nič
   cs: Poslední operaci nelze vrátit zpět, proto nebylo nic vráceno
+op.move_source_kept:
+  en: "Copy complete. Some originals were kept because they could not be safely removed."
+  zh-TW: "複製完成。部分原始項目無法安全刪除，已予以保留。"
+  zh-CN: "复制完成。部分原始项目无法安全删除，已予以保留。"
+  de: "Kopieren abgeschlossen. Einige Originale konnten nicht sicher entfernt werden und wurden beibehalten."
+  es: "Copia completada. Se conservaron algunos originales porque no se podían eliminar con seguridad."
+  pt-BR: "Cópia concluída. Alguns originais foram mantidos porque não foi possível removê-los com segurança."
+  ja: "コピーは完了しました。安全に削除できない項目は移動元に残しました。"
+  ru: "Копирование завершено. Некоторые оригиналы сохранены, так как их нельзя было безопасно удалить."
+  fr: "Copie terminée. Certains originaux ont été conservés car leur suppression présentait un risque."
+  ko: "복사가 완료되었습니다. 안전하게 삭제할 수 없는 항목은 원본 위치에 남겨 두었습니다."
+  th: "คัดลอกเสร็จแล้ว เก็บต้นฉบับบางรายการไว้เนื่องจากไม่สามารถลบได้อย่างปลอดภัย"
+  vi: "Đã sao chép xong. Một số bản gốc được giữ lại vì không thể xóa an toàn."
+  it: "Copia completata. Alcuni originali sono stati conservati perché non era possibile rimuoverli in sicurezza."
+  pl: "Kopiowanie zakończone. Zachowano część oryginałów, ponieważ nie można było ich bezpiecznie usunąć."
+  uk: "Копіювання завершено. Деякі оригінали залишено, оскільки їх не вдалося безпечно видалити."
+undo.copy_changed:
+  en: "The copies changed or could not be verified. Nothing was removed."
+  zh-TW: "複製的項目已變更或無法驗證。未刪除任何項目。"
+  zh-CN: "复制的项目已更改或无法验证。未删除任何项目。"
+  de: "Die Kopien wurden geändert oder konnten nicht überprüft werden. Es wurde nichts entfernt."
+  es: "Las copias cambiaron o no se pudieron verificar. No se eliminó nada."
+  pt-BR: "As cópias foram alteradas ou não puderam ser verificadas. Nada foi removido."
+  ja: "コピー先に変更があったか、内容を確認できなかったため、何も削除しませんでした。"
+  ru: "Копии изменились или их не удалось проверить. Ничего не удалено."
+  fr: "Les copies ont été modifiées ou n’ont pas pu être vérifiées. Rien n’a été supprimé."
+  ko: "복사본이 변경되었거나 확인할 수 없어 아무것도 삭제하지 않았습니다."
+  th: "สำเนามีการเปลี่ยนแปลงหรือไม่สามารถตรวจสอบได้ จึงไม่ได้ลบรายการใด"
+  vi: "Các bản sao đã thay đổi hoặc không thể xác minh. Không có mục nào bị xóa."
+  it: "Le copie sono state modificate o non è stato possibile verificarle. Nessun elemento è stato eliminato."
+  pl: "Kopie zmieniły się lub nie można było ich zweryfikować. Niczego nie usunięto."
+  uk: "Копії змінилися або їх не вдалося перевірити. Нічого не видалено."
 undo.extract_changed:
   en: "%{name} has changed since it was extracted, so it was left alone"
   zh-TW: "「%{name}」在解壓縮之後有變動，所以保持原樣"
@@ -3451,6 +3483,25 @@ error.drive_unreadable:
   uk: Windows не може прочитати цей диск. Він може бути пошкоджений або погано підключений. (%{error})
   sk: Windows nemôže prečítať túto jednotku. Môže byť poškodená alebo zle pripojená. (%{error})
   cs: Windows nemůže tento disk přečíst. Může být poškozený nebo špatně připojený. (%{error})
+# A CD, DVD or Blu-ray drive that can't be listed; its page has a button for File Explorer.
+error.disc_unlisted:
+  en: "This disc can't be read. It may be blank or damaged, or there may be no disc in the drive. Discs are burnt with File Explorer."
+  zh-TW: 讀不到這張光碟。它可能是空白的或已損壞，也可能光碟機裡沒有光碟。燒錄光碟要用檔案總管。
+  zh-CN: 无法读取这张光盘。它可能是空白的或已损坏，也可能光驱里没有光盘。刻录光盘要用文件资源管理器。
+  de: "Diese Disc kann nicht gelesen werden. Sie ist möglicherweise leer oder beschädigt, oder es liegt keine Disc im Laufwerk. Discs werden mit dem Datei-Explorer gebrannt."
+  es: "No se puede leer este disco. Puede estar en blanco o dañado, o quizá no haya ningún disco en la unidad. Los discos se graban con el Explorador de archivos."
+  pt-BR: "Não é possível ler este disco. Ele pode estar em branco ou danificado, ou talvez não haja disco na unidade. Os discos são gravados com o Explorador de Arquivos."
+  ja: "このディスクを読み取れません。空白か破損している、またはドライブにディスクが入っていない可能性があります。ディスクへの書き込みはエクスプローラーで行います。"
+  ru: "Не удаётся прочитать этот диск. Возможно, он пуст или повреждён, либо в дисководе нет диска. Диски записываются с помощью Проводника."
+  fr: "Impossible de lire ce disque. Il est peut-être vierge ou endommagé, ou il n'y a pas de disque dans le lecteur. Les disques se gravent avec l'Explorateur de fichiers."
+  ko: "이 디스크를 읽을 수 없습니다. 비어 있거나 손상되었거나 드라이브에 디스크가 없을 수 있습니다. 디스크 쓰기는 파일 탐색기로 합니다."
+  th: "อ่านดิสก์นี้ไม่ได้ ดิสก์อาจว่างเปล่าหรือเสียหาย หรืออาจไม่มีดิสก์ในไดรฟ์ การเขียนดิสก์ทำได้ด้วย File Explorer"
+  vi: "Không đọc được đĩa này. Đĩa có thể trống hoặc bị hỏng, hoặc không có đĩa trong ổ. Việc ghi đĩa được thực hiện bằng File Explorer."
+  it: "Impossibile leggere questo disco. Potrebbe essere vuoto o danneggiato, oppure non c'è alcun disco nell'unità. I dischi si masterizzano con Esplora file."
+  pl: "Nie można odczytać tej płyty. Może być pusta lub uszkodzona albo w napędzie nie ma płyty. Płyty nagrywa się w Eksploratorze plików."
+  uk: "Не вдається прочитати цей диск. Можливо, він порожній або пошкоджений, або в дисководі немає диска. Диски записують у Провіднику."
+  sk: "Tento disk sa nedá prečítať. Môže byť prázdny alebo poškodený, alebo v jednotke nie je žiadny disk. Disky sa napaľujú v Prieskumníkovi."
+  cs: "Tento disk nelze přečíst. Může být prázdný nebo poškozený, nebo v jednotce žádný disk není. Disky se vypalují v Průzkumníku souborů."
 # A folder Windows keeps for itself, whose permissions refuse the user (System Volume
 # Information, WindowsApps, the Windows folder...): no access is offered (#1085).
 error.folder_protected:
@@ -6589,3 +6640,39 @@ elevate.polkit_message:
   uk: Arke потрібен дозвіл адміністратора, щоб змінювати файли, які може змінювати лише адміністратор
   sk: Arke potrebuje oprávnenie správcu na zmenu súborov, ktoré môže meniť iba správca
   cs: Arke potřebuje oprávnění správce ke změně souborů, které může měnit pouze správce
+remote.opened_copy:
+  en: This is a copy. Changes to it aren't saved back where it came from.
+  zh-TW: 開啟的是副本，對它的變更不會存回原來的位置。
+  zh-CN: 打开的是副本，对它的更改不会保存回原来的位置。
+  de: Dies ist eine Kopie. Änderungen daran werden nicht am Ursprungsort gespeichert.
+  es: Esto es una copia. Los cambios no se guardan en la ubicación original.
+  pt-BR: Esta é uma cópia. As alterações não são salvas no local de origem.
+  ja: 開いたのはコピーです。変更は元の場所に保存されません。
+  ru: Открыта копия. Изменения в ней не сохраняются в исходном месте.
+  fr: Ceci est une copie. Les modifications ne sont pas enregistrées à l'emplacement d'origine.
+  ko: 복사본이 열렸습니다. 변경한 내용은 원래 위치에 저장되지 않습니다.
+  th: ไฟล์ที่เปิดเป็นสำเนา การเปลี่ยนแปลงจะไม่ถูกบันทึกกลับไปยังตำแหน่งเดิม
+  vi: Đây là một bản sao. Các thay đổi trên nó sẽ không được lưu lại vị trí ban đầu.
+  it: Questa è una copia. Le modifiche non vengono salvate nella posizione originale.
+  pl: To jest kopia. Zmiany w niej nie są zapisywane w pierwotnym miejscu.
+  uk: Це копія. Зміни в ній не зберігаються в початковому місці.
+  sk: Toto je kópia. Zmeny v nej sa neukladajú na pôvodné miesto.
+  cs: Toto je kopie. Změny v ní se neukládají na původní místo.
+error.menu_command_failed:
+  en: 'The command didn''t run: %{error}'
+  zh-TW: 這個指令沒有執行成功：%{error}
+  zh-CN: 这个命令没有执行成功：%{error}
+  de: 'Der Befehl wurde nicht ausgeführt: %{error}'
+  es: 'El comando no se ejecutó: %{error}'
+  pt-BR: 'O comando não foi executado: %{error}'
+  ja: 'コマンドを実行できませんでした: %{error}'
+  ru: 'Команда не выполнена: %{error}'
+  fr: 'La commande n''a pas été exécutée : %{error}'
+  ko: '명령을 실행하지 못했습니다: %{error}'
+  th: 'เรียกใช้คำสั่งไม่สำเร็จ: %{error}'
+  vi: 'Không thể chạy lệnh: %{error}'
+  it: 'Il comando non è stato eseguito: %{error}'
+  pl: 'Polecenie nie zostało wykonane: %{error}'
+  uk: 'Команду не виконано: %{error}'
+  sk: 'Príkaz sa nevykonal: %{error}'
+  cs: 'Příkaz se neprovedl: %{error}'

@@ -207,7 +207,7 @@ pub(crate) fn installed_by_setup() -> bool {
 /// Whether `exe` is an installed copy: Inno Setup's `unins000.exe` is in the same folder.
 pub(crate) fn setup_install_at(exe: &Path) -> bool {
     exe.parent()
-        .is_some_and(|dir| dir.join(SETUP_UNINSTALLER).is_file())
+        .is_some_and(|dir| dir.join(SETUP_UNINSTALLER).is_file() && crate::paths::detect_portable(dir).is_none())
 }
 
 /// The uninstaller Inno Setup leaves next to the exe.
@@ -3140,5 +3140,7 @@ mod tests {
         assert!(!setup_install_at(&exe));
         std::fs::write(dir.join(SETUP_UNINSTALLER), b"").unwrap();
         assert!(setup_install_at(&exe));
+        std::fs::write(dir.join("portable.txt"), b"").unwrap();
+        assert!(!setup_install_at(&exe), "portable marker takes precedence");
     }
 }

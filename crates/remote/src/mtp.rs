@@ -46,6 +46,8 @@ pub struct Device {
 /// One file or folder on a device.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Object {
+    /// Opaque ID from the device listing, if the driver provides one.
+    pub object_id: Option<String>,
     /// File name (what the phone shows).
     pub name: String,
     /// A folder (or a storage, which the device root lists).
@@ -59,7 +61,7 @@ pub struct Object {
 impl Object {
     /// As a directory entry.
     pub fn entry(&self) -> Entry {
-        Entry::new(
+        let mut entry = Entry::new(
             self.name.as_str(),
             if self.is_folder {
                 EntryKind::Dir
@@ -69,7 +71,9 @@ impl Object {
             if self.is_folder { 0 } else { self.size },
             self.modified,
             0,
-        )
+        );
+        entry.device_object = self.object_id.clone().map(std::sync::Arc::new);
+        entry
     }
 }
 
@@ -259,6 +263,14 @@ pub trait Portable: Send + Sync {
     fn delete(&self, device: &str, path: &str) -> RemoteResult<()> {
         let _ = (device, path);
         Err(RemoteError::ReadOnly)
+    }
+
+    /// Remove a transferred object only under the identity that was copied.
+    fn delete_moved(&self, device: &str, path: &str, expected: &str) -> RemoteResult<()> {
+        if self.stat(device, path)?.object_id.as_deref() != Some(expected) {
+            return Err(RemoteError::Exists);
+        }
+        self.delete(device, path)
     }
 
     /// Gives `path` the name `name` in its folder.

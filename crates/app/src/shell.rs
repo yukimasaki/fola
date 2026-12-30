@@ -398,6 +398,12 @@ pub(crate) enum ShellError {
         /// The item's name (or recorded location).
         name: String,
     },
+    /// The copy landed but retirement could not safely finish.
+    #[error("{}", t!("op.move_source_kept"))]
+    MoveSourceKept,
+    /// Copied items changed or could not be verified. Leave the entire set in place.
+    #[error("{}", t!("undo.copy_changed"))]
+    CopyChanged,
     /// What an extraction made, to be undone, has changed since: none of it is removed.
     #[error("{}", t!("undo.extract_changed", name = .name))]
     ChangedSince {

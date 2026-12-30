@@ -1443,36 +1443,39 @@ impl Workspace {
     }
 }
 
-/// Highlight for the active tab: a paper surface, lifted a little in the dark theme so it stands
-/// out from the frame (#1150); the selection's wash when the frame is the paper already (#576).
-/// Background and border are drawn on this layer, text above it. The tab changes at once; the
-/// highlight travels to it (`motion::Glide`, see [`here_look`]) and this layer is drawn once it
-/// is there.
-fn active_tab_fill() -> gpui::Rgba {
-    let mut fill = theme::here_fill();
-    fill.a *= 0.9;
-    fill
-}
-
-fn here_layer() -> AnyElement {
+/// Use the same fill while the highlight travels and once it has reached its tab.
+fn here_layer(look: crate::motion::Look, strength: f32) -> AnyElement {
     div()
         .absolute()
-        .top_0()
-        .left_0()
-        .size_full()
-        .rounded(theme::r_8())
-        .bg(active_tab_fill())
-        // The outline goes inside: a shadow outside is cut off where a tile or a row touches the
-        // edge of the scrolling sidebar (#220).
-        .border_1()
-        .border_color(theme::here_line())
+        .inset_0()
+        .when(crate::plugins::glass::enabled() && strength < 1., |d| {
+            // Fade toward the inactive tab's gradient, accounting for the fill drawn over it.
+            let weight = (1. - strength) / (1. - look.fill.a);
+            d.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(look.radius)
+                    .bg(crate::plugins::glass::facet())
+                    .opacity(weight),
+            )
+        })
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .rounded(look.radius)
+                .bg(look.fill)
+                .when_some(look.line, |d, line| d.border_1().border_color(line)),
+        )
         .into_any_element()
 }
 
-/// How the tab the other side shows looks on its strip: there, but not in use.
-fn here_look() -> crate::motion::Look {
+fn here_look(strength: f32) -> crate::motion::Look {
+    let mut fill = theme::here_fill();
+    fill.a *= 0.9 * strength;
     crate::motion::Look {
-        fill: active_tab_fill(),
+        fill,
         line: Some(theme::here_line()),
         radius: theme::r_8(),
     }

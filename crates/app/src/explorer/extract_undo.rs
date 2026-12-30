@@ -24,53 +24,67 @@ use crate::shell::Undo;
 
 const VERB: &str = "op.extract";
 
-/// What is in a folder an extraction made: each item's place, kind, size and modified time, as
-/// one number, so a big archive's are cheap to keep.
+/// A compact record of an extraction or copy. Undo::Remove owns the actual list
+/// of roots. Never read file contents or descend through a junction on a share.
 pub(crate) struct Made {
-    folder: PathBuf,
-    items: HashSet<u64>,
+    items: Option<HashSet<u64>>,
 }
 
 impl Made {
-    /// Reads what is in `folder`, from its listings alone. Background thread.
-    fn read(folder: PathBuf) -> io::Result<Self> {
-        let items = items_in(&folder)?;
-        Ok(Self { folder, items })
+    pub(super) fn copied(paths: &[PathBuf]) -> Self {
+        let items = fingerprints(paths, true)
+            .map_err(|e| {
+                log::warn!("copy: unable to record files for undo: {e}");
+            })
+            .ok();
+        Self { items }
     }
 
-    /// Whether all that is in the folder now was extracted there and hasn't changed since. Items
-    /// taken out of it meanwhile don't matter. Background thread.
-    pub(super) fn untouched(&self) -> bool {
-        items_in(&self.folder).is_ok_and(|now| now.is_subset(&self.items))
-    }
-
-    /// The folder's name.
-    pub(super) fn name(&self) -> String {
-        super::confirm::item_name(&self.folder)
+    /// Missing items need no deletion. A new, changed or unreadable item blocks
+    /// the entire undo, including any other roots in the same operation.
+    pub(super) fn untouched(&self, paths: &[PathBuf]) -> bool {
+        self.items
+            .as_ref()
+            .is_some_and(|before| fingerprints(paths, true).is_ok_and(|now| now.is_subset(before)))
     }
 }
 
-/// The items in `folder` and the folders in it, each as one number (see [`Made`]). Links aren't
-/// followed. A folder's own modified time says nothing: it changes with what is in it.
-fn items_in(folder: &Path) -> io::Result<HashSet<u64>> {
+fn fingerprints(roots: &[PathBuf], allow_missing: bool) -> io::Result<HashSet<u64>> {
     let mut found = HashSet::new();
-    let mut folders = vec![folder.to_path_buf()];
+    let mut folders = Vec::new();
+    let mut record = |path: PathBuf, meta: std::fs::Metadata, dirs: &mut Vec<PathBuf>| {
+        let mut hash = DefaultHasher::new();
+        path.hash(&mut hash);
+        meta.file_type().hash(&mut hash);
+        meta.created().ok().hash(&mut hash);
+        #[cfg(windows)]
+        let link = {
+            use std::os::windows::fs::MetadataExt;
+            meta.file_attributes() & 0x400 != 0 // FILE_ATTRIBUTE_REPARSE_POINT
+        };
+        #[cfg(not(windows))]
+        let link = meta.is_symlink();
+        link.hash(&mut hash);
+        if !meta.is_dir() || link {
+            meta.len().hash(&mut hash);
+            meta.modified()?.hash(&mut hash);
+        }
+        if found.insert(hash.finish()) && meta.is_dir() && !link {
+            dirs.push(path);
+        }
+        Ok::<_, io::Error>(())
+    };
+    for root in roots {
+        let path = arke_core::path::verbatim(root);
+        match std::fs::symlink_metadata(&path) {
+            Err(e) if allow_missing && e.kind() == io::ErrorKind::NotFound => continue,
+            result => record(path, result?, &mut folders)?,
+        }
+    }
     while let Some(dir) = folders.pop() {
-        for entry in std::fs::read_dir(&dir)? {
+        for entry in std::fs::read_dir(dir)? {
             let entry = entry?;
-            let path = entry.path();
-            let is_dir = entry.file_type()?.is_dir();
-            let mut hash = DefaultHasher::new();
-            path.hash(&mut hash);
-            is_dir.hash(&mut hash);
-            if is_dir {
-                folders.push(path);
-            } else {
-                let meta = entry.metadata()?;
-                meta.len().hash(&mut hash);
-                meta.modified().ok().hash(&mut hash);
-            }
-            found.insert(hash.finish());
+            record(entry.path(), entry.metadata()?, &mut folders)?;
         }
     }
     Ok(found)
@@ -79,7 +93,7 @@ fn items_in(folder: &Path) -> io::Result<HashSet<u64>> {
 /// What an extraction left to undo.
 pub(crate) enum ExtractUndo {
     /// The new folder it made.
-    Folder(Made),
+    Folder(PathBuf, Made),
     /// It made no folder that is still there: there is nothing to undo.
     Nothing,
     /// What it made can't be told from what was there.
@@ -101,8 +115,8 @@ impl ExtractUndo {
         let Some(folder) = made else {
             return Self::Mixed;
         };
-        match Made::read(folder) {
-            Ok(made) => Self::Folder(made),
+        match fingerprints(std::slice::from_ref(&folder), false) {
+            Ok(items) => Self::Folder(folder, Made { items: Some(items) }),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Self::Nothing,
             Err(e) => {
                 log::warn!("extract: what was extracted can't be read, so it can't be undone: {e}");
@@ -126,12 +140,45 @@ impl Explorer {
             ExtractUndo::Nothing => {}
             ExtractUndo::Mixed if files == 0 => {}
             // Where there is no Recycle Bin, undoing would delete for good.
-            ExtractUndo::Folder(made) if self.services.shell.has_recycle_bin(&made.folder) => {
-                let undo = Undo::Remove(vec![made.folder.clone()]);
+            ExtractUndo::Folder(folder, made) if self.services.shell.has_recycle_bin(&folder) => {
+                let undo = Undo::Remove(vec![folder]);
                 let id = UndoHistory::push_checked(cx, VERB, undo, Arc::new(made));
                 crate::op_center::OpCenter::set_undo(cx, job, id);
             }
-            ExtractUndo::Folder(_) | ExtractUndo::Mixed => UndoHistory::push_blocked(cx, VERB),
+            ExtractUndo::Folder(..) | ExtractUndo::Mixed => UndoHistory::push_blocked(cx, VERB),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Made;
+    use std::fs;
+
+    #[test]
+    fn copy_guard_checks_every_root_and_descendant() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("dir");
+        fs::create_dir(&dir).unwrap();
+        let file = dir.join("inside");
+        let other = temp.path().join("other");
+        fs::write(&file, b"a").unwrap();
+        fs::write(&other, b"b").unwrap();
+        let paths = vec![dir.clone(), file.clone(), other.clone()];
+        let before = Made::copied(&paths);
+        assert!(before.untouched(&paths));
+        let late = dir.join("late");
+        fs::write(&late, b"new").unwrap();
+        assert!(!before.untouched(&paths));
+        fs::remove_file(late).unwrap();
+        assert!(before.untouched(&paths));
+        fs::write(&file, b"changed").unwrap();
+        assert!(!before.untouched(&paths));
+        let before = Made::copied(&paths);
+        fs::remove_file(&other).unwrap();
+        assert!(before.untouched(&paths));
+        fs::write(&other, b"replacement").unwrap();
+        assert!(!before.untouched(&paths));
+        assert!(!Made { items: None }.untouched(&paths));
     }
 }

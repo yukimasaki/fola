@@ -145,6 +145,46 @@ impl TypeFilter {
     }
 }
 
+/// A file-name expression is kept separate from the command language. Compiling
+/// once also lets invalid input fail closed while it is being edited.
+#[derive(Clone, Debug)]
+pub struct NameRegex(Option<regex::Regex>);
+
+impl NameRegex {
+    /// Match the whole file name (including its extension) or a part of it.
+    /// Limit both the compiled program and the automaton used during scans.
+    pub fn compile(source: &str) -> Self {
+        if source.len() > 4096 {
+            return Self(None);
+        }
+        Self(
+            regex::RegexBuilder::new(source)
+                .case_insensitive(true)
+                .size_limit(2 * 1024 * 1024)
+                .dfa_size_limit(2 * 1024 * 1024)
+                .build()
+                .ok(),
+        )
+    }
+
+    /// False for syntax errors and expressions beyond the limits.
+    pub const fn valid(&self) -> bool {
+        self.0.is_some()
+    }
+
+    fn matches(&self, name: &str) -> bool {
+        self.0.as_ref().is_some_and(|regex| regex.is_match(name))
+    }
+}
+
+impl PartialEq for NameRegex {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.as_ref().map(regex::Regex::as_str) == other.0.as_ref().map(regex::Regex::as_str)
+    }
+}
+
+impl Eq for NameRegex {}
+
 /// Parsed global search input: name text plus filters (see the module docs).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Query {
@@ -165,6 +205,8 @@ pub struct Query {
     /// Explorer-style name patterns (`*.*`, `a*b`, `x?`), compiled once by [`Self::parse`]; a
     /// name must match all of them. Filters like the rest: a walk applies them as it goes.
     pub globs: Vec<Wildcard>,
+    /// Literal input in regular-expression mode, separate from filter terms.
+    pub expression: Option<NameRegex>,
     /// Names of tags: an item has one of each of these. Which items those are is only known to
     /// the list of tagged items, so whoever has it takes this out ([`std::mem::take`]) and searches
     /// among them; left in, nothing passes [`Self::accepts`].
@@ -294,7 +336,18 @@ const KB: u64 = 1024;
 impl Query {
     /// Parses `input`; unrecognized `xxx:` tokens stay part of the name text.
     pub fn parse(input: &str, clock: Clock) -> Self {
-        let mut q = Self::default();
+        Self::parse_for(input, clock, Wanted::default())
+    }
+
+    /// Parse once with the same name matching and ranking for each drive,
+    /// the result count and the user's recently visited items.
+    pub fn parse_for(input: &str, clock: Clock, wanted: impl Into<Wanted>) -> Self {
+        let Wanted { names, best } = wanted.into();
+        let mut q = Self {
+            names,
+            best,
+            ..Self::default()
+        };
         let mut text: Vec<&str> = Vec::new();
         for (_, token) in tokens(input) {
             if !q.apply_filter(token, clock) {
@@ -318,6 +371,7 @@ impl Query {
             || self.kind.is_some()
             || !self.types.is_empty()
             || !self.globs.is_empty()
+            || self.expression.is_some()
             || !self.tags.is_empty()
     }
 
@@ -339,6 +393,7 @@ impl Query {
             && self.kind == other.kind
             && self.types == other.types
             && self.globs == other.globs
+            && self.expression == other.expression
             && self.tags == other.tags
             && self.content_needle() == other.content_needle()
     }
@@ -378,6 +433,10 @@ impl Query {
         }
         // Folders have no contents to search.
         !(is_dir && self.content_needle().is_some())
+            && self
+                .expression
+                .as_ref()
+                .is_none_or(|expr| expr.matches(name))
     }
 
     fn apply_filter(&mut self, token: &str, clock: Clock) -> bool {
@@ -1028,6 +1087,19 @@ fn parse_date_filter(value: &str, clock: Clock) -> Option<(i64, i64)> {
 }
 
 // ───────────────────────── Exact and similar ─────────────────────────
+
+/// Only the similar pass ignores the last extension. Preserve a leading
+/// dot, dotted directory names and the full name in the exact pass.
+pub fn similar_name(name: &str, is_dir: bool) -> &str {
+    if !is_dir
+        && let Some((stem, ext)) = name.rsplit_once('.')
+        && !stem.is_empty()
+        && !ext.is_empty()
+    {
+        return stem;
+    }
+    name
+}
 
 /// A term with no marks of its own (`!` `^` `'` `$`, or a `\` escaping one): fuzzy unless made a
 /// substring.

@@ -268,7 +268,7 @@ unsafe fn describe_medium(medium: &STGMEDIUM) -> String {
 
 /// Deletes the originals of items another program moved, read in full (with the paths the panes
 /// show them under), on a thread of its own; then the panes showing their folders relist.
-fn delete_moved(items: &Arc<RemoteItems>, moved: Vec<(Origin, PathBuf)>) {
+fn delete_moved(items: &Arc<RemoteItems>, moved: Vec<(Origin, PathBuf, crate::remote_shell::MoveReceipt)>) {
     if moved.is_empty() {
         return;
     }
@@ -279,7 +279,7 @@ fn delete_moved(items: &Arc<RemoteItems>, moved: Vec<(Origin, PathBuf)>) {
         // panes on it hear of that as of any change of the file.
         let packed: Vec<_> = moved
             .iter()
-            .filter_map(|(origin, _)| match origin {
+            .filter_map(|(origin, _, _)| match origin {
                 Origin::Archive(place) => Some(place),
                 Origin::Server(_) => None,
             })
@@ -290,11 +290,11 @@ fn delete_moved(items: &Arc<RemoteItems>, moved: Vec<(Origin, PathBuf)>) {
             Err(err) => log::warn!("not deleted from an archive after a move: {err}"),
         }
         let mut folders: Vec<PathBuf> = Vec::new();
-        for (origin, path) in &moved {
+        for (origin, path, receipt) in &moved {
             let Origin::Server(url) = origin else {
                 continue;
             };
-            match items.remotes.delete(url, &arke_remote::NoProgress) {
+            match receipt.retire(&items.remotes, &arke_remote::NoProgress) {
                 Ok(()) => log::info!("{url} moved to another program, original deleted"),
                 Err(err) => log::warn!("{url} not deleted after a move to another program: {err}"),
             }
@@ -390,6 +390,7 @@ struct Download {
     offset: u64,
     /// The whole file came.
     ended: bool,
+    skipped: bool,
 }
 
 impl Download {
@@ -424,6 +425,7 @@ impl Download {
             at: 0,
             offset: 0,
             ended: false,
+            skipped: false,
         }
     }
 
@@ -483,6 +485,7 @@ impl Position {
             }
             let here = &download.piece[download.at..];
             let n = if download.offset < self.pos {
+                download.skipped = true;
                 usize::try_from(self.pos - download.offset)
                     .map_or(here.len(), |skip| skip.min(here.len()))
             } else {
@@ -505,6 +508,8 @@ impl Position {
         }
         if download.ended
             && download.at == download.piece.len()
+            && !download.skipped
+            && source.size.is_none_or(|size| download.offset == size)
             && !source.listing.was_read(source.index)
         {
             source.listing.mark_read(source.index);

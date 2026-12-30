@@ -143,13 +143,17 @@ pub(crate) fn frost() -> gpui::Background {
     )
 }
 
+pub(crate) fn frosted_facet() -> gpui::Background {
+    gpui::linear_gradient(
+        angle(),
+        gpui::linear_color_stop(sheen(0.66, 0.18), 0.),
+        gpui::linear_color_stop(sheen(0.37, 0.095), 1.),
+    )
+}
+
 pub(crate) fn facet() -> gpui::Background {
     if frosted() {
-        return gpui::linear_gradient(
-            angle(),
-            gpui::linear_color_stop(sheen(0.66, 0.18), 0.),
-            gpui::linear_color_stop(sheen(0.37, 0.095), 1.),
-        );
+        return frosted_facet();
     }
     gpui::linear_gradient(
         angle(),

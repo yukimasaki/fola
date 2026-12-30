@@ -11,13 +11,22 @@ use gpui::{App, Context, KeyDownEvent, Keystroke, Subscription, Window};
 
 use super::access::{AccessHit, access_hit, shift_hit};
 use super::{
-    MenuConfirm, MenuDismiss, MenuDown, MenuEnd, MenuEntry, MenuHome, MenuLeft, MenuRight, MenuUp,
+    MenuCommand, MenuConfirm, MenuDismiss, MenuDown, MenuEnd, MenuEntry, MenuHome, MenuLeft, MenuRight,
+    MenuUp,
 };
 use crate::explorer::Explorer;
 
 /// Hover delay before a submenu opens or switches, so moving diagonally into a submenu doesn't
 /// close it. The sort flyout's submenus wait as long (`explorer/sortopts.rs`).
 pub(in crate::explorer) const SUBMENU_DELAY: Duration = Duration::from_millis(180);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum HoverTarget {
+    Close,
+    Submenu,
+    DeleteButton(usize),
+    DeleteRow,
+}
 
 /// How far (physical pixels) the pointer may drift from where a menu opened and still count as
 /// resting there.
@@ -423,7 +432,7 @@ impl Explorer {
         &mut self,
         level: usize,
         ix: usize,
-        submenu: bool,
+        target: HoverTarget,
         cx: &mut Context<Self>,
     ) {
         let Some(menu) = self.context_menu.open.as_mut() else {
@@ -432,12 +441,12 @@ impl Explorer {
         if let Some(side) = &menu.side {
             side.entered.set(true);
         }
-        let want: Vec<usize> = menu
+        let mut want: Vec<usize> = menu
             .open
             .iter()
             .take(level)
             .copied()
-            .chain(submenu.then_some(ix))
+            .chain((target != HoverTarget::Close).then_some(ix))
             .collect();
         if menu.open == want {
             menu.hover_task = None;
@@ -447,6 +456,30 @@ impl Explorer {
             cx.background_executor().timer(SUBMENU_DELAY).await;
             let _ = this.update(cx, |this, cx| {
                 if let Some(menu) = this.context_menu.open.as_mut() {
+                    // Windows can add rows during the delay. Follow the fixed icon strip,
+                    // but never attach the destructive choice to a different command.
+                    match target {
+                        HoverTarget::DeleteButton(action) => {
+                            let Some(row) = menu.level(level).iter().rposition(|entry| {
+                                matches!(entry, MenuEntry::Actions(items) if items.get(action)
+                                    .is_some_and(|i| i.enabled && i.command == MenuCommand::Delete))
+                            }) else {
+                                return;
+                            };
+                            want.truncate(level);
+                            want.push(row);
+                            Self::prepare_delete_choice(menu, action);
+                        }
+                        HoverTarget::DeleteRow => {
+                            if !matches!(menu.level(level).get(ix), Some(MenuEntry::Item(i))
+                                if i.enabled && i.command == MenuCommand::Delete)
+                            {
+                                return;
+                            }
+                            Self::prepare_delete_choice(menu, 0);
+                        }
+                        HoverTarget::Close | HoverTarget::Submenu => {}
+                    }
                     menu.open = want;
                     menu.highlighted = None;
                     menu.keyboard = false;
@@ -454,7 +487,7 @@ impl Explorer {
                     // A submenu filled only when opened is asked for now, as it opens, not for
                     // every row the pointer passes over on its way: each fill holds up the
                     // Windows menu for a while.
-                    if submenu {
+                    if target == HoverTarget::Submenu {
                         this.fill_lazy_submenu(level, ix);
                     }
                     cx.notify();

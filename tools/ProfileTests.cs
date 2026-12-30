@@ -148,6 +148,132 @@ D:\ => F:\");
         Save();
     }
 
+    static void RejectInvalid(Action action, string name)
+    {
+        try { action(); }
+        catch (InvalidDataException) { return; }
+        throw new Exception(name);
+    }
+
+    static void CheckBackupLimits(bool[] defaults, string original)
+    {
+        CheckArchiveLimits(512, 268435456);
+        RejectInvalid(() => CheckArchiveLimits(513, 0), "entry limit");
+        RejectInvalid(() => CheckArchiveLimits(1, 268435457), "expanded size limit");
+        var meta = new Meta { Sections = defaults };
+        // A manifest that claims a missing final profile must never replace a good backup.
+        for (int i = 0; i < 65; i++)
+            meta.Profiles.Add(new Profile());
+        var tmp = original + ".tmp";
+        using (var z = ZipFile.Open(tmp, ZipArchiveMode.Create))
+            Put(z, "manifest.json", utf.GetBytes(js.Serialize(meta)));
+        var before = File.ReadAllBytes(original);
+        RejectInvalid(() => CommitArchive(tmp, original), "incomplete backup replaced the original");
+        Assert(File.ReadAllBytes(original).SequenceEqual(before), "previous backup is intact");
+        File.Delete(tmp);
+        File.Copy(original, tmp);
+        CommitArchive(tmp, original);
+        Assert(!File.Exists(tmp) && File.ReadAllBytes(original).SequenceEqual(before), "valid backup committed");
+    }
+
+    static void CheckBatchRoundTrip(int count)
+    {
+        var previousRoot = root;
+        var previousDb = db;
+        try
+        {
+            root = Path.Combine(previousRoot, "batch-" + count);
+            db = Path.Combine(root, "profiles.json");
+            Directory.CreateDirectory(root);
+            Load();
+            var opts = new bool[labels.Length];
+            opts[0] = opts[1] = opts[8] = true;
+            for (int i = 0; i < count; i++)
+            {
+                var p = i == 0 ? current : new Profile { Id = Guid.NewGuid().ToString("N") };
+                p.Name = "Batch " + i;
+                if (i != 0) cat.Items.Insert(cat.Items.Count - 1, p);
+                WriteSettings(p.Id, new Map { { "background_opacity", i } });
+                Json(Path.Combine(Dir(p.Id), Files[8]), new { row = i });
+            }
+            var archive = Path.Combine(root, "all.fluttoprofile");
+            ExportArchive(null, opts, archive);
+            Load();
+            using (var z = ZipFile.OpenRead(archive))
+            {
+                bool[] available;
+                var meta = ReadManifest(z, out available);
+                Assert(meta.Profiles.Count == count, "export count, excluding guest");
+                RestoreProfiles(z, meta, available, opts, null, "");
+            }
+            Load();
+            var restored = Normal().Skip(1).ToArray();
+            Assert(restored.Length == count, "all profiles restored");
+            for (int i = 0; i < count; i++)
+            {
+                var p = restored[i];
+                Assert(p.Name == "Batch " + i && (int)ReadSettings(p.Id)["background_opacity"] == i,
+                    "identity and settings round trip");
+                var views = js.Deserialize<Map>(File.ReadAllText(Path.Combine(Dir(p.Id), Files[8])));
+                Assert((int)views["row"] == i, "profile files round trip");
+            }
+            Console.WriteLine("PASS {0} profiles saved and restored, guest excluded", count);
+        }
+        finally
+        {
+            root = previousRoot;
+            db = previousDb;
+            Load();
+        }
+    }
+
+    static void CheckWindowArchive(bool[] defaults)
+    {
+        var source = js.Deserialize<Map>(js.Serialize(new {
+            glass_style = true, glass_strength = 56, tile_size_px = 36,
+            hover_archive_pair = true, hover_sidebar = false,
+            picker_places = new[] { "private" },
+            session_windows = new object[] {
+                new { tabs = new object[] { new { pinned = true, id = "A" }, new { id = "secret1" } }, active = 1 },
+                new { tabs = new object[] { new { id = "secret2" } }, workspace = "secret" },
+                new { tabs = new object[] { new { isark_locked = true, id = "B" }, new { id = "secret3" } } }
+            }
+        }));
+        var target = js.Deserialize<Map>(js.Serialize(new {
+            session_windows = new object[] {
+                new { tabs = new object[] { new { pinned = true, id = "old" }, new { id = "keep" } }, active = 1 },
+                new { tabs = new object[] { new { id = "keep2" } } }
+            }
+        }));
+        var saved = new Map();
+        CopyFields(source, saved, defaults, true);
+        var data = js.Serialize(saved);
+        Assert(!data.Contains("secret") && !data.Contains("private"), "pins only across windows");
+        CopyFields(js.Deserialize<Map>(data), target, defaults, false);
+        var windows = WindowsOf(target);
+        Assert(windows.Length == 3 && (string)Tabs(windows[0])[0]["id"] == "A" &&
+            (string)Tabs(windows[0])[1]["id"] == "keep" && (int)windows[0]["active"] == 1 &&
+            (string)Tabs(windows[1])[0]["id"] == "keep2" && (string)Tabs(windows[2])[0]["id"] == "B",
+            "partial restore replaces pins by window and keeps normal tabs");
+        Assert((int)target["tile_size_px"] == 36 && (int)target["glass_strength"] == 56 &&
+            (bool)target["glass_style"] && (bool)target["hover_archive_pair"] && !(bool)target["hover_sidebar"],
+            "appearance and hover options round trip");
+        var regular = new bool[defaults.Length];
+        regular[9] = true;
+        var onlyRegular = new Map();
+        CopyFields(source, onlyRegular, regular, true);
+        Assert(WindowsOf(onlyRegular).Length == 3 && !js.Serialize(onlyRegular).Contains("isark_locked"),
+            "regular tabs only across windows");
+        CopyFields(onlyRegular, target, regular, false);
+        Assert(Tabs(WindowsOf(target)[2]).Length == 2 && !js.Serialize(target).Contains("keep"),
+            "regular tabs restore without replacing pins");
+        regular[4] = true;
+        CopyFields(source, target, regular, false);
+        Assert(js.Serialize(WindowsOf(target)) == js.Serialize(WindowsOf(source)), "complete session");
+        CopyFields(new Map { { "session", windows[0] } }, target, regular, false);
+        Assert(WindowsOf(target).Length == 1, "legacy session overrides existing windows");
+    }
+
     public static void CheckProfiles()
     {
         root = Path.Combine(Path.GetTempPath(), "FluttoTests-" + Guid.NewGuid().ToString("N"));
@@ -173,7 +299,8 @@ D:\ => F:\");
                 session = new { tabs = new object[]{ new {pinned=true,panes=new[]{@"D:\pinned"}},
                     new {panes=new[]{@"D:\sensitive"}}}, active=0 },
                 history_files = new[]{"private"}, shortcuts = new { open = "ctrl-o" },
-                favorites = new[]{@"D:\sample"}, hover_delay_ms=370, zip_cover="only"
+                favorites = new[]{@"D:\sample"}, hover_delay_ms=370, zip_cover="only",
+                background_transparent=true, background_tolerance=23, background_edges=false
             };
             Json(Path.Combine(root,"settings.json"), sample);
             var s = ReadSettings(id);
@@ -183,6 +310,14 @@ D:\ => F:\");
             var duplicate = new Map();
             CopyFields(s, duplicate, defaults, false);
             Assert((string)duplicate["zip_cover"] == "only", "duplicate ZIP cover selection");
+            Assert((bool)duplicate["background_transparent"] && !(bool)duplicate["background_edges"]
+                && (int)duplicate["background_tolerance"] == 23, "background mask restored");
+            var withoutImage = (bool[])defaults.Clone();
+            withoutImage[7] = false;
+            var keepImage = new Map { { "background_transparent", false } };
+            CopyFields(s, keepImage, withoutImage, false);
+            Assert(!(bool)keepImage["background_transparent"] && !keepImage.ContainsKey("background_tolerance"),
+                "excluding the image keeps the destination mask");
             var withoutAppearance = (bool[])defaults.Clone();
             withoutAppearance[1] = false;
             var existing = new Map { { "zip_cover", "first" } };
@@ -209,6 +344,10 @@ D:\ => F:\");
                 Assert(js.Serialize(result).Contains("pinned") && meta.Profiles.Count==1, "archive round trip");
             }
             Assert(!AvailableSections(new Meta { Sections=defaults, Profiles={new Profile()} })[RatingsSection], "v1 has no ratings");
+            CheckWindowArchive(defaults);
+            CheckBackupLimits(defaults, zip);
+            CheckBatchRoundTrip(64);
+            CheckBatchRoundTrip(65);
             var demo=Initial();
             ConfigurePresentation(demo,root,true);
             foreach (var folder in new[] { root, "" }) {

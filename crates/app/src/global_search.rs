@@ -33,7 +33,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use arke_core::Fs;
 use arke_core::index::{IndexHit, ItemSink, RootDrive};
-use arke_core::index_query::{self as iq, BestBy, NameMatch, Wanted};
+use arke_core::index_query::{self as iq, BestBy, NameMatch};
+use crate::explorer::scope::PcTarget;
 use arke_core::index_service::{IndexOptions, IndexService, IndexSet, IndexStatus, OpenSearches};
 use arke_core::journal::Journal;
 use gpui::{App, AppContext, Context, Entity, Global, Subscription, Task};
@@ -680,10 +681,10 @@ impl GlobalSearch {
     /// `limit` of them, when more match.
     pub(crate) fn search(
         &self,
-        query: String,
+        query: iq::Query,
         limit: usize,
         similar: bool,
-        best: BestBy,
+        target: PcTarget,
         cx: &App,
     ) -> Option<Task<Found>> {
         let service = self.service.clone()?;
@@ -706,7 +707,7 @@ impl GlobalSearch {
                 &query,
                 limit,
                 similar,
-                best,
+                target,
                 flag.as_ref(),
             ) {
                 let _ = tx.send(found);
@@ -875,10 +876,10 @@ struct Indexes<'a> {
 /// `None` when `cancel` was set. Blocks: call it from a background thread.
 fn query_indexes(
     indexes: &Indexes<'_>,
-    query: &str,
+    query: &iq::Query,
     limit: usize,
     similar: bool,
-    best: BestBy,
+    target: PcTarget,
     cancel: &AtomicBool,
 ) -> Option<Found> {
     let Indexes {
@@ -887,14 +888,19 @@ fn query_indexes(
         history,
     } = indexes;
     let signals = rank_signals(history.clone());
-    let clock = crate::platform::sys::clock();
     // Top hits from each index, merged and ordered by match quality, then by what the user opens
     // and where it is (`arke_core::rank`); picked by date or size, only by that.
     let pass = |names: NameMatch| -> Option<Vec<IndexHit>> {
-        let wanted = Wanted { names, best };
-        let mut hits = service.search_until(query, clock, wanted, limit, false, cancel)?;
-        for service in *net {
-            hits.extend(service.search_until(query, clock, wanted, limit, false, cancel)?);
+        let parsed = iq::Query { names, ..query.clone() };
+        let mut hits = if target == PcTarget::Network {
+            Vec::new()
+        } else {
+            service.search_parsed_until(&parsed, limit, false, cancel)?
+        };
+        if target != PcTarget::Local {
+            for service in *net {
+                hits.extend(service.search_parsed_until(&parsed, limit, false, cancel)?);
+            }
         }
         if cancel.load(Ordering::Relaxed) {
             return None;
@@ -903,22 +909,18 @@ fn query_indexes(
         // network locations: reading an item there can hang on a sleeping NAS.
         let extra = history
             .as_ref()
-            .filter(|_| best == BestBy::Match)
+            .filter(|_| target != PcTarget::Network && query.best == BestBy::Match)
             .map_or_else(Vec::new, |history| {
-                service.frecent_hits(query, clock, names, false, history, FRECENT_MAX)
+                service.frecent_parsed(&parsed, false, history, FRECENT_MAX)
             });
-        let parsed = iq::Query {
-            names,
-            best,
-            ..iq::Query::parse(query, clock)
-        };
         Some(arke_core::rank::merge(
             hits, extra, &parsed, &signals, limit,
         ))
     };
     let exact = pass(NameMatch::Exact)?;
-    let wanted =
-        (similar || exact.is_empty()) && iq::has_similar(&iq::Query::parse(query, clock).text);
+    let wanted = query.names != NameMatch::Exact
+        && (similar || exact.is_empty())
+        && iq::has_similar(&query.text);
     let similar = if wanted {
         Some(pass(NameMatch::Similar)?)
     } else {
@@ -978,7 +980,9 @@ pub(crate) fn search_published(
         history: crate::search_history::published_for_search(),
     };
     // One more than asked for tells whether there are more; only then are they counted.
-    let mut hits = query_indexes(&indexes, query, limit + 1, false, BestBy::Match, cancel)
+    let clock = crate::platform::sys::clock();
+    let parsed = iq::Query::parse_for(query, clock, NameMatch::Exact);
+    let mut hits = query_indexes(&indexes, &parsed, limit + 1, false, PcTarget::All, cancel)
         .map(|found| found.exact)
         .ok_or(NotSearchable::Cancelled)?;
     if hits.len() <= limit {
@@ -986,7 +990,6 @@ pub(crate) fn search_published(
         return Ok((hits, Some(total)));
     }
     hits.truncate(limit);
-    let clock = crate::platform::sys::clock();
     let total = net
         .iter()
         .map(|service| service.count_until(query, clock, NameMatch::Exact, false, cancel))

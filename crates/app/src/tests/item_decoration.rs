@@ -587,6 +587,9 @@ fn the_words_searched_for_are_marked_in_every_view(cx: &mut TestAppContext) {
         ("reports", "report"),
     ]);
     cx.dispatch_action(FocusFilter);
+    view.update(cx, |v, cx| {
+        v.set_search_method(crate::explorer::scope::SearchMethod::Similar, cx)
+    });
     cx.simulate_input("report");
     for mode in [
         ViewMode::Details,

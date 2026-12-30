@@ -81,23 +81,35 @@ impl Policy {
         let mut map = vec![None; s.tabs.len()];
         let mut count = 0;
         for (ix, t) in s.tabs.iter_mut().enumerate() {
-            let old = t.panes.len();
-            let active = t.panes.get(t.active_pane).cloned();
-            let mut i = 0;
-            t.expanded.retain(|_| {
-                let keep = t.panes.get(i).is_some_and(|p| self.allows(p, false));
-                i += 1;
-                keep
-            });
-            t.panes.retain(|p| self.allows(p, false));
-            if t.panes.len() != old {
+            let keep: Vec<_> = t.panes.iter().map(|p| self.allows(p, false)).collect();
+            let mut allowed = keep.iter();
+            t.expanded
+                .retain(|_| allowed.next().copied().unwrap_or(false));
+            let mut allowed = keep.iter();
+            t.searches
+                .retain(|_| allowed.next().copied().unwrap_or(false));
+            for search in &mut t.searches {
+                if search
+                    .as_ref()
+                    .and_then(|s| s.within.as_deref())
+                    .is_some_and(|dir| !self.allows(dir, false))
+                {
+                    *search = None;
+                }
+            }
+            if t.searches.iter().all(Option::is_none) {
+                t.searches.clear();
+            }
+            if keep.contains(&false) {
                 t.name = None;
                 t.synced = false;
-                t.active_pane = t
-                    .panes
-                    .iter()
-                    .position(|p| Some(p) == active.as_ref())
-                    .unwrap_or(0);
+                t.active_pane = if keep.get(t.active_pane) == Some(&true) {
+                    keep[..t.active_pane].iter().filter(|&&v| v).count()
+                } else {
+                    0
+                };
+                let mut allowed = keep.into_iter();
+                t.panes.retain(|_| allowed.next().unwrap_or(false));
             }
             if !t.panes.is_empty() {
                 map[ix] = Some(count);
@@ -106,6 +118,23 @@ impl Policy {
         }
         s.tabs.retain(|t| !t.panes.is_empty());
         s.active = map.get(s.active).copied().flatten().unwrap_or(0);
+        if let Some(split) = &mut s.split {
+            let boundary = split.right_from.min(map.len());
+            let right = map[..boundary].iter().flatten().count();
+            if right == 0 || right == count {
+                s.split = None;
+            } else {
+                split.right_from = right;
+                for (side, shown) in split.shown.iter_mut().enumerate() {
+                    *shown = map
+                        .get(*shown)
+                        .copied()
+                        .flatten()
+                        .filter(|&ix| (ix >= right) == (side == 1))
+                        .unwrap_or(if side == 0 { 0 } else { right });
+                }
+            }
+        }
         if let Some(ws) = &mut s.workspace {
             ws.tabs = ws
                 .tabs
@@ -351,6 +380,34 @@ mod tests {
         assert_eq!(p.rules.len(), 3);
         assert!(p.allows(Path::new(r"C:\A"), false));
     }
+    #[test]
+    fn excluded_panes_take_their_search_and_scope_with_them() {
+        for left in [true, false] {
+            let mut w = sample();
+            let t = &mut w.session.tabs[1];
+            t.searches = serde_json::from_value(serde_json::json!([
+                {"text":"private"}, {"text":"public"}
+            ]))
+            .unwrap();
+            if !left {
+                t.panes.reverse();
+                t.searches.reverse();
+            }
+            let mut windows = vec![w];
+            policy().filter(&mut windows);
+            let mut w: SessionWindow =
+                serde_json::from_slice(&serde_json::to_vec(&windows[0]).unwrap()).unwrap();
+            assert_eq!(w.session.tabs.len(), 1);
+            let t = &mut w.session.tabs[0];
+            assert_eq!(t.searches.len(), 1);
+            let search = t.searches[0].as_mut().unwrap();
+            assert_eq!(search.text, "public");
+            search.within = Some(r"C:\A".into());
+            policy().clean(&mut w.session);
+            assert!(w.session.tabs[0].searches.is_empty());
+        }
+    }
+
     fn sample() -> SessionWindow {
         serde_json::from_value(serde_json::json!({"tabs":[{"panes":["C:\\A"]},{"panes":["C:\\A","D:\\safe"],"active_pane":1,"pinned":true,"expanded":[["secret"],["public"]]}],"active":1,"workspace":{"name":"work","tabs":[0,1]}})).unwrap()
     }

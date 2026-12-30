@@ -25,7 +25,7 @@ use crate::frecency::FrecencySnapshot;
 use crate::fs::Fs;
 use crate::index::RootDrive;
 use crate::index::{BuildRules, Index, IndexHeader, IndexHit, IndexedTree, ItemSink};
-use crate::index_query::{Clock, NameMatch, Wanted};
+use crate::index_query::{Clock, NameMatch, Query, Wanted};
 
 /// A drive's saved files are deleted once it has been away this long; one that comes back
 /// sooner finds its index as it left it.
@@ -244,11 +244,21 @@ impl IndexSet {
         show_hidden: bool,
         cancel: &AtomicBool,
     ) -> Option<Vec<IndexHit>> {
-        let wanted = wanted.into();
+        let query = Query::parse_for(input, clock, wanted);
+        self.search_parsed_until(&query, limit, show_hidden, cancel)
+    }
+
+    /// Search with the name pattern and filters compiled once for all drives.
+    pub fn search_parsed_until(
+        &self,
+        query: &Query,
+        limit: usize,
+        show_hidden: bool,
+        cancel: &AtomicBool,
+    ) -> Option<Vec<IndexHit>> {
         let parts = self.parts();
-        let search = |part: &Arc<IndexService>| {
-            part.search_until(input, clock, wanted, limit, show_hidden, cancel)
-        };
+        let search =
+            |part: &Arc<IndexService>| part.search_parsed_until(query, limit, show_hidden, cancel);
         let (first, others) = match parts.as_slice() {
             [] => return Some(Vec::new()),
             [one] => return search(one),
@@ -311,9 +321,21 @@ impl IndexSet {
         snapshot: &FrecencySnapshot,
         max: usize,
     ) -> Vec<IndexHit> {
+        let query = Query::parse_for(input, clock, names);
+        self.frecent_parsed(&query, show_hidden, snapshot, max)
+    }
+
+    /// The same predicate used for the indexed hits, including complex filters.
+    pub fn frecent_parsed(
+        &self,
+        query: &Query,
+        show_hidden: bool,
+        snapshot: &FrecencySnapshot,
+        max: usize,
+    ) -> Vec<IndexHit> {
         let mut hits = Vec::new();
         for part in self.parts() {
-            hits.extend(part.frecent_hits(input, clock, names, show_hidden, snapshot, max));
+            hits.extend(part.frecent_parsed(query, show_hidden, snapshot, max));
         }
         best(hits, max)
     }

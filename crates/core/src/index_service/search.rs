@@ -159,7 +159,18 @@ impl IndexService {
         show_hidden: bool,
         cancel: &AtomicBool,
     ) -> Option<Vec<IndexHit>> {
-        let Wanted { names, best } = wanted.into();
+        let query = Query::parse_for(input, clock, wanted);
+        self.search_parsed_until(&query, limit, show_hidden, cancel)
+    }
+
+    /// Search with the name pattern and filters compiled once for all drives.
+    pub fn search_parsed_until(
+        &self,
+        query: &Query,
+        limit: usize,
+        show_hidden: bool,
+        cancel: &AtomicBool,
+    ) -> Option<Vec<IndexHit>> {
         // Merges wait for a quiet moment: not while someone is searching.
         *self.shared.last_query.lock() = Some(std::time::Instant::now());
         // The delta and the index it is over, taken together; before the first build ends,
@@ -169,10 +180,12 @@ impl IndexService {
         let Some(index) = index.or_else(|| self.shared.progress.partial.lock().clone()) else {
             return Some(Vec::new());
         };
-        let query = Query {
-            names,
-            best,
-            ..Query::parse(input, clock)
+        let names = query.names;
+        // Refining by prefix is only valid for unfiltered, ordinary name text.
+        let input = if query.has_filters() || query.content.is_some() {
+            ""
+        } else {
+            &query.text
         };
         // The kept matches to search within, the main index's and the delta's.
         let (within, within_delta) = if can_narrow(input) {
@@ -185,7 +198,7 @@ impl IndexService {
         // Paths as the delta says (a folder moved since takes what is below it along).
         let result = index.search_with(
             &Search {
-                query: &query,
+                query,
                 limit,
                 show_hidden,
                 threads,
@@ -203,7 +216,7 @@ impl IndexService {
         let mut fresh = match delta.as_deref().filter(|d| !d.is_empty()) {
             Some(delta) => {
                 let found = delta.search(&Search {
-                    query: &query,
+                    query,
                     limit,
                     show_hidden,
                     threads,
@@ -265,10 +278,7 @@ impl IndexService {
         let Some(index) = index.or_else(|| self.shared.progress.partial.lock().clone()) else {
             return Some(0);
         };
-        let query = Query {
-            names,
-            ..Query::parse(input, clock)
-        };
+        let query = Query::parse_for(input, clock, names);
         let search = Search {
             query: &query,
             limit: 1,
@@ -302,15 +312,23 @@ impl IndexService {
         snapshot: &FrecencySnapshot,
         max: usize,
     ) -> Vec<IndexHit> {
-        let query = Query {
-            names,
-            ..Query::parse(input, clock)
-        };
+        let query = Query::parse_for(input, clock, names);
+        self.frecent_parsed(&query, show_hidden, snapshot, max)
+    }
+
+    /// The same predicate used for the indexed hits, including complex filters.
+    pub fn frecent_parsed(
+        &self,
+        query: &Query,
+        show_hidden: bool,
+        snapshot: &FrecencySnapshot,
+        max: usize,
+    ) -> Vec<IndexHit> {
         let shared = &self.shared;
         let rules = shared.rules();
         crate::rank::frecent_hits(
             snapshot,
-            &query,
+            query,
             show_hidden,
             max,
             |path| is_indexable(&shared.opts.roots, path) && !rules.is_inside_excluded(path),

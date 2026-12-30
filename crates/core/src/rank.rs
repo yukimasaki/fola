@@ -253,7 +253,7 @@ pub fn frecent_hits(
         if !covers(&item.path) {
             continue;
         }
-        let Some((score, highlights)) = matcher.matches(&item.path) else {
+        let Some((mut score, mut highlights)) = matcher.matches(&item.path, true) else {
             continue;
         };
         let Some(st) = stat(&item.path) else {
@@ -261,6 +261,14 @@ pub fn frecent_hits(
         };
         if st.hidden && !show_hidden {
             continue;
+        }
+        // Only stat plausible names. Now the file kind is known, a dotted
+        // directory can be distinguished from a file with an extension.
+        if !st.is_dir && query.names == crate::index_query::NameMatch::Similar {
+            let Some(hit) = matcher.matches(&item.path, false) else {
+                continue;
+            };
+            (score, highlights) = hit;
         }
         let name = item
             .path

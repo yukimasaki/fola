@@ -23,10 +23,12 @@
 //! out of an archive does so in `unpack`, and file operations with one are in `archive_ops`.
 
 mod archive_ops;
+mod move_receipt;
 mod phone;
 mod unpack;
 
 pub(crate) use archive_ops::barred;
+pub(crate) use move_receipt::MoveReceipt;
 pub(crate) use phone::{device_allows, phone_access};
 pub(crate) use unpack::{Staged, start as start_archives};
 
@@ -191,34 +193,23 @@ fn download_tree(
     local: &Path,
     sink: &Sink<'_>,
 ) -> Result<bool, RemoteError> {
-    fetch_tree(remotes, url, entry, local, sink, false)
+    fetch_tree(remotes, url, entry, local, sink, None)
 }
 
-/// [`download_tree`] for a move off a device: each file must come out of the size the device
-/// gives it, or it is removed and the move stops there, the original kept (#737). Only for a
-/// move: a device may hand a photo over in another format than it holds it in, which a copy
-/// takes as it comes.
-fn download_whole(
-    remotes: &Remotes,
-    url: &RemoteUrl,
-    entry: &Entry,
-    local: &Path,
-    sink: &Sink<'_>,
-) -> Result<bool, RemoteError> {
-    fetch_tree(remotes, url, entry, local, sink, true)
-}
-
-/// [`download_tree`], with each file's size `checked`.
+/// A move records every source and validates each download before committing it.
 fn fetch_tree(
     remotes: &Remotes,
     url: &RemoteUrl,
     entry: &Entry,
     local: &Path,
     sink: &Sink<'_>,
-    checked: bool,
+    mut receipt: Option<&mut MoveReceipt>,
 ) -> Result<bool, RemoteError> {
     if sink.cancelled() {
         return Err(RemoteError::Cancelled);
+    }
+    if let Some(r) = receipt.as_deref_mut() {
+        r.record(url, entry);
     }
     let mut whole = true;
     match entry.kind {
@@ -232,7 +223,14 @@ fn fetch_tree(
                 }
                 let place = own_place(&child, local, &mut taken);
                 let inside = url.join(&child.name);
-                whole &= fetch_tree(remotes, &inside, &child, &place, sink, checked)?;
+                whole &= fetch_tree(
+                    remotes,
+                    &inside,
+                    &child,
+                    &place,
+                    sink,
+                    receipt.as_deref_mut(),
+                )?;
             }
             // Once nothing more goes into it; one that was there keeps its date.
             if made && let Some(time) = entry.modified {
@@ -242,10 +240,7 @@ fn fetch_tree(
         // A folder link on the server is not followed (it may loop).
         EntryKind::Link { is_dir: true } => return Ok(false),
         EntryKind::File | EntryKind::Link { is_dir: false } => {
-            remotes.download_file(url, local, file_date(entry), sink)?;
-            if checked {
-                same_size(local, entry.size)?;
-            }
+            receive(remotes, url, entry, local, sink, receipt.is_some())?;
         }
     }
     sink.item_done();
@@ -258,13 +253,16 @@ fn file_date(entry: &Entry) -> Option<SystemTime> {
     entry.modified.filter(|_| entry.kind == EntryKind::File)
 }
 
-/// Removes the copy `local` that didn't come out of `size` bytes, and says so.
-fn same_size(local: &Path, size: u64) -> Result<(), RemoteError> {
-    if std::fs::metadata(local).is_ok_and(|meta| meta.len() == size) {
-        return Ok(());
-    }
-    let _ = std::fs::remove_file(local);
-    Err(RemoteError::Incomplete)
+fn receive(
+    remotes: &Remotes,
+    url: &RemoteUrl,
+    entry: &Entry,
+    local: &Path,
+    sink: &Sink<'_>,
+    moving: bool,
+) -> Result<(), RemoteError> {
+    let expected = (moving && entry.kind == EntryKind::File).then_some(entry.size);
+    remotes.download_checked(url, local, file_date(entry), expected, sink)
 }
 
 /// Where the server's `entry` goes in the local folder `dir`: under a Windows name that isn't in
@@ -286,9 +284,7 @@ fn own_place(entry: &Entry, dir: &Path, taken: &mut HashSet<String>) -> PathBuf 
 }
 
 /// Copies a remote file or folder to `to` on a server (which must not exist yet), each file
-/// through the local folder `stage`, so every item keeps the name the server gave it. Whether
-/// nothing was left out, as for [`upload_tree`]. With `checked`, for a move off a device, each
-/// file must arrive in the stage whole first ([`download_whole`]).
+/// through a local staging folder. Moves use the same checks as direct downloads.
 fn copy_between(
     remotes: &Remotes,
     from: &RemoteUrl,
@@ -296,10 +292,13 @@ fn copy_between(
     to: &RemoteUrl,
     stage: &Path,
     sink: &Sink<'_>,
-    checked: bool,
+    mut receipt: Option<&mut MoveReceipt>,
 ) -> Result<bool, RemoteError> {
     if sink.cancelled() {
         return Err(RemoteError::Cancelled);
+    }
+    if let Some(r) = receipt.as_deref_mut() {
+        r.record(from, entry);
     }
     match entry.kind {
         EntryKind::Dir => {
@@ -310,7 +309,15 @@ fn copy_between(
                     sink.add_total(child.size);
                 }
                 let (from, to) = (from.join(&child.name), to.join(&child.name));
-                whole &= copy_between(remotes, &from, &child, &to, stage, sink, checked)?;
+                whole &= copy_between(
+                    remotes,
+                    &from,
+                    &child,
+                    &to,
+                    stage,
+                    sink,
+                    receipt.as_deref_mut(),
+                )?;
             }
             if made && let Some(time) = entry.modified {
                 remotes.set_modified(to, time);
@@ -323,10 +330,7 @@ fn copy_between(
         EntryKind::File | EntryKind::Link { is_dir: false } => {
             let local = stage.join("file");
             // The upload dates the copy by this one.
-            remotes.download_file(from, &local, file_date(entry), sink)?;
-            if checked {
-                same_size(&local, entry.size)?;
-            }
+            receive(remotes, from, entry, &local, sink, receipt.is_some())?;
             let whole = upload_tree(remotes, &local, to, sink)?;
             std::fs::remove_file(&local)?;
             Ok(whole)
@@ -371,15 +375,9 @@ fn put_remote(
     if !replace {
         return put(url);
     }
-    // A device that can't rename has no way to put a file beside the old one and swap them: the
-    // old one is deleted, then the new one written (#2281).
-    if url.scheme.is_mtp()
-        && remotes
-            .phone_access(url)
-            .is_some_and(|access| !access.rename)
-    {
-        remotes.delete(url, &arke_remote::hub::NoProgress)?;
-        return put(url);
+    // Without rename there is no safe swap. Keep both or skip via the conflict dialog.
+    if url.scheme.is_mtp() && !remotes.ask_phone_access(url)?.rename {
+        return Err(RemoteError::Unsupported);
     }
     let part = beside(url, "new")?;
     let result = put(&part).and_then(|whole| swap_in(remotes, &part, url).map(|()| whole));
@@ -519,6 +517,7 @@ pub(crate) struct Top {
     pub(crate) range: std::ops::Range<usize>,
     /// Nothing under it was left out (a folder link, a name too long).
     pub(crate) whole: bool,
+    receipt: MoveReceipt,
 }
 
 /// Every file and folder of some remote items, each folder before what is in it.
@@ -556,7 +555,7 @@ impl Listing {
     /// A program read all of item `index`.
     pub(crate) fn mark_read(&self, index: usize) {
         if let Some(read) = self.read.get(index) {
-            read.store(true, Ordering::Relaxed);
+            read.store(true, Ordering::Release);
         }
     }
 
@@ -564,7 +563,7 @@ impl Listing {
     pub(crate) fn was_read(&self, index: usize) -> bool {
         self.read
             .get(index)
-            .is_some_and(|read| read.load(Ordering::Relaxed))
+            .is_some_and(|read| read.load(Ordering::Acquire))
     }
 
     /// The items given on a server that a program read in full, all of what is under them
@@ -590,14 +589,14 @@ impl Listing {
 
     /// The items given that are read in full (as [`Self::fully_read`]) and not handed over for
     /// deletion yet, with their paths; each is handed over once.
-    pub(crate) fn take_fully_read(&self) -> Vec<(Origin, PathBuf)> {
+    pub(crate) fn take_fully_read(&self) -> Vec<(Origin, PathBuf, MoveReceipt)> {
         self.tops
             .iter()
             .zip(&self.taken)
             .filter(|(top, _)| top.whole && !top.range.is_empty())
             .filter(|(top, _)| top.range.clone().all(|i| self.was_read(i)))
             .filter(|(_, taken)| !taken.swap(true, Ordering::Relaxed))
-            .map(|(top, _)| (top.url.clone(), top.path.clone()))
+            .map(|(top, _)| (top.url.clone(), top.path.clone(), top.receipt.clone()))
             .collect()
     }
 }
@@ -622,13 +621,15 @@ pub(crate) fn list_virtual(sites: Sites<'_>, sources: &[PathBuf]) -> Result<List
         );
         taken.insert(name.to_lowercase());
         let start = listing.items.len();
-        let whole = list_tree(sites, &url, &entry, name, &mut listing.items)?;
+        let mut receipt = MoveReceipt::default();
+        let whole = list_tree(sites, &url, &entry, name, &mut listing.items, &mut receipt)?;
         let range = start..listing.items.len();
         listing.tops.push(Top {
             url,
             path: source.clone(),
             range,
             whole,
+            receipt,
         });
     }
     listing.read = listing
@@ -651,7 +652,11 @@ fn list_tree(
     entry: &Entry,
     rel: String,
     out: &mut Vec<VirtualItem>,
+    receipt: &mut MoveReceipt,
 ) -> Result<bool, RemoteError> {
+    if let Origin::Server(server) = url {
+        receipt.record(server, entry);
+    }
     if rel.encode_utf16().count() > MAX_VIRTUAL_NAME {
         log::warn!("not handed to another program, the name is too long: {rel}");
         return Ok(false);
@@ -674,7 +679,14 @@ fn list_tree(
                 );
                 taken.insert(name.to_lowercase());
                 let child_url = url.join(&child.name);
-                whole &= list_tree(sites, &child_url, &child, format!("{rel}\\{name}"), out)?;
+                whole &= list_tree(
+                    sites,
+                    &child_url,
+                    &child,
+                    format!("{rel}\\{name}"),
+                    out,
+                    receipt,
+                )?;
             }
             Ok(whole)
         }
@@ -1627,32 +1639,32 @@ impl RemoteShell {
                     // Between servers (or a copy on one server: SFTP has no server-side copy, and a
                     // device's own isn't used, see `mtp.rs`): through a local staging folder. A
                     // move off a device checks each file on its way.
-                    let checked = is_move && from.scheme.is_mtp();
+                    let mut receipt = is_move.then(MoveReceipt::default);
                     let stage = stage_dir(remotes)?;
                     let cleanup = StageGuard(Some(stage.clone()));
                     let result = put_remote(remotes, &url, replace, |to| {
-                        copy_between(remotes, &from, &entry, to, &stage, &sink, checked)
+                        copy_between(remotes, &from, &entry, to, &stage, &sink, receipt.as_mut())
                     });
                     drop(cleanup);
                     let whole = result?;
-                    if is_move && whole {
-                        remotes.delete(&from, &sink)?;
-                    } else if is_move {
-                        failed.push(kept_for_links(&item.source));
+                    if let Some(receipt) = receipt {
+                        if whole {
+                            receipt.finish(remotes, &sink)?;
+                        } else {
+                            failed.push(kept_for_links(&item.source));
+                        }
                     }
                 }
                 (Some(from), None, Some(entry)) => {
-                    // A file here is replaced once the new one is complete (`download_file`). One
-                    // moved off a device goes there only once its copy here is whole.
-                    let whole = if is_move && from.scheme.is_mtp() {
-                        download_whole(remotes, &from, &entry, &target, &sink)?
-                    } else {
-                        download_tree(remotes, &from, &entry, &target, &sink)?
-                    };
-                    if is_move && whole {
-                        remotes.delete(&from, &sink)?;
-                    } else if is_move {
-                        failed.push(kept_for_links(&item.source));
+                    let mut receipt = is_move.then(MoveReceipt::default);
+                    let whole =
+                        fetch_tree(remotes, &from, &entry, &target, &sink, receipt.as_mut())?;
+                    if let Some(receipt) = receipt {
+                        if whole {
+                            receipt.finish(remotes, &sink)?;
+                        } else {
+                            failed.push(kept_for_links(&item.source));
+                        }
                     }
                 }
                 // From here to here goes through the shell (`local`); a remote item that
@@ -2861,6 +2873,85 @@ pub(crate) mod tests {
         (devices, remotes, cache)
     }
 
+    #[test]
+    fn move_receipt_protects_same_size_replacements() {
+        for undated in [false, true] {
+            let (devices, remotes, cache) = phone();
+            if undated {
+                devices.set_undated("phone");
+            }
+            let source =
+                RemoteUrl::from_path(Path::new("mtp://phone/Internal/DCIM/a.jpg")).unwrap();
+            let progress = OpProgress::default();
+            let sink = Sink(&progress);
+            let mut receipt = MoveReceipt::default();
+            let entry = remotes.stat(&source).unwrap();
+            assert!(
+                fetch_tree(
+                    &remotes,
+                    &source,
+                    &entry,
+                    &cache.path().join("copy"),
+                    &sink,
+                    Some(&mut receipt)
+                )
+                .unwrap()
+            );
+            remotes.delete(&source, &sink).unwrap();
+            let mut replacement = &b"other data"[..];
+            let len = replacement.len() as u64;
+            assert_eq!(len, entry.size);
+            remotes
+                .upload_file(Path::new(""), &source, &mut replacement, len, &sink)
+                .unwrap();
+            assert!(matches!(
+                receipt.finish(&remotes, &sink),
+                Err(ShellError::MoveSourceKept)
+            ));
+            let photo = devices.node("phone", "/Internal/DCIM/a.jpg").unwrap();
+            assert_eq!(photo.bytes(), Some(&b"other data"[..]));
+        }
+    }
+
+    #[test]
+    fn move_receipt_never_removes_late_items() {
+        let (devices, remotes, cache) = phone();
+        let source = RemoteUrl::from_path(Path::new("mtp://phone/Internal/DCIM")).unwrap();
+        let progress = OpProgress::default();
+        let sink = Sink(&progress);
+        let mut receipt = MoveReceipt::default();
+        let dest = cache.path().join("out");
+        assert!(
+            fetch_tree(
+                &remotes,
+                &source,
+                &remotes.stat(&source).unwrap(),
+                &dest,
+                &sink,
+                Some(&mut receipt)
+            )
+            .unwrap()
+        );
+        remotes.mkdir(&source.join("late")).unwrap();
+        assert!(matches!(
+            receipt.retire(&remotes, &sink),
+            Err(RemoteError::Exists)
+        ));
+        assert!(devices.node("phone", "/Internal/DCIM/late").is_some());
+        assert!(devices.node("phone", "/Internal/DCIM/a.jpg").is_some());
+        remotes.delete(&source.join("late"), &sink).unwrap();
+        progress.cancel.store(true, Ordering::Relaxed);
+        assert!(matches!(
+            receipt.retire(&remotes, &sink),
+            Err(RemoteError::Cancelled)
+        ));
+        assert!(devices.node("phone", "/Internal/DCIM/b.jpg").is_some());
+        progress.cancel.store(false, Ordering::Relaxed);
+        receipt.retire(&remotes, &sink).unwrap();
+        assert_eq!(devices.reads(), 2, "one read per file, even with retries");
+        assert!(devices.node("phone", "/Internal/DCIM").is_none());
+    }
+
     fn entries(dir: &Path) -> usize {
         std::fs::read_dir(dir).map_or(0, Iterator::count)
     }
@@ -2953,7 +3044,7 @@ pub(crate) mod tests {
         std::fs::create_dir(&stage).unwrap();
         let to = url.join("Copy");
         let sink = Sink(&progress);
-        assert!(copy_between(&remotes, &from, &entry, &to, &stage, &sink, false).unwrap());
+        assert!(copy_between(&remotes, &from, &entry, &to, &stage, &sink, None).unwrap());
         for top in [local, root.join("Copy")] {
             assert_eq!(modified(top.clone()), then, "{}", top.display());
             assert_eq!(modified(top.join("inner")), then);

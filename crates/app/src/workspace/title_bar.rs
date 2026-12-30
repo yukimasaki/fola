@@ -204,7 +204,7 @@ impl Workspace {
         }
         let (row, tail) = self.title_part(part);
         let fold = self.title_fold(part,cx);
-        let gap = theme::s_4();
+        let gap = crate::plugins::tab_style::strip(cx).gap;
         // The row's other parts, as `title_fold` counts them: the list button is always counted.
         let mut other = tail
             + tabstrip::title_chrome()

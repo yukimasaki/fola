@@ -31,6 +31,14 @@ pub(in crate::workspace) const START_MENU_TITLE: &str = if cfg!(windows) {
     "settings.start_menu_linux"
 };
 
+fn local_switch(
+    id: &'static str,
+    on: bool,
+    toggle: impl Fn(&mut Settings) + 'static,
+) -> AnyElement {
+    super::rows::guarded_switch(!crate::paths::is_portable(), id, on, toggle)
+}
+
 /// `row`, dimmed in a portable copy.
 fn unless_portable(row: AnyElement) -> AnyElement {
     needs(!crate::paths::is_portable(), row)
@@ -41,29 +49,29 @@ pub(super) fn autostart(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> AnyElem
         Icon::Bolt,
         t!(AUTOSTART_TITLE),
         Some(t!("settings.autostart_desc")),
-        switch("autostart", p.s.autostart, |st| {
+        local_switch("autostart", p.s.autostart, |st| {
             st.autostart = !st.autostart;
         }),
     ))
 }
 
 pub(super) fn tray_icon(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> AnyElement {
-    card(
+    unless_portable(card(
         Icon::Tray,
         t!("settings.tray"),
         // A desktop with no place for the icon says so, instead of a switch that shows nothing.
-        (p.s.tray_icon && !crate::platform::tray::available()).then(|| t!("settings.tray_missing")),
-        switch("tray-icon", p.s.tray_icon, |st| {
+        (!crate::paths::is_portable() && p.s.tray_icon && !crate::platform::tray::available()).then(|| t!("settings.tray_missing")),
+        local_switch("tray-icon", p.s.tray_icon, |st| {
             st.tray_icon = !st.tray_icon;
         }),
-    )
+    ))
 }
 
 pub(super) fn keep_running(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> AnyElement {
     // Run as administrator or another account alone, this copy never stays in the background
     // (#1118): said, so the switch doesn't seem to do nothing.
     let alone = cx.has_global::<crate::explorer::AdminAlone>();
-    card(
+    unless_portable(card(
         Icon::Power,
         t!("settings.keep_running"),
         // Said before it happens, while it would (#34).
@@ -76,10 +84,10 @@ pub(super) fn keep_running(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> Any
         }),
         // The integration switches show off while this is off, and keep what they were: they are
         // on again, as chosen, when it is back on (#2233).
-        switch("keep-running", p.s.keep_running, |st| {
+        local_switch("keep-running", p.s.keep_running, |st| {
             st.keep_running = !st.keep_running;
         }),
-    )
+    ))
 }
 
 /// Where a new window opens. Home is left out while it is off (`home`): the user folder opens
@@ -208,7 +216,7 @@ pub(super) fn takeover(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> AnyElem
         } else {
             t!("settings.also_keeps_running")
         }),
-        switch("takeover", active, |st| {
+        local_switch("takeover", active, |st| {
             st.open_folders(!st.folders_open_in_arke());
         }),
     );
@@ -275,9 +283,9 @@ pub(super) fn win_e(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> AnyElement 
         }),
         // Off while Arke doesn't open folders, whatever was chosen before: it does nothing then
         // (#34). The choice is kept for when folders open in Arke again.
-        switch(
+        local_switch(
             "win-e",
-            p.s.win_e_opens_arke_now() && !crate::paths::is_portable(),
+            p.s.win_e_opens_arke_now(),
             |st| {
                 let on = !st.win_e_opens_arke_now();
                 st.win_e_opens_arke = on;
@@ -296,7 +304,7 @@ pub(super) fn start_menu(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> AnyEle
         Icon::WindowStart,
         t!(START_MENU_TITLE),
         None,
-        switch("start-menu", p.s.start_menu, |st| {
+        local_switch("start-menu", p.s.start_menu, |st| {
             st.start_menu = !st.start_menu;
             st.start_menu_offered = true;
         }),
@@ -308,7 +316,7 @@ pub(super) fn autoplay_drives(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> A
         Icon::Drive,
         t!("settings.autoplay_drives"),
         Some(t!("settings.autoplay_drives_desc")),
-        switch("autoplay-drives", p.s.autoplay_drives, |s| {
+        local_switch("autoplay-drives", p.s.autoplay_drives, |s| {
             s.autoplay_drives = !s.autoplay_drives
         }),
     ))
@@ -319,7 +327,7 @@ pub(super) fn autoplay_phones(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> A
         Icon::Phone,
         t!("settings.autoplay_phones"),
         Some(t!("settings.autoplay_phones_desc")),
-        switch("autoplay-phones", p.s.autoplay_phones, |s| {
+        local_switch("autoplay-phones", p.s.autoplay_phones, |s| {
             s.autoplay_phones = !s.autoplay_phones
         }),
     ))
@@ -329,7 +337,7 @@ pub(super) fn autoplay_tabs(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> Any
     unless_portable(sub_row_with(
         t!("settings.autoplay_tabs"),
         Some(t!("settings.autoplay_tabs_desc")),
-        switch("autoplay-tabs", p.s.autoplay_tabs, |s| {
+        local_switch("autoplay-tabs", p.s.autoplay_tabs, |s| {
             s.autoplay_tabs = !s.autoplay_tabs
         }),
     ))

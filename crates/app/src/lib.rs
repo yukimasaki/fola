@@ -288,7 +288,10 @@ pub fn run() -> std::process::ExitCode {
     }
     #[cfg(windows)]
     if args.get(1).is_some_and(|a| a == "--flutto-dialog-host") {
-        return plugins::picker::native::run();
+        if !paths::is_portable() {
+            return plugins::picker::native::run();
+        }
+        return std::process::ExitCode::SUCCESS;
     }
     // Started by the system's permission prompt (Linux's `pkexec`), the program is only the
     // helper that runs an operation as administrator, before anything else is read or started.
@@ -316,6 +319,21 @@ pub fn run() -> std::process::ExitCode {
     // Use the Windows display language until a profile is unlocked and its settings are available.
     #[cfg(windows)]
     rust_i18n::set_locale(&platform::sys::ui_locale());
+    // Both portable products use data/settings.json. Refuse an ambiguous
+    // shared folder before the profile helper can create or change any files.
+    #[cfg(windows)]
+    if let Some(data) = paths::portable_dir()
+        && data.parent().is_some_and(|dir| dir.join("arke.exe").is_file())
+        && std::env::current_exe().ok().is_some_and(|exe| {
+            !exe.file_name().is_some_and(|name| name.eq_ignore_ascii_case("arke.exe"))
+        })
+        && !args.iter().any(|arg| arg == "--quit")
+    {
+        if !args.iter().any(|arg| matches!(arg.as_str(), "--api" | "--background" | "-Embedding")) {
+            uninstall::message_box(&rust_i18n::t!("portable.separate"), false, true);
+        }
+        return std::process::ExitCode::FAILURE;
+    }
     // `arke.exe --api <json>`: asks the running Arke, prints its reply and exits (`api.rs`).
     // `--api -` reads the request from stdin: Windows PowerShell 5.1 drops the quotes inside an
     // argument it passes to a program, so piping the JSON is the way that works everywhere.
@@ -461,6 +479,10 @@ fn hand_to_explorer(target: &str) {
     reason = "Startup order (args, handoff to the resident process, window, settings-driven pieces) reads best top to bottom in one place"
 )]
 fn app_main(mut args: Args, force_tab: bool) {
+    // A copied shortcut or an old auto-update must not start a windowless USB process.
+    if crate::paths::is_portable() && (args.background || args.embedding) && !args.quit {
+        return;
+    }
     // Shift+click on Arke's taskbar button starts another copy with nothing to open: the Arke
     // running opens a new window for it, as File Explorer does, not a tab (#1833). Read first,
     // while the key may still be held.
@@ -895,7 +917,7 @@ fn app_main(mut args: Args, force_tab: bool) {
             open_explorer(cx, &services, start_path, bench, started_at)
         };
         explorer::ahead::end(cx);
-        if !first_window_opened && !resident {
+        if !first_window_opened && (!resident || paths::is_portable()) {
             cx.quit();
             return;
         }

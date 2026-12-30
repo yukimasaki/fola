@@ -89,6 +89,8 @@ impl Explorer {
         };
         let filter_box = div()
             .id("filter-box")
+            .relative()
+            .child(super::super::filters::measure(&self.panel.geometry, super::super::filters::Measured::SearchBox))
             .debug_selector(move || {
                 if in_path {
                     "path-search-box".to_owned()
@@ -149,6 +151,18 @@ impl Explorer {
                         }),
                 )
             })
+            .when(!collapsed, |d| d.when_some(self.search.method.chip(), |d, label| d.child(
+                div().id("method-chip").flex_none().px(theme::s_6()).h(theme::s_20())
+                    .flex().items_center().text_size(theme::fs_12()).font_weight(theme::FW_STRONG)
+                    .rounded(theme::r_4()).bg(theme::signal_wash()).text_color(theme::signal())
+                    .cursor_pointer().child(label.into_owned())
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.panel.strip_open = true;
+                        this.panel.dismissed = false;
+                        this.keep_filter_focus(window, cx);
+                    }))
+            )))
             .children(tokens)
             // Clip overflowing text so it doesn't draw under the scope chip.
             .when(!collapsed, |d| {
@@ -810,8 +824,14 @@ impl Explorer {
             return fold::row_layout(room, 0., &parts);
         }
         let (info, tools) = (self.row_slots.info.get(), self.row_slots.tools.get());
+        // Added up in the screen's pixels, whole numbers: at 125 % the widths have fractions that
+        // f32 doesn't hold, and the same room came to a hair more or less depending on how the
+        // three shared it. Where the row fits to the pixel, that went back and forth between two
+        // layouts for ever (#3042).
+        let scale = window.scale_factor();
         let [path, info, tools] = [path, info, tools].map(f32::from);
-        let room = path + info + tools;
+        let on_screen = [path, info, tools].map(|width| (width * scale).round());
+        let room = on_screen.iter().sum::<f32>() / scale;
         let share = self.path_bar_share();
         let layout = fold::row_layout(room, share, &parts);
         // What the path bar gets in this frame: the measured slot moved by what the info and the

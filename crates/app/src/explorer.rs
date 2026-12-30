@@ -94,7 +94,6 @@ mod program_marks;
 mod reads;
 #[cfg(feature="labs")]
 pub(crate) mod labs_media;
-#[cfg(not(feature="labs"))]
 mod rating_search;
 mod refresh_flash;
 pub(crate) mod restore_undo;
@@ -102,6 +101,8 @@ pub(crate) mod restore_undo;
 pub(crate) use refresh_flash::TINT as REFRESH_TINT;
 pub(crate) mod scope;
 mod search;
+mod search_options;
+mod search_presets;
 mod search_rename;
 pub(crate) mod search_select;
 mod search_tokens;
@@ -469,6 +470,8 @@ pub(crate) enum ErrorAction {
     Unlock(PathBuf),
     /// A drive that can't be read (#1516): try it again, or Format it through Windows' dialog.
     BrokenDrive(PathBuf),
+    /// A disc that can't be listed: try it again, or open it in File Explorer, which burns.
+    UnlistedDisc(PathBuf),
     /// "Get access permanently" to this folder, whose permissions refuse the user, as File
     /// Explorer's Continue does (#1085), then open it. `asking` while the system's permission
     /// prompt is up and the permissions change.
@@ -501,6 +504,11 @@ pub(crate) enum AppEvent {
         root: PathBuf,
         fault: crate::shell::DriveFault,
     },
+    /// The drive that failed to open holds discs, and whether the one in it is blank.
+    DiscUnlisted {
+        root: PathBuf,
+        blank: bool,
+    },
     /// The locked drive can be listed now: it is opened, if it is still what failed.
     DriveUnlocked(PathBuf),
     /// How the folder that failed to list stands: refused by its permissions, and whether
@@ -530,6 +538,13 @@ pub(crate) enum AppEvent {
         count: usize,
         parent: PathBuf,
         names: std::collections::HashSet<Arc<str>>,
+    },
+    /// A paste moved some of the items cut and not others: these are still cut. The clipboard has
+    /// them alone, as `seq` instead of `from`.
+    CutLeft {
+        from: u32,
+        seq: u32,
+        left: Vec<PathBuf>,
     },
     OpFinished {
         verb: &'static str,

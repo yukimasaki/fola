@@ -302,7 +302,11 @@ fn clicking_the_search_box_starts_on_the_default_scope(cx: &mut TestAppContext) 
     };
     let click_list = |cx: &mut VisualTestContext| {
         let list = view.update(cx, |v, _| v.list_bounds_for_test());
-        cx.simulate_click(list.center(), Modifiers::none());
+        // The expanded search panel can now cover the centre of the list.
+        cx.simulate_click(
+            gpui::point(list.right() - px(40.), list.center().y),
+            Modifiers::none(),
+        );
         cx.run_until_parked();
     };
 

@@ -88,6 +88,7 @@ pub(crate) fn apply_window_look(window: &mut Window, cx: &mut App, look: crate::
     crate::scrollbar::set_thumb_opacity(crate::plugins::scrollbar(&look));
     theme::set_sidebar_base(look.sidebar_width);
     theme::set_density(look.density);
+    crate::plugins::background::configure(&look, window, cx);
     theme::set_backdrop(look.background_image.clone().map(|path| theme::Backdrop {
         path,
         opacity: f32::from(look.background_opacity.clamp(5, 100)) / 100.,

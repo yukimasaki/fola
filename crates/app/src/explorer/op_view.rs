@@ -176,7 +176,7 @@ impl Explorer {
     }
 
     /// Opens the list (its button, or a click on the progress toast).
-    pub(super) fn open_ops(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn open_ops(&mut self, cx: &mut Context<Self>) {
         self.ops_list.open = true;
         self.ops_list.closing = None;
         OpCenter::mark_seen(cx);
@@ -452,6 +452,17 @@ fn panel(
         .shadow(theme::elev_3())
         .text_size(theme::fs_14())
         .text_color(theme::text())
+        .when(crate::finish_first::visible(cx), |d| {
+            d.child(
+                div().id("portable-wait").flex_none().p(theme::s_8())
+                    .rounded(theme::r_8()).bg(theme::wash_strong())
+                    .child(t!("portable.wait").into_owned())
+                    .child(text_button(
+                        "stay-open", t!("portable.stay").into_owned(), true,
+                        |_, _, cx| crate::finish_first::stay(cx),
+                    )),
+            )
+        })
         .child(header(any_running || paused, paused, any_finished, cx))
         .child(rule("op-center-header-rule".to_owned()).my(theme::s_4()))
         .children(list)

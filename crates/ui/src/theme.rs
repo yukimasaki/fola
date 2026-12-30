@@ -1823,6 +1823,11 @@ pub fn video_scrim() -> Rgba {
 pub fn video_scrim_clear() -> Rgba {
     alpha(VIDEO_BLACK, 0.)
 }
+/// The control bar over the image needs a stronger scrim than a photo caption.
+pub fn player_scrim() -> Rgba {
+    alpha(VIDEO_BLACK, 0.84)
+}
+
 /// The video controls' icons and text.
 pub fn video_ink() -> Rgba {
     alpha(VIDEO_WHITE, 0.95)
@@ -1831,9 +1836,19 @@ pub fn video_ink() -> Rgba {
 pub fn video_ink_muted() -> Rgba {
     alpha(VIDEO_WHITE, 0.7)
 }
+/// The pin sits on a fixed blue tile even with a custom accent.
+pub fn preview_pin_ink() -> Rgba {
+    if is_dark() { hex(0x102d45) } else { VIDEO_WHITE }
+}
+
+/// The unfilled part of the image and archive page scrubber.
+pub fn gallery_track() -> Rgba {
+    if is_dark() { alpha(p().ink, 0.46) } else { line() }
+}
+
 /// The seek and volume tracks.
 pub fn video_track() -> Rgba {
-    alpha(VIDEO_WHITE, 0.3)
+    alpha(VIDEO_WHITE, 0.53)
 }
 /// A video control under the pointer.
 pub fn video_wash() -> Rgba {
@@ -1932,6 +1947,21 @@ fn accent_over(slots: &[AtomicU32; 2], arke: f32) -> Rgba {
     };
     alpha(signal(), strength)
 }
+/// Outline the selection that remains in the other pane without duplicating the cursor.
+pub fn retained_selection_line() -> Rgba {
+    alpha(signal(), 0.34)
+}
+
+/// Scrollbars are very narrow, so give the dark thumb its own ink. The caller
+/// still applies the user's opacity setting to both resting and active states.
+pub fn scrollbar_ink(grow: f32) -> Rgba {
+    if is_dark() {
+        alpha(p().ink, 0.84 + 0.16 * grow)
+    } else {
+        blend(line_strong(), text_subtle(), grow)
+    }
+}
+
 /// The keyboard cursor of the list and the tree, and a focused text box's edge. A control with
 /// the keyboard focus shows [`focus_ring`] instead.
 pub fn signal_line() -> Rgba {
@@ -2854,6 +2884,26 @@ mod tests {
         }
     }
 
+    #[test]
+    fn page_and_video_tracks_contrast_with_the_controls() {
+        set_dark(true);
+        set_tint(None);
+        for style in [DarkStyle::Black, DarkStyle::Gray, DarkStyle::Pure] {
+            set_dark_style(style);
+            assert!(contrast(gallery_track(), overlay()) >= 3.);
+        }
+        set_dark_style(DarkStyle::Black);
+        set_dark(false);
+        assert_eq!(gallery_track(), line());
+        for frame in [VIDEO_WHITE, VIDEO_BLACK] {
+            let controls = mix(frame, VIDEO_BLACK, player_scrim().a);
+            let outline = mix(controls, VIDEO_BLACK, video_tip().a);
+            let unplayed = mix(outline, VIDEO_WHITE, video_track().a);
+            assert!(contrast(unplayed, controls) >= 3.);
+            assert!(contrast(video_ink_muted(), controls) >= 4.5);
+        }
+    }
+
     /// Text and signal colors stay legible on tinted frames.
     #[test]
     fn tinted_frames_keep_text_legible() {
@@ -3266,6 +3316,33 @@ mod tests {
         assert_eq!(pack(usage_fill(USAGE_DANGER)), pack(signal()));
         assert_eq!(pack(usage_fill(0.95)), pack(danger()));
     }
+}
+
+/// Fixed colors of the miniature illustrations on the welcome page.
+pub mod tour {
+    use gpui::{Rgba, rgb};
+    /// hill in the example artwork.
+    pub fn hill() -> Rgba { rgb(0x274969) }
+    /// ridge in the example artwork.
+    pub fn ridge() -> Rgba { rgb(0x466586) }
+    /// tab in the example artwork.
+    pub fn tab() -> Rgba { rgb(0x12887d) }
+    /// folder in the example artwork.
+    pub fn folder() -> Rgba { rgb(0xe99a25) }
+    /// image in the example artwork.
+    pub fn image() -> Rgba { rgb(0xb070bb) }
+    /// on color in the example artwork.
+    pub fn on_color() -> Rgba { rgb(0xffffff) }
+    /// sun in the example artwork.
+    pub fn sun() -> Rgba { rgb(0xffefb9) }
+    /// sea in the example artwork.
+    pub fn sea() -> Rgba { rgb(0x4399b6) }
+    /// wave in the example artwork.
+    pub fn wave() -> Rgba { rgb(0xbde6ed) }
+    /// profile in the example artwork.
+    pub fn profile() -> Rgba { rgb(0x386aa8) }
+    /// cursor in the example artwork.
+    pub fn cursor() -> Rgba { rgb(0x2064a2) }
 }
 
 /// White used by glass highlights; the caller sets the opacity.

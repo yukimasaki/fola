@@ -79,6 +79,8 @@ mod os_code_tests {
 /// A drive or a device came or went (Windows: `windows::devnotify`); sent to the UI thread.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DriveEvent {
+    /// Windows asked to eject the disk holding our executable. Finish and exit first.
+    PortableEject,
     /// The drive is being removed or dismounted: tabs showing it should move away.
     Leaving(std::path::PathBuf),
     /// A drive letter came or went (a USB drive plugged in or pulled out): the sidebar's drive

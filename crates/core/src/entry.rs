@@ -37,6 +37,9 @@ pub struct Entry {
     /// The name File Explorer shows for a folder whose `desktop.ini` names it (#370), such as
     /// "文件" for Documents; it sorts, filters and jumps by that name. Paths use [`Self::name`].
     pub shown: Option<Arc<str>>,
+    /// Portable device object ID from the listing. A name alone must not
+    /// authorize deleting a replacement after a move. Not persisted.
+    pub device_object: Option<Arc<String>>,
 }
 
 /// What an [`Entry`] is.
@@ -173,6 +176,7 @@ impl Entry {
             mode: 0,
             collation: OnceLock::new(),
             shown: None,
+            device_object: None,
         }
     }
 

@@ -196,9 +196,9 @@ fn what_a_phone_does_not_allow_is_refused_at_once() {
 
 /// Replacing a file on a phone that gives no dates (a console in MTP mode, #2281): the file there
 /// is told by its size, so the copy goes over it and nothing is left beside it, with a device that
-/// can rename and with one that can't.
+/// can rename and refused without changing the original otherwise.
 #[test]
-fn replacing_a_file_on_a_phone_that_dates_nothing_works() {
+fn replacing_on_an_undated_phone_requires_a_safe_swap() {
     use crate::shell::{Landing, Placed, Seen, SettledOp};
     for renames in [true, false] {
         let devices = plugged();
@@ -248,6 +248,17 @@ fn replacing_a_file_on_a_phone_that_dates_nothing_works() {
         let result = shell
             .file_op_settled(&agreed, None, &Arc::new(OpProgress::default()))
             .0;
+        if !renames {
+            assert!(matches!(
+                result,
+                Err(ShellError::Remote(RemoteError::Unsupported))
+            ));
+            assert_eq!(
+                devices.node(PHONE, "/Internal/DCIM/a.jpg").unwrap().bytes(),
+                Some(&b"jpeg bytes"[..])
+            );
+            continue;
+        }
         assert!(
             matches!(result, Ok(OpOutcome::Done)),
             "{renames}: {result:?}"
@@ -310,6 +321,37 @@ fn a_move_off_a_phone_lets_the_original_go_only_once_its_copy_is_whole() {
         "{result:?}"
     );
     assert!(!dir.path().join("a.jpg").exists(), "the short copy is gone");
+    let original = local_file(&dir, "a.jpg", "original");
+    let meta = original.metadata().unwrap();
+    let settled = crate::shell::SettledOp {
+        items: vec![crate::shell::Placed {
+            source: PathBuf::from(DCIM).join("a.jpg"),
+            folder: dir.path().into(),
+            landing: crate::shell::Landing::Replaces,
+        }],
+        replaced: vec![crate::shell::Seen {
+            path: original.clone(),
+            size: meta.len(),
+            modified: meta.modified().ok(),
+        }],
+        ..crate::shell::SettledOp::plain(op)
+    };
+    let result = shell
+        .file_op_settled(&settled, None, &Arc::new(OpProgress::default()))
+        .0;
+    assert!(
+        matches!(result, Err(ShellError::Remote(RemoteError::Incomplete))),
+        "{result:?}"
+    );
+    assert_eq!(std::fs::read(&original).unwrap(), b"original");
+    assert_eq!(
+        std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|p| p.file_name().to_string_lossy().ends_with(".tmp"))
+            .count(),
+        0
+    );
     assert!(devices.node(PHONE, "/Internal/DCIM/a.jpg").is_some());
 
     let (devices, _local, shell, dir) = phone();
@@ -404,4 +446,61 @@ fn moves_on_a_phone_without_them_go_by_way_of_the_pc() {
         journal.contains(&"delete /Internal/Download/a.jpg".to_owned()),
         "{journal:?}"
     );
+}
+
+#[test]
+fn a_short_move_to_zip_keeps_the_original_and_archive() {
+    use super::archive_out::{PLAIN, World};
+    let world = World::new();
+    let devices = plugged();
+    let (_, shell, _cache) = phone_as(Arc::new(ShortReads(Arc::clone(&devices))));
+    let system = shell.with_archives(world.archives());
+    let zip = world.path(PLAIN[0]);
+    let before = std::fs::read(&zip).unwrap();
+    for source in [PathBuf::from(DCIM), PathBuf::from(DCIM).join("a.jpg")] {
+        let op = FileOp::Move {
+            sources: vec![source],
+            dest: world.root(PLAIN[0]),
+        };
+        let result = run(&system, &op);
+        assert!(
+            matches!(result, Err(ShellError::Remote(RemoteError::Incomplete))),
+            "{result:?}"
+        );
+        assert_eq!(std::fs::read(&zip).unwrap(), before);
+        assert!(devices.node(PHONE, "/Internal/DCIM/a.jpg").is_some());
+    }
+}
+
+#[test]
+fn a_complete_move_to_zip_removes_only_the_archived_originals() {
+    use super::archive_out::{PLAIN, World};
+    use std::io::Read;
+    let world = World::new();
+    let devices = plugged();
+    let (_, shell, _cache) = phone_as(Arc::clone(&devices) as Arc<dyn Portable>);
+    let system = shell.with_archives(world.archives());
+    let result = run(
+        &system,
+        &FileOp::Move {
+            sources: vec![PathBuf::from(DCIM)],
+            dest: world.root(PLAIN[0]),
+        },
+    );
+    assert!(matches!(result, Ok(OpOutcome::Done)), "{result:?}");
+    let file = std::fs::File::open(world.path(PLAIN[0])).unwrap();
+    let mut archive = zip::ZipArchive::new(file).unwrap();
+    let mut bytes = Vec::new();
+    archive
+        .by_name("DCIM/a.jpg")
+        .unwrap()
+        .read_to_end(&mut bytes)
+        .unwrap();
+    assert_eq!(bytes, b"jpeg bytes");
+    assert_eq!(
+        devices.reads(),
+        1,
+        "the phone file is transferred only once"
+    );
+    assert!(devices.node(PHONE, "/Internal/DCIM").is_none());
 }

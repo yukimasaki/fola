@@ -1,4 +1,7 @@
+// Copyright (C) 2026 Flutto contributors
 // SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under section 7 of the license: see NOTICE.
+
 //! Local illustrations only. Never read real files, pins or profile data.
 use super::*;
 use crate::components::{Button, ButtonVariant};
@@ -249,8 +252,8 @@ fn scene(i: usize, t: f32, scale: f32) -> Div {
             .flex_none()
             .text_color(color)
     };
-    let teal = rgb(0x12887d);
-    let gold = rgb(0xe99a25);
+    let teal = theme::tour::tab();
+    let gold = theme::tour::folder();
     let row = |x, y, w, name: String, folder: bool, selected: bool| {
         rect(x, y, w, 18.)
             .flex()
@@ -261,7 +264,7 @@ fn scene(i: usize, t: f32, scale: f32) -> Div {
             .child(if folder {
                 glyph(Icon::Folder, gold)
             } else {
-                glyph(Icon::Image, rgb(0xb070bb))
+                glyph(Icon::Image, theme::tour::image())
             })
             .child(div().min_w_0().truncate().child(name))
     };
@@ -275,12 +278,12 @@ fn scene(i: usize, t: f32, scale: f32) -> Div {
     };
     let done = |x, y| {
         rect(x, y, 15., 15.)
-            .rounded_full()
+            .rounded(theme::R_FULL)
             .flex()
             .items_center()
             .justify_center()
             .bg(teal)
-            .child(glyph(Icon::Check, rgb(0xffffff)))
+            .child(glyph(Icon::Check, theme::tour::on_color()))
     };
     let step = |a: f32, b: f32| {
         let f = ((t - a) / (b - a)).clamp(0., 1.);
@@ -328,18 +331,18 @@ fn scene(i: usize, t: f32, scale: f32) -> Div {
                             .bg(rgb(sky))
                             .child(
                                 rect(if second { 20. } else { 76. }, 7., 17., 17.)
-                                    .rounded_full()
-                                    .bg(rgb(0xffefb9)),
+                                    .rounded(theme::R_FULL)
+                                    .bg(theme::tour::sun()),
                             )
                             .child(
                                 rect(-8., if second { 14. } else { 24. }, 68., 52.)
-                                    .rounded_full()
-                                    .bg(rgb(0x466586)),
+                                    .rounded(theme::R_FULL)
+                                    .bg(theme::tour::ridge()),
                             )
-                            .child(rect(42., 30., 90., 48.).rounded_full().bg(rgb(0x274969)))
-                            .child(rect(-5., 44., 118., 23.).bg(rgb(0x4399b6)))
-                            .child(rect(51., 50., 32., 2.).bg(rgb(0xbde6ed)))
-                            .child(rect(43., 55., 23., 1.).bg(rgb(0xbde6ed))),
+                            .child(rect(42., 30., 90., 48.).rounded(theme::R_FULL).bg(theme::tour::hill()))
+                            .child(rect(-5., 44., 118., 23.).bg(theme::tour::sea()))
+                            .child(rect(51., 50., 32., 2.).bg(theme::tour::wave()))
+                            .child(rect(43., 55., 23., 1.).bg(theme::tour::wave())),
                     );
             }
             (
@@ -362,7 +365,7 @@ fn scene(i: usize, t: f32, scale: f32) -> Div {
                     .child(
                         tab(6., top, 47., "A  2 ▾".into())
                             .bg(teal)
-                            .text_color(rgb(0xffffff))
+                            .text_color(theme::tour::on_color())
                             .opacity(group),
                     )
                     .child(rect(57., top + 18., 98., 2.).bg(teal));
@@ -416,7 +419,7 @@ fn scene(i: usize, t: f32, scale: f32) -> Div {
                     .child(
                         tab(159., 15., 49., t!("op.copy").into_owned())
                             .bg(teal)
-                            .text_color(rgb(0xffffff)),
+                            .text_color(theme::tour::on_color()),
                     );
             } else {
                 frame = frame.child(row(113., 16., 94., docs(), true, false));
@@ -444,8 +447,8 @@ fn scene(i: usize, t: f32, scale: f32) -> Div {
                 .child(tile(2., 5., 210., 94.))
                 .child(
                     tab(7., 10., 64., if switched { live() } else { main() })
-                        .bg(if switched { teal } else { rgb(0x386aa8) })
-                        .text_color(rgb(0xffffff)),
+                        .bg(if switched { teal } else { theme::tour::profile() })
+                        .text_color(theme::tour::on_color()),
                 )
                 .child(tab(
                     75.,
@@ -505,11 +508,11 @@ fn scene(i: usize, t: f32, scale: f32) -> Div {
                 ));
             if t > 0.85 && !switched {
                 frame = frame
-                    .child(tile(5., 30., 98., 48.).shadow_sm())
+                    .child(tile(5., 30., 98., 48.).shadow(theme::elev_1()))
                     .child(tab(8., 33., 92., main()))
                     .child(
                         tab(8., 54., 92., live())
-                            .when(t > 1.7, |d| d.bg(teal).text_color(rgb(0xffffff))),
+                            .when(t > 1.7, |d| d.bg(teal).text_color(theme::tour::on_color())),
                     );
             }
             if switched {
@@ -524,11 +527,11 @@ fn scene(i: usize, t: f32, scale: f32) -> Div {
     if t < 4.85 && (i != 2 || t < 2.35) {
         frame = frame.child(
             rect(x, y, 13., 13.)
-                .rounded_full()
+                .rounded(theme::R_FULL)
                 .border_2()
-                .border_color(rgb(0xffffff))
-                .bg(rgb(0x2064a2))
-                .shadow_sm()
+                .border_color(theme::tour::on_color())
+                .bg(theme::tour::cursor())
+                .shadow(theme::elev_1())
                 .opacity(1. - step(4.3, 4.85)),
         );
     }

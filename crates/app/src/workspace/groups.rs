@@ -424,6 +424,7 @@ impl Sidebar {
         count: usize,
         active: Option<usize>,
         horizontal: bool,
+        cx: &gpui::App,
     ) -> AnyElement {
         let id = g.id;
         let color = g.tint();
@@ -511,8 +512,15 @@ impl Sidebar {
             .rounded(theme::r_8())
             .pr(theme::s_8())
             .w_full()
+            .map(|d| {
+                #[cfg(feature = "labs")]
+                if let Some(style) = crate::labs::tabs::active(cx) {
+                    return style.corners(d);
+                }
+                d
+            })
             .h(if horizontal {
-                theme::h_row()
+                crate::plugins::tab_style::strip(cx).height
             } else {
                 theme::h_row_side()
             })

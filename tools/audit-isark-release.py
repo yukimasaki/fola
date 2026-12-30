@@ -9,6 +9,8 @@ import tempfile
 import zipfile
 import zlib
 
+from portable_zip import verify_portable
+
 ROOT = Path(__file__).resolve().parents[1]
 DOCS = ("LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md", "THIRD_PARTY_LICENSES.md")
 
@@ -129,6 +131,12 @@ def main():
             continue
         found = True
         audit_deps(arch, inventory.decode("utf8"))
+        portable = dist / (base + "-portable.zip")
+        verify_portable(dist / (base + ".exe"), portable)
+        checksum = portable.name + ".sha256"
+        require((dist / checksum).read_text().strip() == f"{digest(portable)}  {portable.name}",
+                f"bad checksum for {portable.name}")
+        allowed.update([portable.name, checksum])
         for kind in ["", "-setup"]:
             name = base + kind + ".exe"
             file = dist / name

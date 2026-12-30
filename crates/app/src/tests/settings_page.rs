@@ -407,9 +407,9 @@ fn settings_export_import_and_undo(cx: &mut TestAppContext) {
 
     // Other JSON isn't applied.
     let other = sandbox.join("package.json");
-    std::fs::write(&other, br#"{"name": "x"}"#).unwrap();
+    std::fs::write(&other, br#"{"arke_settings_export":1,"density":"compact","tab_layout":"top"}"#).unwrap();
     browse_to_import(cx, &shell, other);
-    wait_note(cx, "rejected", &|n| n.contains(&*t!("backup.not_arke")));
+    wait_note(cx, "rejected", &|n| n.contains(&*t!("backup.invalid_export")));
     assert_eq!(density(cx), Density::Comfortable);
 }
 

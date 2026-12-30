@@ -444,7 +444,7 @@ fn bar(
             if end > px(0.) {
                 let offset = -handle.offset().along(axis);
                 let icons = if axis == Axis::Vertical {
-                    ["⇈", "⇊"]
+                    ["▲", "▼"]
                 } else {
                     ["⇇", "⇉"]
                 };
@@ -470,7 +470,8 @@ fn bar(
             // Thumb hugs the outer edge (right, or bottom when sideways) and grows from a thin
             // line; the hit area is always the full track.
             let wide = if tabs { 4. } else { THUMB_WIDE };
-            let width = px(THUMB_THIN + (wide - THUMB_THIN) * grow);
+            let thin = if theme::is_dark() { 3. } else { THUMB_THIN };
+            let width = px(thin + (wide - thin) * grow);
             let (thumb_bounds, hit_bounds, rail) = parts(axis, track, (start, length), width);
             let hit_bounds = widened(hit_bounds, reach);
             // Composite against the same paper in every pane, including the glass
@@ -490,7 +491,7 @@ fn bar(
                 let thickness = rail.size.along(axis.invert());
                 window.paint_quad(gpui::fill(rail, rail_color).corner_radii(thickness / 2.));
             }
-            let ink = theme::blend(theme::line_strong(), theme::text_subtle(), grow);
+            let ink = theme::scrollbar_ink(grow);
             let opacity = ink.a * f32::from(THUMB_OPACITY.load(Ordering::Relaxed)) / 100.;
             let mut color = theme::blend(theme::blend(paper, base, reveal), ink, opacity);
             color.a = 1.;

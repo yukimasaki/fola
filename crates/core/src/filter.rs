@@ -17,7 +17,7 @@ use nucleo::Utf32Str;
 use nucleo::pattern::{AtomKind, CaseMatching, Normalization, Pattern};
 
 use crate::entry::Entry;
-use crate::index_query::{Query, exact_text, fuzzy_text, has_similar};
+use crate::index_query::{NameMatch, Query, exact_text, fuzzy_text, has_similar, similar_name};
 
 /// Matching entries in input order. `None` for a blank query, meaning "no filter".
 pub fn filter_entries(entries: &[Entry], query: &str) -> Option<Vec<Entry>> {
@@ -90,26 +90,14 @@ pub fn filter_by_query(entries: &[Entry], query: &Query, similar: bool) -> Optio
             similar: 0,
         });
     }
-    let parse = |text: &str| Pattern::parse(text, CaseMatching::Ignore, Normalization::Smart);
-    let exact = parse(&exact_text(&query.text));
-    let fuzzy = has_similar(&query.text).then(|| parse(&fuzzy_text(&query.text)));
-    let mut matcher = Matcher::default();
-    let mut buf = Vec::new();
+    let mut classify = metadata_names(query);
     let mut found: Vec<Entry> = Vec::new();
     let mut others: Vec<&Entry> = Vec::new();
     for entry in accepted {
-        let name = entry.shown_name();
-        // Similar names only matter while none was found as typed, unless they are asked for. A
-        // name that has the text as typed has its letters in order too, so one that hasn't is out
-        // after a single look, whichever of the two is wanted.
-        let letters = fuzzy.as_ref().filter(|_| similar || found.is_empty());
-        if letters.is_some_and(|fuzzy| !has_letters(fuzzy, name, &mut matcher, &mut buf)) {
-            continue;
-        }
-        if name_matches(&exact, name, &mut matcher, &mut buf) {
-            found.push(entry.clone());
-        } else if letters.is_some() {
-            others.push(entry);
+        match classify(entry, similar || found.is_empty()) {
+            Some(NameMatch::Similar) => others.push(entry),
+            Some(_) => found.push(entry.clone()),
+            None => {}
         }
     }
     if !(similar || found.is_empty()) {
@@ -123,26 +111,33 @@ pub fn filter_by_query(entries: &[Entry], query: &Query, similar: bool) -> Optio
     })
 }
 
-/// Reuse the compiled name pattern and scratch space during a metadata scan.
-pub fn metadata_names(text: &str) -> impl FnMut(&Entry) -> bool + use<> {
-    let pattern = (!text.trim().is_empty()).then(|| {
-        Pattern::parse(
-            &exact_text(text),
-            CaseMatching::Ignore,
-            Normalization::Smart,
-        )
-    });
+/// Share the compiled patterns and scratch space across a folder or metadata
+/// scan. A caller with exact hits may stop asking for the similar ones.
+pub fn metadata_names(query: &Query) -> impl FnMut(&Entry, bool) -> Option<NameMatch> + use<> {
+    let parse = |text: &str| Pattern::parse(text, CaseMatching::Ignore, Normalization::Smart);
+    let exact = (!query.text.trim().is_empty()).then(|| parse(&exact_text(&query.text)));
+    let fuzzy = (query.names != NameMatch::Exact && has_similar(&query.text))
+        .then(|| parse(&fuzzy_text(&query.text)));
     let mut matcher = None;
     let mut buf = Vec::new();
-    move |entry| {
-        pattern.as_ref().is_none_or(|p| {
-            name_matches(
-                p,
-                entry.shown_name(),
-                matcher.get_or_insert_with(Matcher::default),
-                &mut buf,
-            )
-        })
+    move |entry, similar| {
+        let Some(exact) = exact.as_ref() else {
+            return Some(NameMatch::Exact);
+        };
+        let matcher = matcher.get_or_insert_with(Matcher::default);
+        let name = entry.shown_name();
+        let letters = fuzzy.as_ref().filter(|_| similar);
+        // Test the full name first, since even an extension can match as typed.
+        if letters.is_some_and(|fuzzy| !has_letters(fuzzy, name, matcher, &mut buf)) {
+            return None;
+        }
+        if name_matches(exact, name, matcher, &mut buf) {
+            return Some(NameMatch::Exact);
+        }
+        let fuzzy = letters?;
+        let stem = similar_name(name, entry.is_dir_like());
+        (stem.len() == name.len() || has_letters(fuzzy, stem, matcher, &mut buf))
+            .then_some(NameMatch::Similar)
     }
 }
 
@@ -352,6 +347,64 @@ mod tests {
     /// What the box lists for `query` before similar results are opened.
     fn filter_by_query(entries: &[Entry], query: &Query) -> Option<Vec<Entry>> {
         super::filter_by_query(entries, query, false).map(|hits| hits.entries)
+    }
+
+    #[test]
+    fn flutto_normal_similarity_and_expressions_keep_distinct_rules() {
+        let list = [
+            "MVG.mp4",
+            "MV-P.mp4",
+            ".MVP",
+            "MVP.mp4",
+            "a.MVP",
+            "MV.part.mp4",
+            "M-V.p",
+        ]
+        .into_iter()
+        .map(|n| {
+            Entry::new(
+                n,
+                if n == "M-V.p" {
+                    EntryKind::Dir
+                } else {
+                    EntryKind::File
+                },
+                10,
+                None,
+                0,
+            )
+        })
+        .collect::<Vec<_>>();
+        let mut q = Query::parse("MVP", crate::index_query::Clock::default());
+        q.names = NameMatch::Exact;
+        let run = |q: &Query| super::filter_by_query(&list, q, true).unwrap();
+        assert_eq!(names(&run(&q).entries), [".MVP", "MVP.mp4", "a.MVP"]);
+        q.names = NameMatch::Similar;
+        let hits = run(&q);
+        assert_eq!(
+            names(&hits.entries),
+            [
+                ".MVP",
+                "MVP.mp4",
+                "a.MVP",
+                "MV-P.mp4",
+                "MV.part.mp4",
+                "M-V.p"
+            ]
+        );
+        assert_eq!(hits.similar, 3);
+        q.text = "MVGP".into();
+        assert!(run(&q).entries.is_empty());
+        q.text = ".mp4".into();
+        assert_eq!(run(&q).entries.len(), 4);
+        let mut q = Query::parse("ext:mp4", crate::index_query::Clock::default());
+        let expression = |s| Some(crate::index_query::NameRegex::compile(s));
+        q.expression = expression(r"^mv[gp]\.MP4$");
+        assert_eq!(names(&run(&q).entries), ["MVG.mp4", "MVP.mp4"]);
+        q.expression = expression("[");
+        assert!(run(&q).entries.is_empty());
+        assert!(!crate::index_query::NameRegex::compile(&"x".repeat(4097)).valid());
+        assert!(crate::index_query::NameRegex::compile(r"発表\s+[0-9]+\.pdf").valid());
     }
 
     /// The names with the text as typed come first, the similar ones only when asked for or when

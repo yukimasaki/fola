@@ -517,7 +517,7 @@ impl Workspace {
                     crate::platform::sys::restore_window(hwnd);
                 }
             }
-            SidebarAction::WindowClose => window.remove_window(),
+            SidebarAction::WindowClose => crate::finish_first::close(window, cx),
             SidebarAction::OpenSettings => {
                 self.open_settings(&super::super::OpenSettings, window, cx);
             }
@@ -568,6 +568,11 @@ impl Workspace {
     /// whether to force it. After Windows' own eject the drive is either gone (ejected) or still
     /// there (its dialog was cancelled, which it doesn't report): only the first is said.
     fn eject_drive_by(&mut self, drive: PathBuf, windows: bool, cx: &mut Context<Self>) {
+        #[cfg(windows)]
+        if crate::paths::portable_on_drive(&drive) {
+            cx.defer(crate::finish_first::eject);
+            return;
+        }
         self.leave_drive(&drive, cx);
         let shell = Arc::clone(&self.active_view().read(cx).services.shell);
         let offer_windows = shell.ejects_with_windows();

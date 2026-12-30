@@ -286,6 +286,7 @@ impl Explorer {
                 let is_selected = self.selection.contains(&entry.name);
                 let state = TileState {
                     selected: is_selected,
+                    retained: self.retained_selection(is_selected),
                     cursor: self.cursor == Some(ix) && !(single && is_selected),
                     focused,
                     exact: laid.exact.get(ix).copied().unwrap_or(false),
@@ -771,6 +772,7 @@ impl Explorer {
 )]
 struct TileState {
     selected: bool,
+    retained: bool,
     cursor: bool,
     focused: bool,
     exact: bool,
@@ -805,6 +807,11 @@ fn selection_layer(state: TileState, radius: Pixels, group: &SharedString) -> An
                 .border_color(theme::surface()),
         )
     };
+    if state.retained {
+        return ring(layer, theme::retained_selection_line())
+            .bg(theme::signal_wash())
+            .into_any_element();
+    }
     if state.selected {
         let color = if state.focused {
             theme::signal()

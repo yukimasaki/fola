@@ -37,7 +37,7 @@ pub(crate) fn install_tray(
     services: &Services,
     store: &gpui::Entity<settings::SettingsStore>,
 ) {
-    if std::env::var_os("ARKE_NO_TRAY").is_some() {
+    if crate::paths::is_portable() || std::env::var_os("ARKE_NO_TRAY").is_some() {
         return;
     }
     let Some(commands) = platform::tray::install() else {

@@ -54,6 +54,7 @@ fn without_header(root: &Path) -> Result<Vec<String>> {
         if !ADAPTED.contains(&name.as_str())
             && !text.starts_with(HEADER)
             && !text.starts_with(&HEADER.replace("Koimsurai", "Isark contributors"))
+            && !text.starts_with(&HEADER.replace("Koimsurai", "Flutto contributors"))
         {
             missing.push(name);
         }

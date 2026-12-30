@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use arke_core::archive_path::{ArchivePath, in_archive};
+use arke_core::site::off_disk;
 use gpui::{App, Context};
 use rust_i18n::t;
 
@@ -108,7 +109,7 @@ impl Explorer {
         let tx = self.events_tx.clone();
         let running = Arc::clone(&progress);
         // All windows share this notice, but separate GPUI applications do not.
-        let notice = Arc::clone(&cx.default_global::<CopyNotice>().0);
+        let notice = cx.default_global::<CopyNotice>().clone();
         spawn_thread("open-packed", move || {
             let goes_in = |p: &PathBuf| enter && as_folder(p).is_some() && opens_here(&*shell, p);
             let (archives, paths): (Vec<PathBuf>, Vec<PathBuf>) =
@@ -138,12 +139,7 @@ impl Explorer {
             }
             let result = copies.and_then(|copies| then(&*shell, &copies));
             match result {
-                Ok(()) => {
-                    if !notice.swap(true, Ordering::Relaxed) {
-                        let text = t!("archive.opened_copy").into_owned();
-                        let _ = tx.send(AppEvent::Notice(Ok(text)));
-                    }
-                }
+                Ok(()) => notice.say_once(&first, &tx),
                 Err(error) if error.is_cancelled() => {}
                 Err(error) => {
                     let _ = tx.send(AppEvent::OpenFailed { path: first, error });
@@ -204,7 +200,25 @@ pub(super) fn folder_on_disk(folder: &Path) -> PathBuf {
     file.parent().map_or_default(Path::to_path_buf)
 }
 
-/// The first successful open tells the user that edits stay in the extracted copy.
-#[derive(Default)]
-struct CopyNotice(Arc<AtomicBool>);
+/// Shared across windows of this application, independently for archives and remote files.
+#[derive(Clone, Default)]
+pub(super) struct CopyNotice(Arc<[AtomicBool; 2]>);
 impl gpui::Global for CopyNotice {}
+
+impl CopyNotice {
+    pub(super) fn say_once(&self, path: &Path, tx: &flume::Sender<AppEvent>) {
+        if !off_disk(path) {
+            return;
+        }
+        let packed = in_archive(path);
+        if self.0[usize::from(packed)].swap(true, Ordering::Relaxed) {
+            return;
+        }
+        let text = if packed {
+            t!("archive.opened_copy")
+        } else {
+            t!("remote.opened_copy")
+        };
+        let _ = tx.send(AppEvent::Notice(Ok(text.into_owned())));
+    }
+}

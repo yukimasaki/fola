@@ -3,10 +3,7 @@
 // Additional terms under section 7 of the license: see NOTICE.
 
 //! Optional Labs columns and explicit media searches. All file access is on workers.
-use super::{
-    Services,
-    reads::{self, Seen},
-};
+use super::reads::{self, Seen};
 use arke_core::{
     Entry, EntryKind, SearchHit, SearchResults,
     filetype::{FileKind, can_read_media_length, can_read_photo_header, file_kind},
@@ -15,10 +12,7 @@ use rust_i18n::t;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, atomic::Ordering},
     time::SystemTime,
 };
 
@@ -238,160 +232,7 @@ pub(super) fn remember(epoch: u64, path: PathBuf, e: &Entry, s: Seen) {
     c.insert(path, (e.modified, e.size, s));
 }
 
-pub(super) struct Job {
-    metadata: Option<crate::labs::Query>,
-    scan: Scan,
-}
-
-pub(super) fn has_conditions(q: &str) -> bool {
-    arke_core::index_query::tokens(q)
-        .iter()
-        .any(|(_, w)| super::filters::labs::active(w).is_some())
-}
-
-impl super::Explorer {
-    pub(super) fn labs_job(&self) -> Option<(Job, Cancel)> {
-        if !self.query.contains(':') {
-            return None;
-        }
-        let mut filters = Vec::new();
-        let mut ordinary = Vec::new();
-        let mut stored = Vec::new();
-        for (_, word) in arke_core::index_query::tokens(&self.query) {
-            if let Some(filter) = Filter::parse(word) {
-                filters.push(filter);
-            } else if crate::labs::query(word).is_some() {
-                stored.push(word);
-            } else {
-                ordinary.push(word);
-            }
-        }
-        if filters.is_empty() && stored.is_empty() {
-            return None;
-        }
-        let metadata = crate::labs::query(&stored.join(" "));
-        let native = arke_core::index_query::Query::parse(
-            &ordinary.join(" "),
-            crate::platform::sys::clock(),
-        );
-        let cancel = Cancel(Arc::default());
-        let job = Job {
-            metadata,
-            scan: Scan {
-                filters,
-                native,
-                services: self.services.clone(),
-                network: self.display.network_thumbnails,
-                cancel: cancel.0.clone(),
-            },
-        };
-        Some((job, cancel))
-    }
-}
-impl Job {
-    pub(super) fn reads_files(&self) -> bool {
-        !self.scan.filters.is_empty() || self.scan.native.content_needle().is_some()
-    }
-    // Keep blocking filesystem and media host calls out of the UI and async executor.
-    pub(super) async fn run<T: Send + 'static>(
-        self,
-        f: impl FnOnce(Self) -> T + Send + 'static,
-    ) -> Option<T> {
-        let (tx, rx) = flume::bounded(1);
-        super::spawn_thread("labs-search", move || {
-            let _ = tx.send(f(self));
-        });
-        rx.recv_async().await.ok()
-    }
-    pub(super) fn filter(self, root: &Path, entries: &[Entry]) -> Vec<Entry> {
-        self.scan.here(root, entries, self.metadata.as_ref())
-    }
-    pub(super) fn search(
-        self,
-        root: PathBuf,
-        hidden: bool,
-        generation: arke_core::Gen,
-    ) -> SearchResults {
-        if let Some(meta) = self.metadata {
-            let mut accepts = self.scan.criteria();
-            let global = root.as_os_str().is_empty();
-            return meta.search_where(
-                root,
-                hidden,
-                generation,
-                &self.scan.cancel,
-                |path, entry| {
-                    let Some(dir) = path.parent() else {
-                        return false;
-                    };
-                    if !accepts(dir, entry) {
-                        return false;
-                    }
-                    if self.scan.filters.is_empty() {
-                        return true;
-                    }
-                    if !self.scan.allowed(dir) || entry.is_cloud_placeholder() {
-                        return false;
-                    }
-                    if global {
-                        return cached(path, entry).is_some_and(|s| self.scan.accepts(s));
-                    }
-                    self.scan.matches(dir, entry)
-                },
-            );
-        }
-        self.scan.search(
-            SearchResults {
-                root,
-                generation,
-                hits: Default::default(),
-                matched: 0,
-                scanned: 0,
-                errors: 0,
-                searching: false,
-                truncated: false,
-                contents: false,
-                read: 0,
-                similar: 0,
-            },
-            hidden,
-        )
-    }
-}
-
-pub(crate) struct Scan {
-    filters: Vec<Filter>,
-    native: arke_core::index_query::Query,
-    pub(crate) services: Services,
-    pub(crate) network: bool,
-    pub(crate) cancel: Arc<AtomicBool>,
-}
-pub(crate) struct Cancel(pub(crate) Arc<AtomicBool>);
-impl Drop for Cancel {
-    fn drop(&mut self) {
-        self.0.store(true, Ordering::Relaxed)
-    }
-}
-impl Scan {
-    fn criteria(&self) -> impl FnMut(&Path, &Entry) -> bool + '_ {
-        let mut names = arke_core::filter::metadata_names(&self.native.text);
-        let content = self
-            .native
-            .content_needle()
-            .and_then(arke_core::content::ContentMatcher::new);
-        move |dir, e| {
-            arke_core::filter::entry_accepted(&self.native, e)
-                && names(e)
-                && content.as_ref().is_none_or(|matcher| {
-                    !arke_core::site::off_disk(dir)
-                        && !e.is_cloud_placeholder()
-                        && arke_core::content::worth_reading(e)
-                        && matcher
-                            .find_in(self.services.fs.as_ref(), &dir.join(&*e.name), &self.cancel)
-                            .is_some()
-                })
-        }
-    }
+impl super::rating_search::Job {
     fn accepts(&self, s: Seen) -> bool {
         self.filters.iter().all(|f| f.accepts(s))
     }
@@ -412,83 +253,98 @@ impl Scan {
                 e,
             ))
     }
-    fn here(
-        &self,
-        root: &Path,
-        items: &[Entry],
-        metadata: Option<&crate::labs::Query>,
-    ) -> Vec<Entry> {
-        let mut accepts = self.criteria();
-        if !self.filters.is_empty() && !self.allowed(root) {
-            return Vec::new();
+
+    pub(super) fn media_matches(&self, dir: &Path, entry: &Entry, global: bool) -> bool {
+        if !self.allowed(dir) || entry.is_cloud_placeholder() {
+            return false;
         }
-        items
-            .iter()
-            .take_while(|_| !self.cancel.load(Ordering::Relaxed))
-            .filter(|e| {
-                metadata.is_none_or(|m| m.accepts(&root.join(&*e.name)))
-                    && accepts(root, e)
-                    && (self.filters.is_empty() || self.matches(root, e))
-            })
-            .cloned()
-            .collect()
+        if global {
+            return self.eligible(entry)
+                && cached(&dir.join(&*entry.name), entry).is_some_and(|s| self.accepts(s));
+        }
+        self.matches(dir, entry)
     }
-    pub(crate) fn search(&self, mut r: SearchResults, hidden: bool) -> SearchResults {
+
+    fn search_cached_media(
+        &self,
+        hidden: bool,
+        accepts: &mut impl FnMut(&Path, &Entry) -> bool,
+        result: &mut SearchResults,
+        hits: &mut Vec<Arc<SearchHit>>,
+    ) {
+        // A PC query is cache-only; never walk every drive or hydrate online files.
+        let paths: Vec<_> = CACHE
+            .lock()
+            .iter()
+            .filter(|(_, (_, _, s))| self.accepts(*s))
+            .map(|(path, _)| path.clone())
+            .collect();
+        for p in paths {
+            if self.cancel.load(Ordering::Relaxed) {
+                break;
+            }
+            let Some(dir) = p.parent() else { continue };
+            if !self.allow_path(&p) || !self.allowed(dir) {
+                continue;
+            }
+            result.scanned += 1;
+            let Ok(meta) = std::fs::symlink_metadata(&p) else {
+                continue;
+            };
+            if !meta.is_file() {
+                continue;
+            }
+            #[cfg(windows)]
+            let attrs = std::os::windows::fs::MetadataExt::file_attributes(&meta);
+            #[cfg(not(windows))]
+            let attrs = 0;
+            let Some(name) = p.file_name() else { continue };
+            let entry = Entry::new(
+                name.to_string_lossy().as_ref(),
+                EntryKind::File,
+                meta.len(),
+                meta.modified().ok(),
+                attrs,
+            );
+            if entry.concealed(hidden) || !accepts(dir, &entry) {
+                continue;
+            }
+            hits.push(Arc::new(SearchHit {
+                rel: p.to_string_lossy().as_ref().into(),
+                entry,
+                snippet: None,
+            }));
+            if hits.len() >= 5000 {
+                result.truncated = true;
+                break;
+            }
+        }
+    }
+
+    pub(super) fn search_media(
+        &self,
+        root: PathBuf,
+        hidden: bool,
+        generation: arke_core::Gen,
+        mut accepts: impl FnMut(&Path, &Entry) -> bool,
+    ) -> SearchResults {
+        let mut r = SearchResults {
+            root,
+            generation,
+            hits: Arc::default(),
+            matched: 0,
+            scanned: 0,
+            errors: 0,
+            searching: false,
+            truncated: false,
+            contents: false,
+            read: 0,
+            similar: 0,
+        };
         let mut hits = Vec::new();
-        let mut accepts = self.criteria();
         let mut todo = vec![r.root.clone()];
         if r.root.as_os_str().is_empty() {
-            // A PC query is cache-only; never walk every drive or hydrate online files.
-            let paths: Vec<_> = CACHE
-                .lock()
-                .iter()
-                .filter(|(_, (_, _, s))| self.accepts(*s))
-                .map(|(path, _)| path.clone())
-                .collect();
-            for p in paths {
-                if self.cancel.load(Ordering::Relaxed) {
-                    break;
-                }
-                let Some(dir) = p.parent() else { continue };
-                if !self.allowed(dir) {
-                    continue;
-                }
-                r.scanned += 1;
-                let Ok(meta) = std::fs::symlink_metadata(&p) else {
-                    continue;
-                };
-                if !meta.is_file() {
-                    continue;
-                }
-                #[cfg(windows)]
-                let attrs = std::os::windows::fs::MetadataExt::file_attributes(&meta);
-                #[cfg(not(windows))]
-                let attrs = 0;
-                let Some(name) = p.file_name() else { continue };
-                let entry = Entry::new(
-                    name.to_string_lossy().as_ref(),
-                    EntryKind::File,
-                    meta.len(),
-                    meta.modified().ok(),
-                    attrs,
-                );
-                if entry.concealed(hidden)
-                    || !accepts(dir, &entry)
-                    || !self.eligible(&entry)
-                    || !cached(&p, &entry).is_some_and(|s| self.accepts(s))
-                {
-                    continue;
-                }
-                hits.push(Arc::new(SearchHit {
-                    rel: p.to_string_lossy().as_ref().into(),
-                    entry,
-                    snippet: None,
-                }));
-                if hits.len() >= 5000 {
-                    r.truncated = true;
-                    break;
-                }
-            }
+            self.search_cached_media(hidden, &mut accepts, &mut r, &mut hits);
         } else if self.allowed(&r.root) {
             'walk: while let Some(dir) = todo.pop() {
                 if self.cancel.load(Ordering::Relaxed) {
@@ -518,7 +374,7 @@ impl Scan {
                         continue;
                     }
                     r.scanned += 1;
-                    if !accepts(&dir, &entry) || !self.matches(&dir, &entry) {
+                    if !self.allow_path(&path) || !accepts(&dir, &entry) {
                         continue;
                     }
                     let Ok(rel) = path.strip_prefix(&r.root) else {
