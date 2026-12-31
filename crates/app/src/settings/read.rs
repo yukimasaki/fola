@@ -153,6 +153,21 @@ pub(super) fn from_slice(json: &[u8]) -> serde_json::Result<(Settings, Vec<Strin
 }
 
 #[test]
+fn flexible_layout_reads_leniently() {
+    let (s, unknown) = from_slice(br#"{"pane_bar_order":["split"]}"#).unwrap();
+    assert!(unknown.is_empty());
+    assert_eq!(s.flexible_layout, None);
+    let (s, unknown) = from_slice(
+        br#"{"flexible_layout":{"version":1,"rows":[],"sidebar_foot":[],"hidden":[]}}"#,
+    )
+    .unwrap();
+    assert!(unknown.is_empty());
+    assert_eq!(s.flexible_layout.expect("read").version, 1);
+    let (s, _) = from_slice(br#"{"flexible_layout":42}"#).unwrap();
+    assert_eq!(s.flexible_layout, None);
+}
+
+#[test]
 fn hover_zone_migration() {
     assert_eq!(Settings::default().hover_icons, 1);
     let (old, _) = from_slice(br#"{"hover_enabled":false}"#).unwrap();
@@ -253,7 +268,7 @@ settings! {
         tab_layout tab_strip_place new_tab last_tab tab_middle_click density search_default theme dark_shade file_icons accent
         background_anchor title_highlight
         tint material copy_path_style start_location sort_by folders default_view nav_scope
-        favorites_button language drag_default update_channel_choice group_by;
+        favorites_button flexible_layout language drag_default update_channel_choice group_by;
     lists:
         pinned favorite_groups favorite_files search_network search_network_excluded
         search_skipped_drives search_excluded search_defaults_added_back net_places_removed

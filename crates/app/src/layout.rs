@@ -40,6 +40,7 @@ use rust_i18n::t;
 use crate::key_reorder::KeyMove;
 use crate::settings::{FavoritesButtonPlace, NavPlace, Settings, SidebarSection, TabStripPlace};
 
+pub(crate) mod flexible;
 pub(crate) mod marks;
 pub(crate) mod places;
 

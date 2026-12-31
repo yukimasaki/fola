@@ -264,7 +264,7 @@ local_only [
     place_names, favorite_names, favorite_icons, sidebar_collapsed, collapsed_sections,
     hidden_sections, hidden_places, place_order, sidebar_order, sidebar_foot, pane_bar_order,
     pane_bar_hidden, nav_hidden, nav_sidebar_top, nav_pane_bar, favorites_button,
-    layout_tip_seen, font,
+    flexible_layout, layout_tip_seen, font,
     font_fallback, font_weight, text_size, background_image, background_opacity,
     background_anchor, background_scale, ui_scale, sidebar_width, sidebar_split, show_hidden,
     marker_modes, folder_hidden, child_sorts, start_location, start_folder, start_workspace,
