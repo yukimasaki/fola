@@ -8,6 +8,9 @@
 //! `Some`, [`render_rows`] draws the window's bar rows in the model's row, zone and item order.
 //! Window controls and the tab strip always remain reachable, and item kinds that Phase 4 will
 //! connect (`CustomCommand`, `Plugin`) are skipped without panicking.
+//!
+//! The legacy title row and sidebar top navigation are suppressed while this model is active, so
+//! the rows and zones here are the ones the window actually shows.
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, MouseButton, MouseDownEvent, Window, div, prelude::*, px,
@@ -45,10 +48,17 @@ pub(super) fn render_rows(
     cx: &mut Context<Workspace>,
 ) -> Option<Vec<AnyElement>> {
     let layout = flexible_layout(cx)?;
+    let tabs_own_row = Workspace::strip_own_row(cx);
     Some(
         layout
             .rows
             .iter()
+            .filter(|row| {
+                // Without a strip of its own, an empty built-in pane row would add a blank bar.
+                row.kind != RowKind::PaneTabs
+                    || tabs_own_row
+                    || row.zones.iter().any(|zone| !zone.items.is_empty())
+            })
             .map(|row| render_row(ws, row, window, cx))
             .collect(),
     )
@@ -63,49 +73,30 @@ fn render_row(
     let mut zones: Vec<AnyElement> = row
         .zones
         .iter()
-        .map(|zone| render_zone(ws, zone, cx))
+        .map(|zone| render_zone(ws, zone, window, cx))
         .collect();
     match row.kind {
         RowKind::Title => {
-            if Workspace::tabs_in_title(cx) {
-                let (left, right) = ws.strip_parts();
-                zones.push(ws.render_tab_strip(&left, true, window, cx));
-                if let Some(right) = right {
-                    zones.push(ws.render_tab_strip(&right, true, window, cx));
-                }
-                zones.push(
-                    super::drag_area("flexible-title-drag", cx)
-                        .flex_1()
-                        .min_w(theme::s_8())
-                        .h_full()
-                        .into_any_element(),
-                );
-                // When this row replaces the title bar, the caption buttons stay at its right end.
-                zones.push(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .children(crate::plugins::title::pin(window, cx))
-                        .child(crate::explorer::caption_buttons(window))
-                        .into_any_element(),
-                );
-            } else {
-                // With the tabs on their own row, Explorer's title row keeps the caption buttons.
-                zones.push(div().flex_1().min_w_0().into_any_element());
-            }
+            // Every title-bar control (app icon, pen, sidebar toggle, history, workspaces,
+            // tab layout, search, notification clock, pin, tabs) comes from `zones`. Only the
+            // window's caption buttons stay fixed at the right end, so they remain reachable.
+            zones.push(
+                super::drag_area("flexible-title-drag", cx)
+                    .flex_1()
+                    .min_w(theme::s_8())
+                    .h_full()
+                    .into_any_element(),
+            );
+            zones.push(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .child(crate::explorer::caption_buttons(window))
+                    .into_any_element(),
+            );
         }
-        RowKind::PaneTabs => {
-            if Workspace::strip_own_row(cx) {
-                let (left, right) = ws.strip_parts();
-                zones.push(ws.render_tab_strip(&left, false, window, cx));
-                if let Some(right) = right {
-                    zones.push(ws.render_tab_strip(&right, false, window, cx));
-                }
-            }
-            zones.push(div().flex_1().min_w_0().into_any_element());
-        }
-        RowKind::Custom => {
+        RowKind::PaneTabs | RowKind::Custom => {
             zones.push(div().flex_1().min_w_0().into_any_element());
         }
     }
@@ -124,11 +115,16 @@ fn render_row(
         .into_any_element()
 }
 
-fn render_zone(ws: &mut Workspace, zone: &LayoutZone, cx: &mut Context<Workspace>) -> AnyElement {
+fn render_zone(
+    ws: &mut Workspace,
+    zone: &LayoutZone,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> AnyElement {
     let items: Vec<AnyElement> = zone
         .items
         .iter()
-        .filter_map(|item| render_item(ws, item, cx))
+        .filter_map(|item| render_item(ws, item, window, cx))
         .collect();
     let selector = format!("flexible-zone-{}", zone.id);
     let id = selector.clone();
@@ -156,13 +152,52 @@ fn spacer() -> AnyElement {
     div().flex_1().into_any_element()
 }
 
+/// The notification/clock indicator of the title row, with the update dot when news arrived.
+fn notification_clock(cx: &App) -> AnyElement {
+    use crate::a11y::A11yExt as _;
+    let label = t!("update.title").into_owned();
+    div()
+        .id("title-notification")
+        .debug_selector(|| "title-notification".to_owned())
+        .a11y_button(label.clone())
+        .flex_none()
+        .size(theme::h_ctl())
+        .relative()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(theme::r_4())
+        .text_color(theme::text_muted())
+        .hover(|s| s.bg(theme::wash_strong()))
+        .child(
+            gpui::svg()
+                .path(Icon::Clock.path())
+                .size(theme::icon())
+                .text_color(theme::text_muted()),
+        )
+        .when(crate::update::UpdateState::has_news(cx), |d| {
+            d.child(
+                div()
+                    .absolute()
+                    .top(theme::s_2())
+                    .right(theme::s_2())
+                    .size(theme::s_6())
+                    .rounded(theme::R_FULL)
+                    .bg(theme::signal()),
+            )
+        })
+        .tooltip(crate::workspace::tooltip(label))
+        .into_any_element()
+}
+
 fn render_item(
     ws: &mut Workspace,
     item: &LayoutItem,
+    window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> Option<AnyElement> {
     match item {
-        LayoutItem::Builtin { id } => render_builtin(ws, id, cx),
+        LayoutItem::Builtin { id } => render_builtin(ws, id, window, cx),
         LayoutItem::Separator { .. } => Some(separator()),
         LayoutItem::Spacer { .. } => Some(spacer()),
         // Phase 4 connects custom commands and external plugin slots.
@@ -170,10 +205,56 @@ fn render_item(
     }
 }
 
-fn render_builtin(ws: &mut Workspace, id: &str, cx: &mut Context<Workspace>) -> Option<AnyElement> {
+fn render_builtin(
+    ws: &mut Workspace,
+    id: &str,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> Option<AnyElement> {
     let view = ws.active_view().clone();
+    let title = ws.title_layout.clone();
     let (can_back, can_forward, can_refresh) = view.read(cx).nav_state();
     let el = match id {
+        // First row: the window's own controls, all movable and hideable in the model.
+        "app_icon" => crate::plugins::profiles::title_marks(cx.entity().downgrade(), cx)
+            .0
+            .unwrap_or_else(|| crate::brand::sidebar_mark().into_any_element()),
+        "history_files" | "history_folders" | "history_tabs" => {
+            let at = match id {
+                "history_files" => 0,
+                "history_folders" => 1,
+                _ => 2,
+            };
+            Workspace::history_buttons(cx).into_iter().nth(at)?
+        }
+        "workspaces" => Workspace::workspaces_button(cx.entity().downgrade()).into_any_element(),
+        "tab_layout" => super::sidebar::tab_layout_button(true).into_any_element(),
+        "title_search" => view.update(cx, |e, cx| e.flexible_title_search(&title, window, cx)),
+        "title_notification" => notification_clock(cx),
+        "title_pin" => crate::plugins::title::pin(window, cx)?,
+        // Second row: Home's heading and the tab strip / new tab button.
+        "home_heading" => ws
+            .sidebar
+            .read(cx)
+            .render_home_button(false, cx)?
+            .into_any_element(),
+        "tabs" => {
+            if !Workspace::horizontal_tabs(cx) {
+                return None;
+            }
+            let in_title = Workspace::tabs_in_title(cx);
+            let (left, right) = ws.strip_parts();
+            let mut parts = vec![ws.render_tab_strip(&left, in_title, window, cx)];
+            if let Some(right) = right {
+                parts.push(ws.render_tab_strip(&right, in_title, window, cx));
+            }
+            div()
+                .flex()
+                .items_center()
+                .children(parts)
+                .into_any_element()
+        }
+        "new_tab" => Workspace::plus_button(None, cx),
         "back" | "forward" => {
             let back = id == "back";
             let can = if back { can_back } else { can_forward };
@@ -256,8 +337,12 @@ fn render_builtin(ws: &mut Workspace, id: &str, cx: &mut Context<Workspace>) -> 
             },
         )
         .into_any_element(),
-        // The remaining built-in keys belong to the pane bar or the sidebar's list sections;
-        // they stay with their existing controls and are skipped here.
+        // Pane bar actions and view tools: reuse the pane's own buttons in their flexible zone.
+        "paste" | "new_folder" | "peer" | "open" | "cut" | "copy" | "rename" | "delete"
+        | "sort" | "view" | "sync" | "compare" | "preview" | "split" => {
+            view.update(cx, |e, cx| e.flexible_builtin_button(id, window, cx))?
+        }
+        // The sidebar's list sections stay with their existing controls.
         _ => return None,
     };
     Some(el)

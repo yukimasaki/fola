@@ -2201,7 +2201,9 @@ impl Workspace {
             last_swap: Rc::default(),
             last_place: Rc::default(),
             flexible,
-            flexible_panel: false,
+            // The 3-tier editor is the layout editor's main surface; the legacy overlay stays one
+            // toggle away in the dock.
+            flexible_panel: true,
             flexible_zone: SharedString::from("nav"),
         });
         self.redraw_marked(cx);
@@ -2725,14 +2727,21 @@ impl Workspace {
         let editor = self.edit.as_ref()?;
         let (paint, arrangement) = self.layout_paint(window, cx)?;
         let said = editor.said.clone();
-        let scrim = paint.scrim();
-        // The regions' names first: the places' go where those leave room.
-        let outlines = paint.outlines(&arrangement, cx);
-        let bar = paint.pane_bar(&arrangement, cx);
-        let other = paint.other_pane_bar(&arrangement);
-        let places = paint.places(&arrangement, cx);
-        let real = paint.pieces(&arrangement, cx);
-        let label = paint.hover_label(editor.hovered, &arrangement);
+        // With the 3-tier panel open the legacy overlay is not drawn, so the two editing surfaces
+        // never compete for the pointer or overlap; the dock's toggle switches between them.
+        let legacy = (!editor.flexible_panel).then(|| {
+            let mut parts = Vec::new();
+            parts.extend(paint.scrim());
+            // The regions' names first: the places' go where those leave room.
+            parts.extend(paint.outlines(&arrangement, cx));
+            parts.extend(paint.pieces(&arrangement, cx));
+            parts.extend(paint.other_pane_bar(&arrangement));
+            parts.extend(paint.pane_bar(&arrangement, cx));
+            // While a button of the navigation group is dragged, over everything.
+            parts.extend(paint.places(&arrangement, cx));
+            parts.extend(paint.hover_label(editor.hovered, &arrangement));
+            parts
+        });
         let flexible = editor
             .flexible_panel
             .then(|| flexible_ui::panel(&editor.flexible, &editor.flexible_zone, cx));
@@ -2749,14 +2758,7 @@ impl Workspace {
                 .inset_0()
                 // The window under it shows, but takes no pointer.
                 .occlude()
-                .children(scrim)
-                .children(outlines)
-                .children(real)
-                .children(other)
-                .children(bar)
-                // While a button of the navigation group is dragged, over everything.
-                .children(places)
-                .children(label)
+                .children(legacy.unwrap_or_default())
                 .children(flexible)
                 // The whole window says it is being edited: an accent edge along its border.
                 .child(
@@ -2804,7 +2806,7 @@ impl Workspace {
             }))
             .into_div();
         let show_panel =
-            crate::components::Button::new("flexible-panel-toggle", t!("flexible.preview"))
+            crate::components::Button::new("flexible-panel-toggle", t!("flexible.title"))
                 .size(crate::components::ButtonSize::Small)
                 .variant(if editor.flexible_panel {
                     crate::components::ButtonVariant::Primary
@@ -2838,8 +2840,7 @@ impl Workspace {
                     .flex()
                     .flex_wrap()
                     .gap(theme::s_16())
-                    .child(preview)
-                    .child(tabs)
+                    .when(!editor.flexible_panel, |d| d.child(preview).child(tabs))
                     .child(flexible),
             )
             .child(layout_bin(

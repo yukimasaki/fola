@@ -38,7 +38,30 @@ const TITLE_ZONES: [&str; 4] = [
     "search_bar",
     "title_right",
 ];
-const PANE_TABS_ZONES: [&str; 3] = ["nav", "pane_bar", "pane_tools"];
+const PANE_TABS_ZONES: [&str; 4] = ["nav", "pane_bar", "pane_tools", "tabs"];
+
+/// Built-in keys beyond [`Item::ALL`] for the window's title row and second row (Phase 4a).
+/// All of them are freely placeable, movable and hideable in the 3-tier editor.
+pub(crate) const FLEXIBLE_KEYS: &[&str] = &[
+    "app_icon",
+    "history_files",
+    "history_folders",
+    "history_tabs",
+    "workspaces",
+    "tab_layout",
+    "title_search",
+    "title_notification",
+    "title_pin",
+    "home_heading",
+    "up",
+    "tabs",
+    "new_tab",
+];
+
+/// Whether `id` is a known built-in key in the 3-tier model.
+pub(crate) fn is_known_builtin(id: &str) -> bool {
+    Item::ALL.iter().any(|item| item.key() == id) || FLEXIBLE_KEYS.contains(&id)
+}
 
 /// The whole arrangement: built-in rows, custom rows, the sidebar's bottom row and hidden items.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -194,18 +217,12 @@ fn ensure_builtin_zones(row: &mut LayoutRow, required: &[&str]) {
 }
 
 impl FlexibleLayout {
-    /// The built-in arrangement: a title row and a pane/tab row (7 zones), the sidebar's bottom
-    /// row, and the Favorites button hidden as in the default legacy settings.
+    /// The built-in arrangement: a title row and a pane/tab row (8 zones) carrying the window's
+    /// controls, the sidebar's bottom row, and the Favorites button hidden as in the default legacy
+    /// settings. Every title-bar and second-row control is a movable, hideable item here.
     pub(crate) fn default_layout() -> Self {
         let builtin = |id: &str| LayoutItem::builtin(id);
-        let nav = [
-            Item::Back.key(),
-            Item::Forward.key(),
-            Item::Refresh.key(),
-            Item::EditLayout.key(),
-            Item::SidebarToggle.key(),
-        ];
-        Self {
+        let mut layout = Self {
             version: VERSION,
             rows: vec![
                 LayoutRow {
@@ -222,28 +239,13 @@ impl FlexibleLayout {
                 LayoutRow {
                     id: PANE_TABS_ROW.to_owned(),
                     kind: RowKind::PaneTabs,
-                    zones: vec![
-                        LayoutZone {
-                            id: "nav".into(),
-                            items: nav.iter().map(|key| builtin(key)).collect(),
-                        },
-                        LayoutZone {
-                            id: "pane_bar".into(),
-                            items: Region::PaneActions
-                                .items()
-                                .iter()
-                                .map(|item| builtin(item.key()))
-                                .collect(),
-                        },
-                        LayoutZone {
-                            id: "pane_tools".into(),
-                            items: Region::PaneTools
-                                .items()
-                                .iter()
-                                .map(|item| builtin(item.key()))
-                                .collect(),
-                        },
-                    ],
+                    zones: PANE_TABS_ZONES
+                        .iter()
+                        .map(|id| LayoutZone {
+                            id: (*id).to_owned(),
+                            items: Vec::new(),
+                        })
+                        .collect(),
                 },
             ],
             sidebar_foot: [Item::Shelf, Item::RecycleBin]
@@ -251,7 +253,62 @@ impl FlexibleLayout {
                 .map(|item| builtin(item.key()))
                 .collect(),
             hidden: vec![builtin(Item::FavoritesButton.key())],
-        }
+        };
+        layout.set_zone_items(
+            "title_left",
+            [
+                "app_icon",
+                Item::EditLayout.key(),
+                Item::SidebarToggle.key(),
+                "history_files",
+                "history_folders",
+                "history_tabs",
+                "workspaces",
+                "tab_layout",
+            ]
+            .iter()
+            .map(|key| builtin(key))
+            .collect(),
+        );
+        layout.set_zone_items("search_bar", vec![builtin("title_search")]);
+        layout.set_zone_items(
+            "title_right",
+            ["title_notification", "title_pin"]
+                .iter()
+                .map(|key| builtin(key))
+                .collect(),
+        );
+        layout.set_zone_items(
+            "nav",
+            [
+                "home_heading",
+                Item::Back.key(),
+                Item::Forward.key(),
+                "up",
+                Item::Refresh.key(),
+            ]
+            .iter()
+            .map(|key| builtin(key))
+            .collect(),
+        );
+        layout.set_zone_items(
+            "pane_bar",
+            Region::PaneActions
+                .items()
+                .iter()
+                .map(|item| builtin(item.key()))
+                .collect(),
+        );
+        layout.set_zone_items(
+            "pane_tools",
+            Region::PaneTools
+                .items()
+                .iter()
+                .map(|item| builtin(item.key()))
+                .collect(),
+        );
+        layout.set_zone_items("tabs", vec![builtin("tabs"), builtin("new_tab")]);
+        layout
     }
 
     /// Converts the legacy settings into the new model once, leaving the legacy keys untouched.
@@ -259,16 +316,22 @@ impl FlexibleLayout {
     /// following [`super::resolve`].
     pub(crate) fn from_legacy(s: &Settings) -> Self {
         let builtin = |item: Item| LayoutItem::builtin(item.key());
-        // The navigation group's buttons at the start of the pane bars come first, then those at
-        // the sidebar's top row, as in the old UI. SidebarToggle stays at the end of "nav".
-        let nav = super::nav_order(NavPlace::PaneBar, s)
-            .into_iter()
-            .chain(super::nav_order(NavPlace::SidebarTop, s))
-            .filter(|item| *item != Item::FavoritesButton && !super::is_hidden(*item, s))
-            .map(builtin)
+        // The pen and the sidebar's button belong to the title row in the flexible model; the
+        // other navigation buttons follow the legacy order in "nav", between Home and Up.
+        let nav = std::iter::once(LayoutItem::builtin("home_heading"))
             .chain(
-                (!super::is_hidden(Item::SidebarToggle, s)).then(|| builtin(Item::SidebarToggle)),
+                super::nav_order(NavPlace::PaneBar, s)
+                    .into_iter()
+                    .chain(super::nav_order(NavPlace::SidebarTop, s))
+                    .filter(|item| {
+                        !matches!(
+                            item,
+                            Item::FavoritesButton | Item::EditLayout | Item::SidebarToggle
+                        ) && !super::is_hidden(*item, s)
+                    })
+                    .map(builtin),
             )
+            .chain(std::iter::once(LayoutItem::builtin("up")))
             .collect();
         let pane_bar = super::order(Region::PaneActions, s)
             .into_iter()
@@ -297,6 +360,13 @@ impl FlexibleLayout {
         layout.set_zone_items("pane_tools", pane_tools);
         layout.sidebar_foot = foot;
         layout.hidden = hidden;
+        layout
+            .zone_items_mut("title_left")
+            .unwrap()
+            .retain(|item| !super::is_hidden(Item::EditLayout, s) || item.id() != "edit_layout");
+        layout.zone_items_mut("title_left").unwrap().retain(|item| {
+            !super::is_hidden(Item::SidebarToggle, s) || item.id() != "sidebar_toggle"
+        });
         if s.favorites_button != FavoritesButtonPlace::Hidden {
             let zone = match s.favorites_button {
                 FavoritesButtonPlace::Hidden => None,
@@ -355,7 +425,7 @@ impl FlexibleLayout {
         let mut clean = |items: &mut Vec<LayoutItem>| {
             items.retain(|item| {
                 if let LayoutItem::Builtin { id } = item
-                    && !Item::ALL.iter().any(|i| i.key() == id.as_str())
+                    && !is_known_builtin(id)
                 {
                     return false;
                 }
@@ -640,14 +710,14 @@ mod tests {
     }
 
     #[test]
-    fn default_layout_has_seven_zones_and_round_trips_json() {
+    fn default_layout_has_eight_zones_and_round_trips_json() {
         let layout = FlexibleLayout::default_layout();
         assert_eq!(layout.version, VERSION);
         assert_eq!(layout.rows.len(), 2);
         assert_eq!(layout.rows[0].kind, RowKind::Title);
         assert_eq!(layout.rows[1].kind, RowKind::PaneTabs);
         assert_eq!(layout.rows[0].zones.len(), 4);
-        assert_eq!(layout.rows[1].zones.len(), 3);
+        assert_eq!(layout.rows[1].zones.len(), 4);
         assert_eq!(
             layout
                 .rows
@@ -662,9 +732,16 @@ mod tests {
                 "title_right",
                 "nav",
                 "pane_bar",
-                "pane_tools"
+                "pane_tools",
+                "tabs"
             ]
         );
+        assert_eq!(ids(zone(&layout, "title_left"))[0], "app_icon");
+        assert_eq!(
+            ids(zone(&layout, "nav")),
+            ["home_heading", "back", "forward", "up", "refresh"]
+        );
+        assert_eq!(ids(zone(&layout, "tabs")), ["tabs", "new_tab"]);
         assert_eq!(ids(&layout.sidebar_foot), ["shelf", "recycle_bin"]);
         assert_eq!(ids(&layout.hidden), ["favorites_button"]);
 
@@ -707,6 +784,7 @@ mod tests {
         assert_eq!(zone(&layout, "search_bar"), []);
         // All built-in zones were restored even though the JSON omitted them.
         assert_eq!(layout.rows[0].zones.len(), 4);
+        assert_eq!(layout.rows[1].zones.len(), 4);
     }
 
     #[test]
@@ -721,8 +799,9 @@ mod tests {
         let layout = FlexibleLayout::from_legacy(&s);
         assert_eq!(
             ids(zone(&layout, "nav")),
-            ["refresh", "back", "edit_layout", "sidebar_toggle"]
+            ["home_heading", "refresh", "back", "up"]
         );
+        assert_eq!(ids(zone(&layout, "title_left"))[0], "app_icon");
         assert!(!ids(zone(&layout, "nav")).contains(&"forward"));
         assert_eq!(ids(zone(&layout, "pane_bar"))[0], "delete");
         assert!(!ids(zone(&layout, "pane_bar")).contains(&"cut"));

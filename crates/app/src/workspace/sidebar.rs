@@ -1373,7 +1373,7 @@ impl Sidebar {
             .children(self.vertical_navigation(cx))
             // Above the places while it is the first section (R-10); among them otherwise.
             .children(
-                Self::home_sticky(cx)
+                (Self::home_sticky(cx) && !crate::workspace::flexible_bars::active(cx))
                     .then(|| self.render_home_button(false, cx))
                     .flatten(),
             )

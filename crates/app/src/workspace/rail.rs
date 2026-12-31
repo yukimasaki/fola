@@ -636,7 +636,13 @@ impl Sidebar {
         let props = &self.props;
         let (back_tip, forward_tip) = props.nav_tips.clone();
         let editing = marks::on();
-        let mut here = Self::brand_row_items(editing, cx);
+        // The flexible `nav` zone draws these buttons; drawing them here too would duplicate them.
+        let flexible = crate::workspace::flexible_bars::active(cx);
+        let mut here = if flexible {
+            Vec::new()
+        } else {
+            Self::brand_row_items(editing, cx)
+        };
         if crate::layout::TopUi::nav(cx) != 4 {
             here.retain(|(item, _)| *item == crate::layout::Item::EditLayout);
         }
@@ -682,7 +688,7 @@ impl Sidebar {
         // The sidebar's button, unless it was hidden (#948); faded while the layout editor is
         // open, as the hidden buttons beside it are.
         let toggle_hidden = Workspace::sidebar_toggle_hidden(cx);
-        let toggle = (editing || !toggle_hidden).then(|| {
+        let toggle = (!flexible && (editing || !toggle_hidden)).then(|| {
             let toggle = Workspace::sidebar_toggle(self.workspace.clone(), cx);
             div()
                 .pr(theme::s_8())
@@ -692,7 +698,12 @@ impl Sidebar {
         // Nothing left in the row but the mark (every button hidden or in the panes' bars): it
         // isn't drawn, so no empty strip stays above the sections (#937). The window is still
         // moved by the panes' bars.
-        let (integrated, badge) = crate::plugins::profiles::title_marks(self.workspace.clone(), cx);
+        let (mut integrated, mut badge) =
+            crate::plugins::profiles::title_marks(self.workspace.clone(), cx);
+        if flexible {
+            integrated = None;
+            badge = None;
+        }
         if buttons.is_empty() && toggle.is_none() && integrated.is_none() && badge.is_none() {
             return None;
         }
@@ -711,7 +722,9 @@ impl Sidebar {
                         .flex()
                         .items_center()
                         .pl(theme::s_12())
-                        .when(integrated.is_none(), |d| d.child(crate::brand::sidebar_mark())),
+                        .when(integrated.is_none() && !flexible, |d| {
+                            d.child(crate::brand::sidebar_mark())
+                        }),
                 )
                 .children(integrated)
                 .children(badge)
@@ -1614,7 +1627,7 @@ impl Sidebar {
             .children(self.render_brand_row(cx))
             .children(self.vertical_navigation(cx))
             .children(
-                Self::home_sticky(cx)
+                (Self::home_sticky(cx) && !crate::workspace::flexible_bars::active(cx))
                     .then(|| self.render_home_button(false, cx))
                     .flatten(),
             )

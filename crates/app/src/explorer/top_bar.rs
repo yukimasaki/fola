@@ -425,6 +425,24 @@ impl Explorer {
         self.top_row.placeholder_for = Some(key);
     }
 
+    /// The title row's search box as a standalone flexible-layout item (ADR-0004, Phase 4a).
+    /// Shares the width and placeholder logic with [`Self::render_title_row`].
+    pub(crate) fn flexible_title_search(
+        &mut self,
+        title: &TitleLayout,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let state = self.search_box_state(window, cx);
+        let content = self.search_content_width(window, cx);
+        let width = self.search_box_width(state, content, title, window);
+        self.sync_search_placeholder(width, window, cx);
+        div()
+            .id("title-middle")
+            .child(self.render_search(state, width, window, cx))
+            .into_any_element()
+    }
+
     /// The window's title row, drawn by the active pane (see the module docs). With tabs on top
     /// it is the same; the tab strip goes under it.
     pub(crate) fn render_title_row(

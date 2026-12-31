@@ -411,6 +411,10 @@ impl Workspace {
     /// search is in each pane's path box.
     /// A side showing Home has Home's title row while it is the active one (#1031).
     pub(super) fn title_lead(&self, row: AnyElement, cx: &mut Context<Self>) -> AnyElement {
+        // The flexible rows draw the navigation group and the strip's own end buttons.
+        if super::flexible_bars::active(cx) {
+            return row;
+        }
         let horizontal = Self::horizontal_tabs(cx);
         let mut lead = Vec::new();
         if crate::layout::TopUi::nav(cx) == 1 && !Self::tabs_in_title(cx) {
@@ -437,9 +441,15 @@ impl Workspace {
             .into_any_element()
     }
 
-    pub(super) fn render_panes(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    /// The window's title row (search box, window buttons), drawn by the active pane. Extracted
+    /// so the flexible model can draw it as its `title` row while the legacy path stays as it was.
+    pub(super) fn title_row(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let home_row = self.home_title_row(window, cx);
-        let title_row = home_row.or_else(|| {
+        home_row.or_else(|| {
             if Self::tabs_in_title(cx) {
                 return None;
             }
@@ -460,7 +470,14 @@ impl Workspace {
                     .child(div().flex_1().min_w_0().child(row))
                     .into_any_element(),
             )
-        });
+        })
+    }
+
+    pub(super) fn render_panes(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        // The flexible `title` row draws this row itself; drawing it here too would double it.
+        let title_row = (!super::flexible_bars::active(cx))
+            .then(|| self.title_row(window, cx))
+            .flatten();
         div()
             .flex()
             .flex_col()
