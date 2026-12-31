@@ -11,6 +11,7 @@ use gpui::{
 };
 use rust_i18n::t;
 
+use super::flexible_bars;
 use super::sidebar::SidebarAction;
 use super::tooltips::note_menu_open;
 use super::{
@@ -599,8 +600,17 @@ impl Workspace {
         }
         // Tabs in the title bar: the window's title row (tabs, window buttons) is over whatever
         // the tab shows, which then has no title row of its own (`title_bar.rs`).
-        let content = if Self::tabs_in_title(cx) {
-            div()
+        let content = match flexible_bars::render_rows(self, window, cx) {
+            Some(rows) => div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .children(rows)
+                .child(div().flex().flex_1().min_h_0().child(content))
+                .into_any_element(),
+            None if Self::tabs_in_title(cx) => div()
                 .flex()
                 .flex_col()
                 .flex_1()
@@ -608,9 +618,8 @@ impl Workspace {
                 .h_full()
                 .child(self.render_title_tabs(window, cx))
                 .child(div().flex().flex_1().min_h_0().child(content))
-                .into_any_element()
-        } else {
-            content
+                .into_any_element(),
+            None => content,
         };
         // While the layout editor is open, its dock under the content, which it pushes up
         // (`edit_layout.rs`).
@@ -689,7 +698,8 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if !Self::strip_own_row(cx) {
+        // The flexible rows draw the tab strips themselves once the model is active.
+        if flexible_bars::active(cx) || !Self::strip_own_row(cx) {
             return None;
         }
         let (left, right) = self.strip_parts();
