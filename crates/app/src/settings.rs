@@ -1504,6 +1504,10 @@ pub(crate) struct Settings {
     pub(crate) nav_pane_bar: Vec<String>,
     /// Where the Favorites button is drawn; `Hidden` until the user shows it.
     pub(crate) favorites_button: FavoritesButtonPlace,
+    /// The 3-tier flexible layout (ADR-0004, `layout/flexible.rs`), local only. `None` until the
+    /// user edits the new model; then it takes precedence over the legacy arrangement keys.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) flexible_layout: Option<crate::layout::flexible::FlexibleLayout>,
     /// The layout editor has shown, once, the tip on how it works (`workspace/edit_layout.rs`).
     pub(crate) layout_tip_seen: bool,
     pub(crate) accent: Accent,
@@ -1990,6 +1994,7 @@ impl Default for Settings {
             nav_sidebar_top: Vec::new(),
             nav_pane_bar: Vec::new(),
             favorites_button: FavoritesButtonPlace::default(),
+            flexible_layout: None,
             layout_tip_seen: false,
             font: String::new(),
             font_fallback: String::new(),
