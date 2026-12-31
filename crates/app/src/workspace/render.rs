@@ -1389,7 +1389,7 @@ impl Workspace {
         .absolute().inset_0().into_any_element()
     }
 
-    fn plus_button(side:Option<bool>,cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn plus_button(side:Option<bool>,cx: &mut Context<Self>) -> AnyElement {
         crate::components::IconButton::new(
             "strip-new-tab",
             crate::assets::Icon::Plus,

@@ -387,12 +387,54 @@ pub(super) fn place_item(
     layout.move_item(item_id, zone_id, to)
 }
 
+/// The visible name of a title-bar or second-row built-in key not in [`Item`].
+fn extra_label(id: &str) -> Option<Cow<'static, str>> {
+    Some(match id {
+        "app_icon" => t!("flexible.item_app_icon"),
+        "history_files" => t!("hist.files"),
+        "history_folders" => t!("hist.folders"),
+        "history_tabs" => t!("hist.tabs"),
+        "workspaces" => t!("workspaces.title"),
+        "tab_layout" => t!("flexible.item_tab_layout"),
+        "title_search" => t!("filter.search_placeholder"),
+        "title_notification" => t!("update.title"),
+        "title_pin" => t!("cmd.toggle_top"),
+        "home_heading" => t!("home.title"),
+        "up" => t!("nav.up"),
+        "tabs" => t!("sidebar.tabs"),
+        "new_tab" => t!("cmd.new_tab"),
+        _ => return None,
+    })
+}
+
+fn extra_icon(id: &str) -> Option<Icon> {
+    Some(match id {
+        "app_icon" => Icon::KfHome,
+        "history_files" => Icon::History,
+        "history_folders" => Icon::History,
+        "history_tabs" => Icon::History,
+        "workspaces" => Icon::Folder,
+        "tab_layout" => Icon::TabsSide,
+        "title_search" => Icon::Search,
+        "title_notification" => Icon::Clock,
+        "title_pin" => Icon::Pin,
+        "home_heading" => Icon::KfHome,
+        "up" => Icon::ArrowUp,
+        "tabs" => Icon::TabsSide,
+        "new_tab" => Icon::Plus,
+        _ => return None,
+    })
+}
+
 /// The locale key of an item's visible name.
 fn item_label_key(item: &LayoutItem) -> Cow<'static, str> {
-    if let LayoutItem::Builtin { id } = item
-        && let Some(builtin) = Item::ALL.iter().find(|i| i.key() == id.as_str())
-    {
-        return builtin.name();
+    if let LayoutItem::Builtin { id } = item {
+        if let Some(builtin) = Item::ALL.iter().find(|i| i.key() == id.as_str()) {
+            return builtin.name();
+        }
+        if let Some(label) = extra_label(id) {
+            return label;
+        }
     }
     match item {
         LayoutItem::Separator { .. } => t!("flexible.separator"),
@@ -412,7 +454,8 @@ fn item_icon_of(item: &LayoutItem) -> Option<Icon> {
         LayoutItem::Builtin { id } => Item::ALL
             .iter()
             .find(|i| i.key() == id.as_str())
-            .map(|i| item_icon(*i)),
+            .map(|i| item_icon(*i))
+            .or_else(|| extra_icon(id)),
         LayoutItem::Separator { .. } => None,
         LayoutItem::Spacer { .. } => Some(Icon::DropMove),
         LayoutItem::CustomCommand { .. } => Some(Icon::Bolt),
@@ -929,7 +972,9 @@ fn hidden_tray(layout: &FlexibleLayout, cx: &Context<Workspace>) -> Stateful<Div
         }))
 }
 
-/// The 3-tier preview panel shown while the dock's preview toggle is on.
+/// The 3-tier editor surface: shown by default while the layout editor is open, filling the
+/// window above the dock so rows, zones and items are the main thing the user drags. The close
+/// button switches back to the legacy overlay.
 pub(super) fn panel(
     layout: &FlexibleLayout,
     active_zone: &str,
@@ -963,17 +1008,17 @@ pub(super) fn panel(
         .id("flexible-panel")
         .debug_selector(|| "flexible-panel".to_owned())
         .absolute()
-        .top(theme::s_16())
-        .right(theme::s_16())
-        .max_w(theme::scaled_px(640.))
-        .max_h(theme::scaled_px(420.))
+        .inset(theme::s_16())
+        // The dock is drawn deferred over the bottom of the panel; leave room to scroll clear of it.
+        .pb(theme::scaled_px(260.))
+        .occlude()
         .overflow_y_scroll()
         .flex()
         .flex_col()
         .gap(theme::s_8())
         .p(theme::s_12())
         .rounded(theme::r_8())
-        .bg(theme::overlay())
+        .bg(theme::surface())
         .border_1()
         .border_color(theme::line_strong())
         .shadow(theme::elev_float())

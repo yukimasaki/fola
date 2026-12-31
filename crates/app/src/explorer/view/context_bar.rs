@@ -627,6 +627,72 @@ impl Explorer {
             .collect()
     }
 
+    /// One built-in button for the flexible layout's normal-window bars (ADR-0004, Phase 4a).
+    /// Reuses the pane row's existing controls so an item moved into any zone keeps its action.
+    /// Returns `None` for items that belong to the sidebar's list or need a state that doesn't
+    /// apply (e.g. Paste with an empty clipboard).
+    pub(crate) fn flexible_builtin_button(
+        &mut self,
+        id: &str,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        match id {
+            "paste" => self.can_paste_here().then(|| {
+                action_button(
+                    "paste",
+                    Icon::Paste,
+                    t!("ctx.paste"),
+                    Tone::Normal,
+                    true,
+                    cx.listener(|this, _: &ClickEvent, w, cx| {
+                        this.paste_files(&PasteFiles, w, cx);
+                    }),
+                )
+                .into_any_element()
+            }),
+            "new_folder" => self.can_new_folder().then(|| new_folder_button(true, cx)),
+            "peer" => self
+                .render_peer_actions(true, (true, true), false, cx)
+                .map(IntoElement::into_any_element),
+            "open" | "cut" | "copy" | "rename" | "delete" => self.selection_button_for_id(id, cx),
+            "sort" => Some(self.render_sort_options(window, cx)),
+            "view" => Some(self.render_view_options(false, window, cx)),
+            "sync" => {
+                (self.pane.pair_toggles && self.pane.syncable).then(|| self.render_sync_toggle(cx))
+            }
+            "compare" => self
+                .pane
+                .pair_toggles
+                .then(|| self.render_compare_toggle(cx)),
+            "preview" => Some(preview_button(self.display.preview_pane, cx).into_any_element()),
+            "split" => {
+                let pane = cx.entity().downgrade();
+                let place = DropPlace::new(DropTarget::Split, Self::drop_tab(cx))
+                    .key("split-button")
+                    .on_add(move |added, _, cx| {
+                        if let Added::Beside(folders) = added {
+                            let _ = pane.update(cx, |_, cx| {
+                                cx.emit(ExplorerEvent::OpenBeside { folders });
+                            });
+                        }
+                    });
+                Some(
+                    split_button(
+                        self.pane.beside,
+                        place,
+                        cx.listener(|_, _: &ClickEvent, _, cx| {
+                            cx.emit(ExplorerEvent::ToggleSplit);
+                        }),
+                        cx,
+                    )
+                    .into_any_element(),
+                )
+            }
+            _ => None,
+        }
+    }
+
     /// One of the selection row's regular buttons: New folder, Open, Cut, Copy, Rename or
     /// Delete. Next to Copy to/Move to there are no Open, Cut, Copy and Rename buttons: Enter,
     /// Ctrl+X, Ctrl+C, F2 and the context menu still work.
@@ -691,6 +757,19 @@ impl Explorer {
             // Drawn together, with their divider (`render_peer_actions`).
             Act::MoveToPeer | Act::CopyToPeer => return None,
         })
+    }
+
+    /// The selection button named by a flexible-layout built-in key.
+    fn selection_button_for_id(&self, id: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let act = match id {
+            "open" => Act::Open,
+            "cut" => Act::Cut,
+            "copy" => Act::Copy,
+            "rename" => Act::Rename,
+            "delete" => Act::Delete,
+            _ => return None,
+        };
+        self.selection_button(act, cx)
     }
 
     /// The widths the selection's layouts are made of (see [`fold`]), from the tokens they are

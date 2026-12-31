@@ -316,7 +316,10 @@ impl Sidebar {
                     .into_any_element(),
             );
         }
-        if Self::joined_home(cx) && let Some(home) = self.render_home_button(true, cx) {
+        if Self::joined_home(cx)
+            && !crate::workspace::flexible_bars::active(cx)
+            && let Some(home) = self.render_home_button(true, cx)
+        {
             let mut row = div().flex().items_center().flex_none().mb(theme::s_4())
                 .child(div().flex_1().min_w_0().child(home));
             if heading {
