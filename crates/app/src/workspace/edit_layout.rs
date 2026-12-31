@@ -68,6 +68,7 @@ use super::sidebar_keys::Part;
 use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
 use crate::key_reorder::KeyMove;
+use crate::layout::flexible::FlexibleLayout;
 use crate::layout::marks::{self, Mark, Marks};
 use crate::layout::{self, Item, Region, Snapshot};
 use crate::reorder::Reorder;
@@ -76,8 +77,10 @@ use crate::settings::{
 };
 use crate::theme::{self, UiFont as _};
 
+mod flexible_ui;
 mod places;
 
+use flexible_ui::PaletteKind;
 use places::{DraggedPlace, LastPlace, PlacePiece};
 
 /// The icon an item's button or section has in the window.
@@ -337,6 +340,12 @@ pub(super) struct Editor {
     last_swap: Rc<LastSwap>,
     /// The same for a drive or folder.
     last_place: Rc<LastPlace>,
+    /// The 3-tier arrangement being edited (ADR-0004, Phase 2).
+    flexible: FlexibleLayout,
+    /// Whether the 3-tier preview panel is open.
+    flexible_panel: bool,
+    /// The zone new items go to and hidden items are restored into.
+    flexible_zone: SharedString,
 }
 
 impl Drop for Editor {
@@ -1205,6 +1214,15 @@ fn layout_bin(dragging: Option<Item>, place_drag: bool, cx: &Context<Workspace>)
         })
         .on_drop(cx.listener(|this, dragged: &DraggedPlace, _, cx| {
             this.drop_layout_place(dragged.key, true, cx);
+        }))
+        // A 3-tier item dropped here is hidden too.
+        .drag_over::<flexible_ui::DragItem>(|style, _, _, _| {
+            style
+                .border_color(theme::danger())
+                .bg(theme::danger_wash(true))
+        })
+        .on_drop(cx.listener(|this, dragged: &flexible_ui::DragItem, _, cx| {
+            this.flexible_hide_item(&dragged.id, cx);
         }))
 }
 
@@ -2146,12 +2164,15 @@ impl Workspace {
         {
             self.activate(folder, window, cx);
         }
-        let (before, tip, first) = {
+        let (before, tip, first, flexible) = {
             let s = &store.read(cx).settings;
             (
                 Snapshot::of(s),
                 !s.layout_tip_seen,
                 Arrangement::of(s, Scene::All).stops().first().copied(),
+                s.flexible_layout
+                    .clone()
+                    .unwrap_or_else(|| FlexibleLayout::from_legacy(s)),
             )
         };
         if tip {
@@ -2179,6 +2200,9 @@ impl Workspace {
             scene: Scene::All,
             last_swap: Rc::default(),
             last_place: Rc::default(),
+            flexible,
+            flexible_panel: false,
+            flexible_zone: SharedString::from("nav"),
         });
         self.redraw_marked(cx);
     }
@@ -2241,7 +2265,17 @@ impl Workspace {
             return;
         };
         editor.reorder.moving();
-        change(cx, |s| origin.restore(s));
+        let restored = change(cx, |s| {
+            origin.restore(s);
+            s.flexible_layout
+                .clone()
+                .unwrap_or_else(|| FlexibleLayout::from_legacy(s))
+        });
+        if let Some(layout) = restored
+            && let Some(editor) = self.edit.as_mut()
+        {
+            editor.flexible = layout;
+        }
     }
 
     /// A key while the editor is open: it takes them all but the system's own (Alt+F4,
@@ -2490,10 +2524,142 @@ impl Workspace {
         })
         .unwrap_or(false);
         if changed {
-            if let Some(editor) = self.edit.as_ref() {
+            if let Some(editor) = self.edit.as_mut() {
                 editor.reorder.moving();
+                editor.flexible = FlexibleLayout::default_layout();
+                editor.flexible_zone = SharedString::from("nav");
             }
             self.layout_said(Some(t!("layout.reset_all_done").into_owned()), cx);
+        }
+    }
+
+    /// Runs `f` on the editor's 3-tier layout and saves it as `settings.flexible_layout`.
+    fn flexible_update(
+        &mut self,
+        f: impl FnOnce(&mut FlexibleLayout) -> bool,
+        cx: &mut Context<Self>,
+    ) {
+        let changed = self
+            .edit
+            .as_mut()
+            .is_some_and(|editor| f(&mut editor.flexible));
+        if !changed {
+            return;
+        }
+        let layout = self.edit.as_ref().map(|editor| editor.flexible.clone());
+        if let Some(layout) = layout {
+            change(cx, |s| s.flexible_layout = Some(layout));
+            cx.notify();
+        }
+    }
+
+    fn flexible_move_row(&mut self, row: &str, to: usize, cx: &mut Context<Self>) {
+        self.flexible_update(|layout| flexible_ui::move_row_to(layout, row, to), cx);
+    }
+
+    fn flexible_move_zone(&mut self, zone: &str, row: &str, to: usize, cx: &mut Context<Self>) {
+        self.flexible_update(
+            |layout| flexible_ui::move_zone_to(layout, zone, row, to),
+            cx,
+        );
+    }
+
+    fn flexible_place_item(&mut self, item: &str, zone: &str, to: usize, cx: &mut Context<Self>) {
+        self.flexible_update(|layout| flexible_ui::place_item(layout, item, zone, to), cx);
+    }
+
+    fn flexible_hide_item(&mut self, item: &str, cx: &mut Context<Self>) {
+        self.flexible_update(
+            |layout| {
+                if layout.hidden.iter().any(|i| i.id() == item) {
+                    return false;
+                }
+                layout.hide_item(item)
+            },
+            cx,
+        );
+    }
+
+    /// A click on a hidden item puts it back in the selected zone.
+    fn flexible_restore_item(&mut self, item: &str, cx: &mut Context<Self>) {
+        let zone = self
+            .edit
+            .as_ref()
+            .map(|editor| editor.flexible_zone.to_string())
+            .unwrap_or_else(|| "nav".to_owned());
+        self.flexible_update(
+            |layout| {
+                let at = layout.zone_items(&zone).map_or(0, |items| items.len());
+                layout.restore_item(item, &zone, at)
+            },
+            cx,
+        );
+    }
+
+    /// Adds an item from the dock's palette: to `at`, or to the selected zone's end on a click.
+    fn flexible_add_palette(
+        &mut self,
+        kind: PaletteKind,
+        at: Option<(String, usize)>,
+        cx: &mut Context<Self>,
+    ) {
+        let (zone, index) = match at {
+            Some(at) => at,
+            None => {
+                let zone = self
+                    .edit
+                    .as_ref()
+                    .map(|editor| editor.flexible_zone.to_string())
+                    .unwrap_or_else(|| "nav".to_owned());
+                let at = self
+                    .edit
+                    .as_ref()
+                    .and_then(|editor| editor.flexible.zone_items(&zone).map(|items| items.len()))
+                    .unwrap_or(0);
+                (zone, at)
+            }
+        };
+        self.flexible_update(
+            |layout| flexible_ui::add_palette_item(layout, kind, &zone, index),
+            cx,
+        );
+    }
+
+    /// Adds a custom row and selects its zone for subsequent palette additions.
+    fn flexible_add_row(&mut self, cx: &mut Context<Self>) {
+        let Some((id, zone)) = self
+            .edit
+            .as_ref()
+            .map(|editor| flexible_ui::next_custom_row(&editor.flexible))
+        else {
+            return;
+        };
+        self.flexible_update(|layout| layout.add_custom_row(id.clone(), zone.clone()), cx);
+        if let Some(editor) = self.edit.as_mut() {
+            editor.flexible_zone = SharedString::from(zone);
+            cx.notify();
+        }
+    }
+
+    fn flexible_remove_row(&mut self, row: String, cx: &mut Context<Self>) {
+        self.flexible_update(|layout| layout.remove_custom_row(&row), cx);
+        if let Some(editor) = self.edit.as_mut() {
+            editor.flexible_zone = SharedString::from("nav");
+            cx.notify();
+        }
+    }
+
+    fn flexible_select_zone(&mut self, zone: String, cx: &mut Context<Self>) {
+        if let Some(editor) = self.edit.as_mut() {
+            editor.flexible_zone = SharedString::from(zone);
+            cx.notify();
+        }
+    }
+
+    fn toggle_flexible_panel(&mut self, open: bool, cx: &mut Context<Self>) {
+        if let Some(editor) = self.edit.as_mut() {
+            editor.flexible_panel = open;
+            cx.notify();
         }
     }
 
@@ -2567,6 +2733,9 @@ impl Workspace {
         let places = paint.places(&arrangement, cx);
         let real = paint.pieces(&arrangement, cx);
         let label = paint.hover_label(editor.hovered, &arrangement);
+        let flexible = editor
+            .flexible_panel
+            .then(|| flexible_ui::panel(&editor.flexible, &editor.flexible_zone, cx));
         Some(
             div()
                 .id("layout-editor")
@@ -2588,6 +2757,7 @@ impl Workspace {
                 // While a button of the navigation group is dragged, over everything.
                 .children(places)
                 .children(label)
+                .children(flexible)
                 // The whole window says it is being edited: an accent edge along its border.
                 .child(
                     div()
@@ -2625,6 +2795,38 @@ impl Workspace {
             t!("layout.strip_place").into(),
             tabs_choices(&paint, arrangement.tabs, cx),
         );
+        let add_row = crate::components::Button::new("flexible-add-row", t!("flexible.add_row"))
+            .size(crate::components::ButtonSize::Small)
+            .variant(crate::components::ButtonVariant::Subtle)
+            .icon(Icon::Plus)
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.flexible_add_row(cx);
+            }))
+            .into_div();
+        let show_panel =
+            crate::components::Button::new("flexible-panel-toggle", t!("flexible.preview"))
+                .size(crate::components::ButtonSize::Small)
+                .variant(if editor.flexible_panel {
+                    crate::components::ButtonVariant::Primary
+                } else {
+                    crate::components::ButtonVariant::Subtle
+                })
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    let open = !this.edit.as_ref().is_some_and(|e| e.flexible_panel);
+                    this.toggle_flexible_panel(open, cx);
+                }))
+                .into_div();
+        let flexible = dock_group(
+            t!("flexible.palette").into(),
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(theme::s_6())
+                .child(add_row)
+                .child(show_panel)
+                .child(flexible_ui::palette(cx)),
+        );
         let body = div()
             .flex()
             .items_start()
@@ -2637,7 +2839,8 @@ impl Workspace {
                     .flex_wrap()
                     .gap(theme::s_16())
                     .child(preview)
-                    .child(tabs),
+                    .child(tabs)
+                    .child(flexible),
             )
             .child(layout_bin(
                 paint.dragging,

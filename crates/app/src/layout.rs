@@ -1052,6 +1052,8 @@ pub(crate) struct Snapshot {
     areas: [Saved; 3],
     strip: TabStripPlace,
     top: TopUi,
+    /// The 3-tier model (ADR-0004), so Cancel, Esc and Reset all cover it too.
+    flexible: Option<crate::layout::flexible::FlexibleLayout>,
 }
 
 impl Snapshot {
@@ -1061,6 +1063,7 @@ impl Snapshot {
             areas: [Area::Nav, Area::PaneBar, Area::Sidebar].map(|area| save(s, area)),
             strip: s.tab_strip_place,
             top: s.top_ui.clone(),
+            flexible: s.flexible_layout.clone(),
         }
     }
 
@@ -1071,6 +1074,7 @@ impl Snapshot {
         }
         s.tab_strip_place = self.strip;
         s.top_ui = self.top.clone();
+        s.flexible_layout = self.flexible.clone();
     }
 }
 
@@ -1423,6 +1427,7 @@ mod tests {
         let mut s = Settings {
             pane_bar_order: vec!["delete".to_owned()],
             nav_hidden: vec!["refresh".to_owned()],
+            flexible_layout: Some(crate::layout::flexible::FlexibleLayout::default_layout()),
             ..Settings::default()
         };
         let before = s.clone();
@@ -1433,9 +1438,15 @@ mod tests {
         move_among(&mut s, Item::Tabs, Region::Sidebar.items(), KeyMove::First);
         put_nav_at(&mut s, NavPlace::PaneBar);
         s.tab_strip_place = TabStripPlace::TitleBar;
+        s.flexible_layout.as_mut().unwrap().hide_item("back");
         assert_ne!(s, before);
         snapshot.restore(&mut s);
         assert_eq!(s, before);
+        // Reset all also drops the 3-tier model so the built-in legacy arrangement comes back.
+        s.flexible_layout.as_mut().unwrap().hide_item("back");
+        reset_all(&mut s);
+        assert_eq!(s.flexible_layout, None);
+        assert!(is_all_builtin(&s));
     }
 
     /// The tools segment keeps its order when an action moves, and the other way round.

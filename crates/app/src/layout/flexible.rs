@@ -385,7 +385,7 @@ impl FlexibleLayout {
         }
     }
 
-    fn zone_items(&self, zone_id: &str) -> Option<&[LayoutItem]> {
+    pub(crate) fn zone_items(&self, zone_id: &str) -> Option<&[LayoutItem]> {
         match zone_id {
             FOOT_ZONE => Some(&self.sidebar_foot),
             HIDDEN_ZONE => Some(&self.hidden),
