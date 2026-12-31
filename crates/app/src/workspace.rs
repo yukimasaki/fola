@@ -36,6 +36,7 @@ mod drag_watch;
 mod edit_layout;
 mod events;
 mod favorites_popup;
+mod flexible_bars;
 mod follow_rename;
 mod fresh;
 mod grain;

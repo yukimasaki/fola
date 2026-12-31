@@ -270,6 +270,12 @@ impl Sidebar {
         alone: bool,
         cx: &Context<Self>,
     ) -> AnyElement {
+        let flexible = SettingsStore::try_global(cx)
+            .and_then(|s| s.read(cx).settings.flexible_layout.clone());
+        let flexible_items = flexible
+            .as_ref()
+            .map(|layout| crate::workspace::flexible_bars::foot_items(layout, self, cx));
+        let has_flexible = flexible_items.is_some();
         let marked = |d: Div| marks::mark(d, Mark::SidebarFoot);
         div()
             .when(alone, gpui::Styled::mt_auto)
@@ -293,17 +299,20 @@ impl Sidebar {
                     .gap(theme::s_2())
                     .child(self.foot_settings(Shape::Row, cx))
                     .child(self.foot_workspaces_row(cx))
-                    .children(items.into_iter().map(|(item, hidden)| {
-                        let button = match item {
-                            Item::Shelf => self.foot_shelf(Shape::Row, cx),
-                            _ => self.foot_recycle(Shape::Row, cx),
-                        };
-                        // While the layout editor is open a hidden one is drawn where it was.
-                        div()
-                            .when(hidden, |d| d.opacity(0.4))
-                            .child(button)
-                            .into_any_element()
-                    })),
+                    .when_some(flexible_items, |d, items| d.children(items))
+                    .when(!has_flexible, |d| {
+                        d.children(items.into_iter().map(|(item, hidden)| {
+                            let button = match item {
+                                Item::Shelf => self.foot_shelf(Shape::Row, cx),
+                                _ => self.foot_recycle(Shape::Row, cx),
+                            };
+                            // While the layout editor is open a hidden one is drawn where it was.
+                            div()
+                                .when(hidden, |d| d.opacity(0.4))
+                                .child(button)
+                                .into_any_element()
+                        }))
+                    }),
             )
             .into_any_element()
     }
