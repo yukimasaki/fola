@@ -283,6 +283,48 @@ pub(super) fn add_palette_item(
     true
 }
 
+/// Adds a palette entry to `zone_id`, using a registered custom command's own id or an enabled
+/// built-in plugin's id when available. Falls back to the generic placeholder slot otherwise.
+pub(super) fn add_palette_slot(
+    layout: &mut FlexibleLayout,
+    kind: PaletteKind,
+    settings: &crate::settings::Settings,
+    zone_id: &str,
+    index: usize,
+) -> bool {
+    let used = all_item_ids(layout);
+    let named = match kind {
+        PaletteKind::CustomCommand => settings
+            .commands
+            .iter()
+            .find(|c| !used.contains(&c.id))
+            .map(|c| LayoutItem::CustomCommand { id: c.id.clone() }),
+        PaletteKind::Plugin => {
+            let mut candidates: Vec<_> = crate::plugins::ALL
+                .iter()
+                .filter(|p| {
+                    !used.contains(p.id)
+                        && crate::workspace::flexible_bars::plugin_slot(p.id, settings).is_some()
+                })
+                .collect();
+            // Prefer a plugin with a representative command over a plain enabled toggle.
+            candidates.sort_by_key(|p| p.commands.is_empty());
+            candidates
+                .first()
+                .map(|p| LayoutItem::Plugin { id: p.id.into() })
+        }
+        _ => None,
+    };
+    if let Some(item) = named
+        && zone_id != HIDDEN_ZONE
+        && let Some(items) = layout.zone_items_mut(zone_id)
+    {
+        items.insert(index.min(items.len()), item);
+        return true;
+    }
+    add_palette_item(layout, kind, zone_id, index)
+}
+
 /// An insertion `slot` was counted before the dragged row was taken out, so moving a row down
 /// within the list needs the slot shifted back by one.
 pub(super) fn row_target_index(layout: &FlexibleLayout, row_id: &str, slot: usize) -> usize {
@@ -1083,6 +1125,51 @@ mod tests {
             "missing",
             0
         ));
+    }
+
+    #[test]
+    fn palette_prefers_registered_commands_and_builtin_plugins() {
+        use crate::custom_commands::CustomCommand;
+        use crate::settings::Settings;
+
+        let mut settings = Settings::default();
+        settings.commands.push(CustomCommand {
+            id: "abc".into(),
+            name: "Do it".into(),
+            run: "x {sources}".into(),
+            ..CustomCommand::default()
+        });
+        let mut layout = FlexibleLayout::default_layout();
+        assert!(add_palette_slot(
+            &mut layout,
+            PaletteKind::CustomCommand,
+            &settings,
+            "nav",
+            0
+        ));
+        let first = &layout.zone_items("nav").unwrap()[0];
+        assert_eq!(first.id(), "abc");
+        assert!(matches!(first, LayoutItem::CustomCommand { .. }));
+        assert!(add_palette_slot(
+            &mut layout,
+            PaletteKind::Plugin,
+            &settings,
+            "nav",
+            0
+        ));
+        let slot = &layout.zone_items("nav").unwrap()[0];
+        assert!(matches!(slot, LayoutItem::Plugin { .. }));
+        assert!(crate::workspace::flexible_bars::plugin_slot(slot.id(), &settings).is_some());
+        // When no command is registered, the generic placeholder still works.
+        let empty = Settings::default();
+        assert!(add_palette_slot(
+            &mut layout,
+            PaletteKind::CustomCommand,
+            &empty,
+            "nav",
+            0
+        ));
+        assert_eq!(layout.zone_items("nav").unwrap()[0].id(), "custom_command");
     }
 
     #[test]

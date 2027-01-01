@@ -59,7 +59,7 @@ impl Explorer {
 
     /// Runs the command of `key` on `targets`, or on the folder shown when there are none. One
     /// that isn't for them says so.
-    pub(super) fn run_custom(&self, key: &str, targets: &[(PathBuf, bool)], cx: &mut App) {
+    pub(crate) fn run_custom(&self, key: &str, targets: &[(PathBuf, bool)], cx: &mut App) {
         let commands = &SettingsStore::global(cx).read(cx).settings.commands;
         let Some(command) = find(commands, key).cloned() else {
             return;

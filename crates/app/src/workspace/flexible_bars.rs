@@ -6,8 +6,9 @@
 //!
 //! While `flexible_layout` is `None`, every existing drawing path stays untouched. Once it is
 //! `Some`, [`render_rows`] draws the window's bar rows in the model's row, zone and item order.
-//! Window controls and the tab strip always remain reachable, and item kinds that Phase 4 will
-//! connect (`CustomCommand`, `Plugin`) are skipped without panicking.
+//! Window controls and the tab strip always remain reachable. `CustomCommand` items run a
+//! registered custom command on the current folder or selection, and `Plugin` items resolve
+//! against the built-in plugin registry; unknown or disabled ones are skipped without panicking.
 //!
 //! The legacy title row and sidebar top navigation are suppressed while this model is active, so
 //! the rows and zones here are the ones the window actually shows.
@@ -20,12 +21,14 @@ use rust_i18n::t;
 use super::Workspace;
 use super::sidebar::{Shape, Sidebar};
 use crate::assets::Icon;
+use crate::components::{Button, ButtonVariant};
+use crate::custom_commands::CustomCommand;
 use crate::explorer::{
     ExplorerEvent, GoBack, GoForward, GoUp, Refresh, ghost_button, ghost_button_signal,
 };
 use crate::layout::EditLayout;
 use crate::layout::flexible::{FlexibleLayout, LayoutItem, LayoutRow, LayoutZone, RowKind};
-use crate::settings::SettingsStore;
+use crate::settings::{Settings, SettingsStore};
 use crate::theme;
 
 /// Whether the normal window is driven by the flexible model.
@@ -152,6 +155,100 @@ fn spacer() -> AnyElement {
     div().flex_1().into_any_element()
 }
 
+/// The registered custom command a `LayoutItem::CustomCommand { id }` points at, or `None` for a
+/// removed or unknown id. The id is the command's own stable id, without the `cmd:` menu prefix.
+fn custom_command_slot<'a>(commands: &'a [CustomCommand], id: &str) -> Option<&'a CustomCommand> {
+    crate::custom_commands::find_id(commands, id)
+}
+
+/// A `LayoutItem::Plugin { id }` slot resolved against the built-in plugin registry.
+/// External plugins are a later ADR; Phase 4b only resolves built-in ids, so unknown or disabled
+/// plugins yield `None` and are skipped without panicking.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PluginSlot {
+    /// A command id from `crate::commands` belonging to the plugin.
+    Command(&'static str),
+    /// The plugin's enabled toggle, when it has no representative command.
+    Toggle(&'static str),
+}
+
+pub(super) fn plugin_slot(id: &str, settings: &Settings) -> Option<PluginSlot> {
+    let plugin = crate::plugins::ALL.iter().find(|p| p.id == id)?;
+    if !plugin.enabled(settings) {
+        return None;
+    }
+    match plugin.commands.first().copied() {
+        Some(command) => Some(PluginSlot::Command(command)),
+        None => Some(PluginSlot::Toggle(plugin.id)),
+    }
+}
+
+/// A button for a registered custom command, running it on the current folder or selection.
+fn render_custom_command(
+    id: &str,
+    view: &gpui::Entity<crate::explorer::Explorer>,
+    cx: &App,
+) -> Option<AnyElement> {
+    let store = SettingsStore::try_global(cx)?;
+    let settings = store.read(cx);
+    let command = custom_command_slot(&settings.settings.commands, id)?;
+    let key = command.key();
+    let label = command.name.clone();
+    let view = view.clone();
+    Some(
+        Button::new(
+            gpui::SharedString::from(format!("flexible-command-{id}")),
+            label,
+        )
+        .icon(Icon::Bolt)
+        .variant(ButtonVariant::Quiet)
+        .on_click(move |_, _, cx| {
+            let targets = view.read(cx).menu_targets();
+            let _ = view.update(cx, |e, cx| e.run_custom(key, &targets, cx));
+        })
+        .into_any_element(),
+    )
+}
+
+/// A button for an enabled built-in plugin slot, dispatching its representative command or
+/// toggling the plugin. Anything unresolved is skipped.
+fn render_plugin(id: &str, cx: &App) -> Option<AnyElement> {
+    let store = SettingsStore::try_global(cx)?;
+    let settings = store.read(cx);
+    let slot = plugin_slot(id, &settings.settings)?;
+    let plugin = crate::plugins::ALL.iter().find(|p| p.id == id)?;
+    let label = t!(plugin.title).into_owned();
+    let mut button = Button::new(
+        gpui::SharedString::from(format!("flexible-plugin-{id}")),
+        label,
+    )
+    .icon(Icon::Settings)
+    .variant(ButtonVariant::Quiet);
+    match slot {
+        PluginSlot::Command(command) => {
+            button = button.on_click(move |_, window, cx| {
+                if let Some(action) = crate::commands::find(command).map(|c| c.action()) {
+                    window.dispatch_action(action, cx);
+                }
+            });
+        }
+        PluginSlot::Toggle(plugin_id) => {
+            button = button.on_click(move |_, _, cx| {
+                let Some(store) = SettingsStore::try_global(cx) else {
+                    return;
+                };
+                let Some(plugin) = crate::plugins::ALL.iter().find(|p| p.id == plugin_id) else {
+                    return;
+                };
+                store.update(cx, |store, cx| {
+                    store.update(|s| plugin.set(s, !plugin.enabled(s)), cx)
+                });
+            });
+        }
+    }
+    Some(button.into_any_element())
+}
+
 /// The notification/clock indicator of the title row, with the update dot when news arrived.
 fn notification_clock(cx: &App) -> AnyElement {
     use crate::a11y::A11yExt as _;
@@ -200,8 +297,8 @@ fn render_item(
         LayoutItem::Builtin { id } => render_builtin(ws, id, window, cx),
         LayoutItem::Separator { .. } => Some(separator()),
         LayoutItem::Spacer { .. } => Some(spacer()),
-        // Phase 4 connects custom commands and external plugin slots.
-        LayoutItem::CustomCommand { .. } | LayoutItem::Plugin { .. } => None,
+        LayoutItem::CustomCommand { id } => render_custom_command(id, ws.active_view(), cx),
+        LayoutItem::Plugin { id } => render_plugin(id, cx),
     }
 }
 
@@ -364,4 +461,66 @@ pub(super) fn foot_items(layout: &FlexibleLayout, sidebar: &Sidebar, cx: &App) -
             _ => None,
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn command(id: &str) -> CustomCommand {
+        CustomCommand {
+            id: id.into(),
+            name: "Do it".into(),
+            run: "x {sources}".into(),
+            ..CustomCommand::default()
+        }
+    }
+
+    #[test]
+    fn unknown_and_removed_custom_commands_resolve_to_none() {
+        assert!(custom_command_slot(&[], "anything").is_none());
+        assert!(custom_command_slot(&[], "").is_none());
+        let commands = [command("abc")];
+        assert_eq!(
+            custom_command_slot(&commands, "abc").map(|c| c.name.as_str()),
+            Some("Do it")
+        );
+        assert!(custom_command_slot(&commands, "removed").is_none());
+        assert!(custom_command_slot(&commands, "").is_none());
+        assert!(custom_command_slot(&commands, "cmd:abc").is_none());
+    }
+
+    #[test]
+    fn unknown_and_disabled_plugins_resolve_to_none() {
+        let mut settings = Settings::default();
+        assert!(plugin_slot("", &settings).is_none());
+        assert!(plugin_slot("future-plugin", &settings).is_none());
+        assert_eq!(
+            plugin_slot(crate::plugins::TITLE.id, &settings),
+            Some(PluginSlot::Command("toggle_top"))
+        );
+        crate::plugins::TITLE.set(&mut settings, false);
+        assert!(plugin_slot(crate::plugins::TITLE.id, &settings).is_none());
+        assert!(plugin_slot(crate::plugins::RATINGS.id, &settings).is_none());
+        crate::plugins::RATINGS.set(&mut settings, true);
+        assert_eq!(
+            plugin_slot(crate::plugins::RATINGS.id, &settings),
+            Some(PluginSlot::Toggle(crate::plugins::RATINGS.id))
+        );
+    }
+
+    #[test]
+    fn every_resolved_plugin_command_exists() {
+        let settings = Settings::default();
+        for plugin in crate::plugins::ALL {
+            if let Some(PluginSlot::Command(command)) = plugin_slot(plugin.id, &settings) {
+                assert!(
+                    crate::commands::find(command).is_some(),
+                    "{} has command {}",
+                    plugin.id,
+                    command
+                );
+            }
+        }
+    }
 }
