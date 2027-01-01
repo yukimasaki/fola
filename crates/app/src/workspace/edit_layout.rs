@@ -2621,8 +2621,12 @@ impl Workspace {
                 (zone, at)
             }
         };
+        let settings = SettingsStore::try_global(cx).map_or_else(
+            || Settings::default(),
+            |store| store.read(cx).settings.clone(),
+        );
         self.flexible_update(
-            |layout| flexible_ui::add_palette_item(layout, kind, &zone, index),
+            |layout| flexible_ui::add_palette_slot(layout, kind, &settings, &zone, index),
             cx,
         );
     }

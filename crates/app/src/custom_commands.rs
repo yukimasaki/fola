@@ -192,7 +192,14 @@ pub(crate) fn is_key(key: &str) -> bool {
 
 /// The command of `key` in `commands`.
 pub(crate) fn find<'a>(commands: &'a [CustomCommand], key: &str) -> Option<&'a CustomCommand> {
-    let id = key.strip_prefix(KEY)?;
+    find_id(commands, key.strip_prefix(KEY)?)
+}
+
+/// The command of `id` in `commands`, without the `cmd:` menu key prefix.
+pub(crate) fn find_id<'a>(commands: &'a [CustomCommand], id: &str) -> Option<&'a CustomCommand> {
+    if id.is_empty() {
+        return None;
+    }
     commands.iter().find(|c| c.id == id)
 }
 
@@ -380,6 +387,9 @@ mod tests {
         assert!(is_key(key) && !is_key("open"));
         assert_eq!(find(&commands, key), Some(&commands[0]));
         assert_eq!(find(&commands, "cmd:2"), None);
+        assert_eq!(find_id(&commands, "1"), Some(&commands[0]));
+        assert_eq!(find_id(&commands, ""), None);
+        assert_eq!(find_id(&commands, "2"), None);
         assert_ne!(
             new_id(&commands),
             new_id(&[]),
