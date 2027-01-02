@@ -121,20 +121,28 @@ pub(super) fn percent_slider(
     range_slider(id, label, value, (0, 100, "%"), dragging, change)
 }
 
-pub(super) fn range_slider(
+pub(super) fn range_slider<N: Into<u16> + TryFrom<u16> + 'static>(
     id: &'static str,
     label: Cow<'static, str>,
-    value: u8,
-    (min, max, unit): (u8, u8, &'static str),
+    value: N,
+    (min, max, unit): (N, N, &'static str),
     dragging: Rc<std::cell::Cell<bool>>,
-    change: impl Fn(u8, &mut App) + Copy + 'static,
+    change: impl Fn(N, &mut App) + Copy + 'static,
 ) -> AnyElement {
-    let value = value.clamp(min, max);
+    let (min, max) = (min.into(), max.into());
+    let value = value.into().clamp(min, max);
+    let change = move |next: u16, cx: &mut App| {
+        if let Ok(next) = N::try_from(next.clamp(min, max)) {
+            change(next, cx);
+        }
+    };
     let span = f32::from(max - min);
     let track = crate::slider::slider(
         f32::from(value - min) / span,
         dragging,
-        Rc::new(move |fraction, _, cx| change(min + (fraction.clamp(0., 1.) * span).round() as u8, cx)),
+        Rc::new(move |fraction, _, cx| {
+            change(min + (fraction.clamp(0., 1.) * span).round() as u16, cx);
+        }),
     )
     .w(theme::scaled_px(180.));
     let slider = div()
@@ -155,15 +163,15 @@ pub(super) fn range_slider(
             }
             let to = match event.keystroke.key.as_str() {
                 "left" | "down" => value.saturating_sub(1),
-                "right" | "up" => value + 1,
+                "right" | "up" => value.saturating_add(1),
                 "pagedown" => value.saturating_sub(10),
-                "pageup" => value + 10,
+                "pageup" => value.saturating_add(10),
                 "home" => min,
                 "end" => max,
                 _ => return,
             };
             cx.stop_propagation();
-            change(to.clamp(min, max), cx);
+            change(to, cx);
         })
         .child(track);
     div()

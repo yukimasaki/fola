@@ -295,7 +295,10 @@ impl Explorer {
     pub(crate) fn row_height(&self) -> Pixels {
         match self.display.density {
             Density::Compact => theme::h_row_compact(),
-            _ if self.pane.split => theme::h_row_tight(),
+            Density::Standard if self.pane.split => theme::h_row_tight(),
+            Density::Comfortable if self.pane.split => {
+                theme::h_row_tight() + (theme::h_row_comfortable() - theme::h_row())
+            }
             Density::Standard => theme::h_row(),
             Density::Comfortable => theme::h_row_comfortable(),
         }
@@ -647,8 +650,15 @@ impl Explorer {
 
     /// Esc: clears the filter first, then the selection.
     pub(super) fn escape(&mut self, _: &Escape, _: &mut Window, cx: &mut Context<Self>) {
-        if self.close_view_options(cx) || self.escape_sort_options(cx) || self.close_photo_jump(cx)
+        if self.back_folder_options(cx) || self.close_view_options(cx) || self.escape_sort_options(cx) || self.close_photo_jump(cx)
         {
+            return;
+        }
+        #[cfg(windows)]
+        if self.pins_open {self.pins_open=false;cx.notify();return;}
+        if let Some(state)=&mut self.text_comparison && state.expanded {
+            state.expanded=false;
+            cx.notify();
             return;
         }
         // The pointer lets go of the tag it carries.

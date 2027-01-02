@@ -258,7 +258,7 @@ impl Workspace {
             )
         });
         let top_bar = (!in_title).then(|| {
-            let middle = Self::page_title_middle(
+            let middle = self.with_title_tools(false, || Self::page_title_middle(
                 t!("recycle.title").into_owned(),
                 Icon::Trash,
                 search.map(IntoElement::into_any_element),
@@ -266,7 +266,7 @@ impl Workspace {
                 &cx.entity().downgrade(),
                 window,
                 cx,
-            );
+            ));
             div()
                 .h(theme::h_bar())
                 .flex_none()
@@ -274,10 +274,10 @@ impl Workspace {
                 .items_center()
                 .gap(theme::s_2())
                 .pr(theme::s_8())
-                .children(Self::page_lead(cx))
+                .children(self.page_lead(cx))
                 .children(middle)
-                .when(!pinned, |d| d.child(pin()))
-                .children(Self::page_caption(window, cx))
+                .when(!pinned, |d| d.child(self.with_title_tools(true, pin)))
+                .children(self.page_caption(window, cx))
         });
         Some(
             div()

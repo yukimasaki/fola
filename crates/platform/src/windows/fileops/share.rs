@@ -2,10 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms under section 7 of the license: see NOTICE.
 
-//! SMB may leave a preallocated, apparently full-length file when a connection
-//! breaks. Only publish a final name after the copy API has confirmed success.
-//! The temporary sibling is private to one attempt. Never scavenge an unknown
-//! .part file on reconnect: it might belong to another client.
+//! SMB writes use the final name from the outset. A preallocated file alone
+//! never proves completion. For copy-based moves, only a confirmed copy can
+//! authorize checking and then removing the corresponding source.
 
 use std::collections::HashSet;
 use std::fs;
@@ -14,13 +13,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
 use arke_core::failure::FailReason;
-use arke_core::path::verbatim;
+use arke_core::path::{key, verbatim};
 use windows::Win32::Foundation::{ERROR_CANCELLED, ERROR_INVALID_DATA};
-use windows::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_REPARSE_POINT, MOVE_FILE_FLAGS, MOVEFILE_REPLACE_EXISTING, MoveFileExW,
-};
-use windows::Win32::System::Com::CoCreateGuid;
-use windows::core::{HSTRING, Result as WinResult};
+use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+use windows::core::Result as WinResult;
 
 use super::engine::EngineUndo;
 use super::perform::{and_then, is_page, with_failures};
@@ -30,59 +26,26 @@ use crate::types::{
 };
 use crate::windows::fast_copy::on_share;
 
-fn name() -> WinResult<String> {
-    // SAFETY: generates one new name, no arguments, no COM apartment required.
-    let id = unsafe { CoCreateGuid()? };
-    Ok(format!(".flutto-{:032x}.part", id.to_u128()))
-}
-
 fn plain(meta: &fs::Metadata) -> bool {
     (meta.is_file() || meta.is_dir())
         && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0
 }
 
-/// MoveFileEx without COPY_ALLOWED never falls back to a second copy. An
-/// unrelated file which takes the final name while copying must win.
-fn commit(
-    temp: &Path,
+/// Only call after the copy API has confirmed completion.
+pub(crate) fn check_target(
     target: &Path,
     size: Option<u64>,
-    replace: bool,
     progress: &OpProgress,
 ) -> WinResult<()> {
-    let meta = fs::symlink_metadata(temp)?;
-    if !plain(&meta) || meta.is_file().then_some(meta.len()) != size {
-        return Err(ERROR_INVALID_DATA.to_hresult().into());
-    }
+    progress.wait_if_paused();
     if progress.cancel.load(Ordering::Relaxed) {
         return Err(ERROR_CANCELLED.to_hresult().into());
     }
-    let flags = if replace {
-        MOVEFILE_REPLACE_EXISTING
-    } else {
-        MOVE_FILE_FLAGS(0)
-    };
-    let src = HSTRING::from(temp.as_os_str());
-    let dst = HSTRING::from(target.as_os_str());
-    // SAFETY: two live NUL-terminated strings in the same destination folder.
-    unsafe { MoveFileExW(&src, &dst, flags) }
-}
-
-/// The fast path always creates new files, also inside new folder trees.
-pub(crate) fn copy(
-    target: &Path,
-    size: u64,
-    progress: &OpProgress,
-    write: impl FnOnce(&Path) -> WinResult<()>,
-) -> WinResult<()> {
-    let temp = target.with_file_name(name()?);
-    write(&temp)?;
-    progress.wait_if_paused();
-    let done = commit(&temp, target, Some(size), false, progress);
-    if done.is_err() {
-        let _ = fs::remove_file(&temp);
+    let meta = fs::symlink_metadata(target)?;
+    if !plain(&meta) || meta.is_file().then_some(meta.len()) != size {
+        return Err(ERROR_INVALID_DATA.to_hresult().into());
     }
-    done
+    Ok(())
 }
 
 type Run = (Result<OpOutcome, PlatformError>, EngineUndo);
@@ -90,39 +53,13 @@ type Run = (Result<OpOutcome, PlatformError>, EngineUndo);
 struct Pending<'a> {
     input: &'a Placed,
     target: PathBuf,
-    temp: PathBuf,
     before: fs::Metadata,
 }
 
 impl Pending<'_> {
-    fn publish(&self, guard: &super::Guard, progress: &OpProgress) -> Result<(), ItemFailure> {
-        let src = &self.input.source;
-        let fail = |reason| ItemFailure::new(src.clone(), reason, String::new());
-        let temp = verbatim(&self.temp);
-        let target = verbatim(&self.target);
-        let replace = if self.input.landing == Landing::Replaces {
-            let allowed = guard
-                .replaced_at(&self.target)
-                .map_or(&[][..], std::slice::from_ref);
-            super::guard(
-                allowed,
-                None,
-                self.target.parent(),
-                self.target.file_name().and_then(|n| n.to_str()),
-            )
-            .map_err(|_taken| fail(FailReason::NameTaken))?
-            .is_none()
-        } else {
-            false
-        };
-        let size = self.before.is_file().then_some(self.before.len());
-        commit(&temp, &target, size, replace, progress)
-            .map_err(|e| ItemFailure::io(src.clone(), &e.into()))
-    }
-
     fn retire(&self, created: &HashSet<PathBuf>, progress: &OpProgress) -> Result<(), ItemFailure> {
         let src = &self.input.source;
-        let busy = || ItemFailure::new(src.clone(), FailReason::StillBusy, String::new());
+        let busy = || ItemFailure::new(src.clone(), FailReason::Verification, String::new());
         let source = verbatim(src);
         let now = fs::symlink_metadata(&source).map_err(|e| ItemFailure::io(src.clone(), &e))?;
         if !plain(&now)
@@ -146,7 +83,7 @@ impl Pending<'_> {
             super::long_retry::remove_confirmed(src, &self.target, progress, |path, meta| {
                 plain(meta)
                     && path.strip_prefix(&source).is_ok_and(|rel| {
-                        rel.as_os_str().is_empty() || created.contains(&self.temp.join(rel))
+                        rel.as_os_str().is_empty() || created.contains(&self.target.join(rel))
                     })
             });
         if let Some(err) = removed.kept.into_iter().next() {
@@ -160,10 +97,13 @@ impl Pending<'_> {
     }
 }
 
-/// Preserve the Windows copy engine, including when fast copying is disabled.
-/// Cross-drive moves become copies until the final name has been committed.
-/// Keep same-server moves, duplicates, link semantics and paired web pages
-/// with the shell. It must pick the final name of a duplicate itself.
+/// Resolve mapped drives and mount points. Leave renames within one volume
+/// with Windows, including a mapped drive and its equivalent UNC path.
+fn volume(dir: &Path) -> Option<String> {
+    let real = fs::canonicalize(verbatim(dir)).ok()?;
+    crate::windows::fast_copy::volume_root(&real).map(|root| key(&root))
+}
+
 pub(super) fn engine(
     op: &SettledOp,
     progress: &OpProgress,
@@ -172,52 +112,75 @@ pub(super) fn engine(
     let (FileOp::Copy { dest, .. } | FileOp::Move { dest, .. }) = &op.op else {
         return None;
     };
-    if !on_share(dest) {
+    let network = on_share(dest);
+    let verifying = op.is_move() && progress.verify_move.load(Ordering::Relaxed);
+    if !network && !verifying {
         return None;
     }
     let mut pending = Vec::new();
-    let mut items = Vec::new();
     let mut rest = Vec::new();
+    let mut failed = Vec::new();
+    let mut volumes = std::collections::HashMap::new();
+    let mut root = |p: &Path| {
+        volumes
+            .entry(p.to_owned())
+            .or_insert_with(|| volume(p))
+            .clone()
+    };
     for item in &op.items {
-        let eligible = !is_page(item) && (!op.is_move() || !on_share(&item.source));
-        let Some((target, before)) = item.target().filter(|_| eligible).and_then(|target| {
-            let meta = fs::symlink_metadata(verbatim(&item.source)).ok()?;
-            (plain(&meta) && (!meta.is_dir() || item.landing != Landing::Replaces))
-                .then_some((target, meta))
-        }) else {
+        if progress.cancel.load(Ordering::Relaxed) {
+            return Some((Ok(OpOutcome::Cancelled), EngineUndo::Recorded(None)));
+        }
+        // Cross-volume moves used to remove their source in the shell.
+        // Ask for a copy instead, preserving the user's landing and overwrite approval.
+        let needs_copy = if !op.is_move() {
+            !is_page(item)
+        } else if verifying {
+            let from = item.source.parent().and_then(&mut root);
+            let to = root(&item.folder);
+            !matches!((from, to), (Some(a), Some(b)) if a == b)
+        } else {
+            !on_share(&item.source) && !is_page(item)
+        };
+        let Some(target) = item.target().filter(|_| needs_copy) else {
             rest.push(item.clone());
             continue;
         };
-        let temp = match name() {
-            Ok(temp) => temp,
-            Err(e) => return Some((Err(e.into()), EngineUndo::Recorded(None))),
+        let before = match fs::symlink_metadata(verbatim(&item.source)) {
+            Ok(m) => m,
+            Err(e) => {
+                failed.push(ItemFailure::io(item.source.clone(), &e));
+                continue;
+            }
         };
+        if !plain(&before) || (before.is_dir() && item.landing == Landing::Replaces) {
+            // Link moves must retain shell semantics; never walk their targets.
+            rest.push(item.clone());
+            continue;
+        }
         pending.push(Pending {
             input: item,
             target,
-            temp: item.folder.join(&temp),
             before,
         });
-        items.push(Placed {
-            source: item.source.clone(),
-            folder: item.folder.clone(),
-            landing: Landing::Renamed(temp),
-        });
     }
-    if pending.is_empty() {
+    if pending.is_empty() && failed.is_empty() {
         return None;
     }
-    let sources = items.iter().map(|x| x.source.clone()).collect();
-    let stage = SettledOp {
-        items,
-        drop_properties: op.drop_properties,
-        ..SettledOp::plain(FileOp::Copy {
-            sources,
+    let (result, undo) = if pending.is_empty() {
+        (Ok(OpOutcome::Done), EngineUndo::Recorded(None))
+    } else {
+        let mut direct = op.with_items(pending.iter().map(|f| f.input.clone()).collect());
+        direct.op = FileOp::Copy {
+            sources: direct.items.iter().map(|x| x.source.clone()).collect(),
             dest: dest.clone(),
-        })
+        };
+        direct.emptied.clear();
+        finish(op, progress, pending, run(&direct))
     };
-    let (result, undo) = finish(op, progress, pending, run(&stage));
+    let result = with_failures(result, failed);
     if !rest.is_empty()
+        && !progress.cancel.load(Ordering::Relaxed)
         && matches!(
             result,
             Ok(OpOutcome::Done) | Err(PlatformError::Items { .. })
@@ -237,7 +200,6 @@ fn finish(
     pending: Vec<Pending<'_>>,
     (result, undo): Run,
 ) -> Run {
-    let guard = super::Guard::new(op.replaced.clone());
     let created: HashSet<_> = match undo {
         EngineUndo::Recorded(Some(Undo::Remove(files))) => files.into_iter().collect(),
         _ => HashSet::new(),
@@ -247,12 +209,20 @@ fn finish(
     let mut moves = Vec::new();
     for file in pending {
         progress.wait_if_paused();
+        if progress.cancel.load(Ordering::Relaxed)
+            || !matches!(
+                result,
+                Ok(OpOutcome::Done) | Err(PlatformError::Items { .. })
+            )
+        {
+            break;
+        }
         // Existence and length alone are never proof of a completed copy.
-        if !created.contains(&file.temp) {
+        if !created.contains(&file.target) {
             if matches!(result, Ok(OpOutcome::Done)) {
                 failed.push(ItemFailure::new(
                     file.input.source.clone(),
-                    FailReason::StillBusy,
+                    FailReason::Verification,
                     String::new(),
                 ));
             }
@@ -262,17 +232,24 @@ fn finish(
         if file.before.is_dir() && !matches!(result, Ok(OpOutcome::Done)) {
             failed.push(ItemFailure::new(
                 file.input.source.clone(),
-                FailReason::StillBusy,
+                FailReason::Verification,
                 String::new(),
             ));
             continue;
         }
-        if let Err(e) = file.publish(&guard, progress) {
-            if file.before.is_file() {
-                let _ = fs::remove_file(verbatim(&file.temp));
+        if !op.is_move() {
+            let size = file.before.is_file().then_some(file.before.len());
+            if let Err(error) = check_target(&verbatim(&file.target), size, progress) {
+                log::warn!("copy not confirmed: {error}");
+                failed.push(ItemFailure::new(
+                    file.input.source.clone(),
+                    FailReason::Verification,
+                    String::new(),
+                ));
+                continue;
             }
-            failed.push(e);
-        } else if op.is_move() {
+            copies.push(file.target);
+        } else {
             if let Err(e) = file.retire(&created, progress) {
                 failed.push(e);
                 continue;
@@ -285,10 +262,9 @@ fn finish(
                     name: name.to_string_lossy().into_owned(),
                 });
             }
-        } else {
-            copies.push(file.target);
         }
     }
+    progress.verifying.store(false, Ordering::Relaxed);
     let undo = EngineUndo::Recorded(if op.is_move() {
         (!moves.is_empty()).then_some(Undo::PutBack(moves))
     } else {
@@ -306,94 +282,110 @@ fn finish(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::Seen;
     use tempfile::tempdir;
 
+    fn moving(src: &Path, dst: &Path) -> SettledOp {
+        SettledOp::unchecked(FileOp::Move {
+            sources: vec![src.to_owned()],
+            dest: dst.to_owned(),
+        })
+    }
+    fn recorded(target: &Path) -> Run {
+        (
+            Ok(OpOutcome::Done),
+            EngineUndo::Recorded(Some(Undo::Remove(vec![target.to_owned()]))),
+        )
+    }
+    fn pending(op: &SettledOp) -> Vec<Pending<'_>> {
+        let input = &op.items[0];
+        vec![Pending {
+            input,
+            before: input.source.metadata().unwrap(),
+            target: input.target().unwrap(),
+        }]
+    }
     #[test]
-    fn a_preallocated_but_interrupted_copy_is_never_published() {
+    fn cancellation_during_retirement_keeps_the_source_even_with_an_empty_comparison() {
         let dir = tempdir().unwrap();
-        let target = dir.path().join("movie.mp4");
+        let src = dir.path().join("src");
+        let dst = dir.path().join("dst");
+        fs::write(&src, b"abc").unwrap();
+        fs::copy(&src, &dst).unwrap();
         let progress = OpProgress::default();
-        let result = copy(&target, 1024, &progress, |temp| {
-            assert_ne!(temp, target);
-            fs::File::create_new(temp)?.set_len(1024)?;
-            Err(ERROR_INVALID_DATA.to_hresult().into())
-        });
-        assert!(result.is_err());
-        assert!(!target.exists());
+        progress.verify_move.store(true, Ordering::Relaxed);
+        progress.request_cancel();
+        let kept = super::super::long_retry::remove_copied(
+            &src,
+            &dst,
+            &src.metadata().unwrap(),
+            &progress,
+        );
+        assert!(kept.is_err());
+        assert_eq!(fs::read(src).unwrap(), b"abc");
     }
 
     #[test]
-    fn a_new_destination_is_checked_at_commit_and_cancel_wins() {
+    fn preallocated_or_skipped_is_not_a_finished_move() {
         let dir = tempdir().unwrap();
-        let target = dir.path().join("frame.jpg");
+        let dest = dir.path().join("dest");
+        fs::create_dir(&dest).unwrap();
+        let src = dir.path().join("movie.mp4");
+        fs::write(&src, b"abc").unwrap();
+        let op = moving(&src, &dest);
+        let target = op.items[0].target().unwrap();
+        fs::File::create_new(&target).unwrap().set_len(3).unwrap();
         let p = OpProgress::default();
-        assert!(
-            copy(&target, 3, &p, |temp| {
-                fs::write(temp, b"ab")?;
-                Ok(())
-            })
-            .is_err()
+        let (r, u) = finish(
+            &op,
+            &p,
+            pending(&op),
+            (Ok(OpOutcome::Done), EngineUndo::Recorded(None)),
         );
-        assert!(!target.exists());
-        assert!(
-            copy(&target, 3, &p, |temp| {
-                fs::write(temp, b"abc")?;
-                fs::write(&target, b"taken")?;
-                Ok(())
-            })
-            .is_err()
-        );
-        assert_eq!(fs::read(&target).unwrap(), b"taken");
-        let to = dir.path().join("other.jpg");
-        assert!(
-            copy(&to, 3, &p, |temp| {
-                fs::write(temp, b"abc")?;
-                p.request_cancel();
-                Ok(())
-            })
-            .is_err()
-        );
-        assert!(!to.exists());
-        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        assert!(r.is_err() && u.recorded().is_none());
+        assert!(src.exists());
+        assert!(check_target(&target, Some(4), &p).is_err());
+        p.request_cancel();
+        assert!(check_target(&target, Some(3), &p).is_err());
+        let (r, u) = finish(&op, &p, pending(&op), recorded(&target));
+        assert!(matches!(r, Ok(OpOutcome::Cancelled)) && u.recorded().is_none());
+        assert!(src.exists());
     }
-
     #[test]
-    fn an_approved_replacement_is_rechecked_after_staging() {
+    fn move_verification_checks_equal_size_and_equal_time_before_deleting() {
         let dir = tempdir().unwrap();
-        let source = dir.path().join("src");
-        let target = dir.path().join("dst");
-        let temp = dir.path().join(name().unwrap());
-        fs::write(&source, b"new").unwrap();
-        fs::write(&target, b"old").unwrap();
-        let seen = Seen {
-            path: target.clone(),
-            size: 3,
-            modified: target.metadata().unwrap().modified().ok(),
-        };
-        let item = Placed {
-            source: source.clone(),
-            landing: Landing::Replaces,
-            folder: dir.path().to_path_buf(),
-        };
-        let file = Pending {
-            input: &item,
-            before: source.metadata().unwrap(),
-            target: target.clone(),
-            temp: temp.clone(),
-        };
-        fs::copy(&source, &temp).unwrap();
-        let progress = OpProgress::default();
-        fs::write(&target, b"someone else").unwrap();
-        assert!(
-            file.publish(&super::super::Guard::new(vec![seen]), &progress)
-                .is_err()
+        let dest = dir.path().join("dest");
+        fs::create_dir(&dest).unwrap();
+        let src = dir.path().join("frame.jpg");
+        fs::write(&src, b"abc").unwrap();
+        let op = moving(&src, &dest);
+        let target = op.items[0].target().unwrap();
+        fs::write(&target, b"abd").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&target)
+            .unwrap()
+            .set_modified(src.metadata().unwrap().modified().unwrap())
+            .unwrap();
+        assert_eq!(
+            src.metadata().unwrap().modified().unwrap(),
+            target.metadata().unwrap().modified().unwrap()
         );
-        assert_eq!(fs::read(&target).unwrap(), b"someone else");
-        assert_eq!(fs::read(&source).unwrap(), b"new");
-        assert_eq!(fs::read(&temp).unwrap(), b"new");
+        let p = OpProgress::default();
+        p.verify_move.store(true, Ordering::Relaxed);
+        let (r, u) = finish(&op, &p, pending(&op), recorded(&target));
+        assert!(
+            matches!(r,Err(PlatformError::Items { failed }) if failed[0].reason==FailReason::Verification)
+        );
+        assert!(u.recorded().is_none());
+        assert_eq!(fs::read(&src).unwrap(), b"abc");
+        assert!(!p.verifying.load(Ordering::Relaxed));
+        fs::copy(&src, &target).unwrap();
+        let (r, u) = finish(&op, &p, pending(&op), recorded(&target));
+        assert!(matches!(r, Ok(OpOutcome::Done)));
+        assert!(matches!(u.recorded(),Some(Undo::PutBack(v)) if v.len()==1));
+        assert!(!src.exists());
+        assert_eq!(fs::read(&target).unwrap(), b"abc");
     }
-
     #[test]
     fn a_move_leaves_unrecorded_entries_in_the_source_tree() {
         let dir = tempdir().unwrap();
@@ -401,7 +393,6 @@ mod tests {
         let dst = dir.path().join("dst");
         fs::create_dir(&src).unwrap();
         fs::create_dir(&dst).unwrap();
-        let tmp = dir.path().join(name().unwrap());
         let item = Placed {
             source: src.clone(),
             folder: dir.path().to_path_buf(),
@@ -414,12 +405,31 @@ mod tests {
         let file = Pending {
             input: &item,
             before: src.metadata().unwrap(),
-            target: dst,
-            temp: tmp.clone(),
+            target: dst.clone(),
         };
-        let created = HashSet::from([tmp.join("done"), tmp]);
+        let created = HashSet::from([dst.join("done"), dst]);
         assert!(file.retire(&created, &OpProgress::default()).is_err());
         assert!(!src.join("done").exists());
         assert_eq!(fs::read(src.join("unconfirmed")).unwrap(), b"bytes");
+    }
+    #[test]
+    fn changed_source_and_incomplete_transfer_are_never_retired() {
+        let dir = tempdir().unwrap();
+        let dest = dir.path().join("dest");
+        fs::create_dir(&dest).unwrap();
+        let src = dir.path().join("src");
+        fs::write(&src, b"first").unwrap();
+        let op = moving(&src, &dest);
+        let target = op.items[0].target().unwrap();
+        let before = pending(&op);
+        fs::copy(&src, &target).unwrap();
+        fs::write(&src, b"changed").unwrap();
+        let p = OpProgress::default();
+        let (r, u) = finish(&op, &p, before, recorded(&target));
+        assert!(r.is_err() && u.recorded().is_none());
+        assert_eq!(fs::read(&src).unwrap(), b"changed");
+        assert!(engine(&op, &p, |_| panic!("unexpected copy")).is_none());
+        p.verify_move.store(true, Ordering::Relaxed);
+        assert!(engine(&op, &p, |_| panic!("same volume should rename")).is_none());
     }
 }

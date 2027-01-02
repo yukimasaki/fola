@@ -14,7 +14,38 @@ use std::{
 const TTL: Duration = Duration::from_secs(10);
 const BUDGET: usize = 8 * 1024 * 1024;
 type Key = (PathBuf, SystemTime, u64, u32);
-type Entries = VecDeque<(Instant, Key, Arc<Photo>)>;
+type Entries = VecDeque<(Instant, Key, Arc<HoverPhoto>)>;
+
+/// Keep only CPU pixels in display order. Creating a new RenderImage per
+/// preview keeps GPU ownership and eviction independent across windows.
+#[derive(Clone)]
+pub(super) struct HoverPhoto {
+    bgra: image::RgbaImage,
+    width: u32,
+    height: u32,
+    info: Option<arke_core::exif::PhotoInfo>,
+}
+
+impl HoverPhoto {
+    fn new(photo: Photo) -> Option<Self> {
+        Some(Self {
+            bgra: crate::media::display_pixels(photo.image)?,
+            width: photo.width,
+            height: photo.height,
+            info: photo.info,
+        })
+    }
+
+    pub(super) fn into_preview(self) -> super::PreviewData {
+        super::PreviewData::Image {
+            image: crate::media::render_bgra(self.bgra),
+            width: self.width,
+            height: self.height,
+            info: self.info,
+        }
+    }
+}
+
 static RECENT: crate::plugins::cache::Cache<Entries> =
     crate::plugins::cache::Cache::new("Flutto hover pictures");
 
@@ -51,7 +82,7 @@ pub(super) fn read(
     (epoch, now): (u64, Instant),
     keep: impl Fn() -> bool,
     mut early: impl FnMut(u32, u32, Option<arke_core::thumbs::Thumbnail>),
-) -> Option<Photo> {
+) -> Option<HoverPhoto> {
     let key = entry
         .modified
         .map(|m| (path.to_owned(), m, entry.size, side));
@@ -91,16 +122,24 @@ pub(super) fn read(
     if !keep() {
         return None;
     }
-    let photo = arke_core::thumbs::decode_photo(&bytes, side).ok()?;
+    let decoded = arke_core::thumbs::decode_photo(&bytes, side).ok()?;
+    if !keep() {
+        return None;
+    }
+    let photo = HoverPhoto::new(decoded)?;
     if keep()
         && now.elapsed() < TTL
         && let Some(k) = key
-        && photo.image.rgba.len() <= BUDGET
-        && let Some(mut q) = RECENT.publish(epoch)
+        && photo.bgra.len() <= BUDGET
     {
+        // Copy the pixels outside the cache lock, then recheck the epoch.
+        let saved = Arc::new(photo.clone());
+        let Some(mut q) = RECENT.publish(epoch) else {
+            return Some(photo);
+        };
         q.retain(|(at, x, _)| *x != k && at.elapsed() < TTL);
-        q.push_front((now, k, Arc::new(photo.clone())));
-        while q.len() > 4 || q.iter().map(|(_, _, p)| p.image.rgba.len()).sum::<usize>() > BUDGET {
+        q.push_front((now, k, saved));
+        while q.len() > 4 || q.iter().map(|(_, _, p)| p.bgra.len()).sum::<usize>() > BUDGET {
             q.pop_back();
         }
     }
@@ -170,4 +209,21 @@ pub(super) fn take_warm(path: &Path, e: &Entry) -> Option<Vec<u8>> {
         x.1 == path && x.2 == e.modified && x.3 == e.size && x.0.strong_count() > 0
     })?;
     Some(q.swap_remove(i).4)
+}
+
+#[test]
+fn hover_cache_uses_display_order_once_and_retains_no_gpu_handle() {
+    let t = arke_core::thumbs::Thumbnail {
+        width: 2, height: 1, rgba: vec![1, 2, 3, 4, 100, 50, 12, 255],
+    };
+    let reference = crate::media::to_render_image(t.clone()).unwrap();
+    let cached = HoverPhoto::new(Photo { width: 400, height: 200, info: None, image: t }).unwrap();
+    assert_eq!(cached.bgra.len(), 8);
+    for _ in 0..3 {
+        let super::PreviewData::Image { image, width, height, .. } = cached.clone().into_preview()
+            else { panic!("expected image") };
+        assert_eq!((width, height), (400, 200));
+        assert_eq!(image.as_bytes(0), reference.as_bytes(0));
+        assert_eq!(image.as_bytes(0).unwrap(), &[3, 2, 1, 4, 12, 50, 100, 255]);
+    }
 }

@@ -219,11 +219,11 @@ fn icon(icon: Icon, selected: bool) -> AnyElement {
         .path(icon.path())
         .size(theme::icon())
         .flex_none()
-        .text_color(if selected {
+        .text_color(theme::title_icon(if selected {
             theme::text()
         } else {
             theme::text_muted()
-        })
+        }))
         .into_any_element()
 }
 
@@ -905,7 +905,9 @@ impl Sidebar {
                         .flex()
                         .items_center()
                         .when(toggle_hidden, |d| d.opacity(0.35))
-                        .child(Workspace::sidebar_toggle(self.workspace.clone(), cx)),
+                        .child(theme::with_title_icons(self.props.title_bg, || {
+                            Workspace::sidebar_toggle(self.workspace.clone(), cx)
+                        })),
                 )
             })
             // Back and forward, which the full sidebar has in its title row.
@@ -1595,7 +1597,7 @@ impl Sidebar {
             .border_r_1()
             .border_color(theme::line())
             .shadow(theme::elev_float())
-            .children(self.render_brand_row(cx))
+            .children(theme::with_title_icons(self.props.title_bg, || self.render_brand_row(cx)))
             .children(self.vertical_navigation(cx))
             .children(
                 Self::home_sticky(cx)

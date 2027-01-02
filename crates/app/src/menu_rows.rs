@@ -218,12 +218,33 @@ struct Memory {
     unsaved: bool,
 }
 
-static MEMORY: Mutex<Memory> = Mutex::new(Memory {
+// GPUI tests run their UI work on the test thread. Learning a fake shell menu in one
+// test must not prime another one's first menu, even when they run concurrently.
+#[cfg(test)]
+struct TestMemory;
+
+#[cfg(test)]
+static MEMORY: TestMemory = TestMemory;
+
+#[cfg(test)]
+impl TestMemory {
+    fn lock(&self) -> parking_lot::ArcMutexGuard<parking_lot::RawMutex, Memory> {
+        thread_local! {
+            static LOCAL: Arc<Mutex<Memory>> = Arc::new(Mutex::new(EMPTY_MEMORY));
+        }
+        LOCAL.with(|memory| memory.lock_arc())
+    }
+}
+
+#[cfg(not(test))]
+static MEMORY: Mutex<Memory> = Mutex::new(EMPTY_MEMORY);
+
+const EMPTY_MEMORY: Memory = Memory {
     kinds: Vec::new(),
     keep: None,
     on_disk: false,
     unsaved: false,
-});
+};
 /// A write is already on its way.
 static SAVING: AtomicBool = AtomicBool::new(false);
 

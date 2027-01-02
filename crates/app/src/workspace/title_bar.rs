@@ -31,6 +31,12 @@ use crate::theme;
 use crate::workspace::TooltipBelowExt as _;
 
 impl Workspace {
+    /// Page search boxes render as child views after the window's own layout.
+    pub(crate) fn colored_page_search(window: &Window, cx: &App) -> bool {
+        !Self::tabs_in_title(cx)
+            && window.root::<Self>().flatten().is_some_and(|ws| ws.read(cx).tools.window_color.is_some())
+    }
+
     /// The tab strip is in the title bar (tabs on top, placed there).
     pub(super) fn tabs_in_title(cx: &App) -> bool {
         crate::explorer::tabs_in_title_bar(cx)
@@ -52,24 +58,23 @@ impl Workspace {
         }
     }
 
+    pub(super) fn with_title_tools<T>(&self, right: bool, build: impl FnOnce() -> T) -> T {
+        theme::with_title_icons(self.title_layout.tint.and_then(|t| t.backdrop(right)), build)
+    }
+
     /// The window buttons at the end of a page's own title row; none with the tabs in the title
     /// bar, whose row has them.
-    pub(super) fn page_caption(window: &Window, cx: &App) -> Option<AnyElement> {
+    pub(super) fn page_caption(&self, window: &Window, cx: &App) -> Option<AnyElement> {
         (!Self::tabs_in_title(cx)).then(|| {
-            gpui::div()
-                .flex()
-                .items_center()
-                .children(crate::plugins::title::pin(window, cx))
-                .child(crate::explorer::caption_buttons(window))
-                .into_any_element()
+            crate::plugins::title::page_controls(self.title_layout.tint, window, cx)
         })
     }
 
     /// The start of a page's own title row (tabs on top in a row of their own): the mark and
     /// Settings while the sidebar's column isn't drawn ([`Self::window_lead`]), as a folder
     /// tab's title row has them.
-    pub(super) fn page_lead(cx: &mut Context<Self>) -> Option<AnyElement> {
-        theme::sidebar_gone().then(|| Self::window_lead(cx))
+    pub(super) fn page_lead(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        theme::sidebar_gone().then(|| self.with_title_tools(false, || Self::window_lead(cx)))
     }
 
     /// The middle of a page's own title row (the tabs not in the title bar): the page's `name`
@@ -102,11 +107,12 @@ impl Workspace {
                     gpui::svg()
                         .path(icon.path())
                         .size(theme::icon())
-                        .text_color(theme::text_muted())
+                        .text_color(theme::title_icon(theme::text_muted()))
                         .into_any_element()
                 }),
             )
-            .child(div().font_weight(theme::FW_STRONG).child(name))
+            .child(div().font_weight(theme::FW_STRONG)
+                .text_color(theme::title_label(theme::text())).child(name))
             .into_any_element();
         let lead = super::drag_area_of(drag[0], ws.clone()).h_full();
         let trail = super::drag_area_of(drag[1], ws.clone()).flex_1().h_full();
@@ -266,10 +272,10 @@ impl Workspace {
                     .h_full()
                     .child(tabstrip::measure_width(&cells.tail))
                     // Back to the sidebar, as at the end of the strip's own row.
-                    .children(Self::history_buttons(cx))
-                    .child(super::sidebar::tab_layout_button(true))
+                    .children(self.with_title_tools(true, || Self::history_buttons(cx)))
+                    .child(self.with_title_tools(true, || super::sidebar::tab_layout_button(true)))
                     .children(ops)
-                    .child(gpui::div().flex().items_center().children(crate::plugins::title::pin(window,cx)).child(crate::explorer::caption_buttons(window)))
+                    .child(crate::plugins::title::page_controls(self.title_layout.tint, window, cx))
                     .child(
                         drag_area("title-end", cx)
                             .debug_selector(|| "title-end".to_owned())
@@ -311,15 +317,15 @@ impl Workspace {
                 this.drop_tab_on_strip(side, true, dragged, window, cx);
             }))
             // Without the sidebar's column, what it had: the mark, Settings and the workspaces.
-            .when(first && crate::layout::TopUi::nav(cx)==1,|d|d.children(self.bar_navigation(cx)))
+            .when(first && crate::layout::TopUi::nav(cx)==1,|d|d.children(self.with_title_tools(false, || self.bar_navigation(cx))))
             .when(first && theme::sidebar_gone(), |d| {
-                d.child(Self::window_lead(cx))
+                d.child(self.with_title_tools(false, || Self::window_lead(cx)))
             })
             .child(drag_area("title-start", cx).flex_none().w(theme::s_8()).h_full())
 
             .child(self.render_tab_strip(part, true, window, cx))
-            .when(list, |d| d.child(Self::all_tabs_list(part, fold, cx)))
-            .when(fold.new_tab, |d| d.child(Self::title_new_tab(part, cx)))
+            .when(list, |d| d.child(self.with_title_tools(false, || Self::all_tabs_list(part, fold, cx))))
+            .when(fold.new_tab, |d| d.child(self.with_title_tools(false, || Self::title_new_tab(part, cx))))
             // The empty title bar: the window's drag area, never narrower than its minimum.
             .child(
                 drag_area("title-drag", cx)

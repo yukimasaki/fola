@@ -218,8 +218,11 @@ impl Explorer {
         let Some(model) = self.model.as_ref() else {
             return;
         };
-        let beside = archive_path.parent().filter(|_| in_archive(&model.path));
-        let parent = beside.unwrap_or(&model.path).to_path_buf();
+        let parent = if in_archive(&model.path) {
+            archive_path.parent()
+        } else {
+            self.operation_parent(std::iter::once(archive_path.as_path()))
+        }.unwrap_or(&model.path).to_path_buf();
         let work = Extraction {
             archive: archive_path,
             here,
@@ -243,11 +246,35 @@ impl Explorer {
         let Some(parent) = self.peer_on_disk().map(Path::to_path_buf) else {
             return;
         };
+        self.extract_into(targets, parent, false, cx);
+    }
+
+    pub(super) fn extract_selection(&mut self, targets: &[(PathBuf, bool)], here: bool,
+        preview: bool, cx: &mut Context<Self>) {
+        let Some(root) = self.current_path() else { return };
+        if in_archive(root) || targets.iter().any(|(p, _)| in_archive(p)) {
+            for (path, dir) in targets {
+                if !dir && is_archive(path) { self.extract_archive(path.clone(), here, None, cx); }
+            }
+            return;
+        }
+        let parent = if preview {
+            targets.first().and_then(|(p, _)| p.parent()).filter(|parent| {
+                targets.iter().all(|(p, _)| p.parent() == Some(*parent))
+            })
+        } else {
+            self.operation_parent(targets.iter().map(|(p, _)| p.as_path()))
+        };
+        self.extract_into(targets, parent.unwrap_or(root).to_owned(), here, cx);
+    }
+
+    fn extract_into(&mut self, targets: &[(PathBuf, bool)], parent: PathBuf, here: bool,
+        cx: &mut Context<Self>) {
         for (path, dir) in targets {
             if !dir && is_archive(path) && !in_archive(path) {
                 let work = Extraction {
                     archive: path.clone(),
-                    here: false,
+                    here,
                     parent: parent.clone(),
                 };
                 self.run_extraction(work, None, None, cx);
@@ -281,7 +308,7 @@ impl Explorer {
             here,
             parent,
         } = work;
-        let listed = self.model.as_ref().is_some_and(|m| m.path == parent);
+        let listed = self.listed_folder(&parent).is_some();
         // Extracting into a new folder picks a unique name, among the items listed and the folders
         // the jobs before it will make. On a collision existing files still aren't overwritten.
         let folder = (!here).then(|| {
@@ -296,8 +323,8 @@ impl Explorer {
             env: self.job_env(false, cx),
             job,
         });
-        // Names taken in the folder itself are asked about (#1818).
-        let into_here = (here && !as_admin).then(|| self.job_env(false, cx));
+        // A fresh folder may still contain a collision between archive members.
+        let conflicts = (!as_admin).then(|| self.job_env(false, cx));
         let claim = folder.as_ref().map(|f| (parent.clone(), f.to_lowercase()));
         self.queue_archive_job(
             ExtractJob {
@@ -322,7 +349,7 @@ impl Explorer {
                     parent,
                     folder,
                     admin,
-                    here: into_here,
+                    conflicts,
                 };
                 run.run(on)
             },
@@ -335,7 +362,7 @@ impl Explorer {
     /// this tab's extraction or compression running now, if any (#407). Items in an archive are
     /// unpacked first, and their zip goes into the folder the archive is in.
     pub(super) fn start_compress(&mut self, targets: &[(PathBuf, bool)], cx: &mut Context<Self>) {
-        if let Some(parent) = self.current_path().map(folder_on_disk) {
+        if let Some(parent) = self.operation_parent(targets.iter().map(|(p, _)| p.as_path())).map(folder_on_disk) {
             self.compress_into(targets, parent, cx);
         }
     }
@@ -350,15 +377,22 @@ impl Explorer {
         if targets.is_empty() {
             return;
         }
-        let stem = zip_stem_for_targets(
-            if targets.iter().all(|(p, _)| p.parent() == Some(parent.as_path())) {
-                Some(parent.as_path())
-            } else {
-                self.current_path()
-            }, targets,
-        );
+        // Resolve links once. Searching the whole selection for each ancestor
+        // would make a ZIP of many search results quadratic.
+        let links = self.search.mode.then(|| self.selected_hits().into_iter()
+            .filter_map(|(path, hit)| hit.entry.is_link().then_some(path))
+            .collect::<std::collections::HashSet<_>>());
+        let targets = crate::explorer::ops::operation_roots(targets.to_vec(), |p| {
+            links.as_ref().map_or_else(|| self.target_is_link(p), |set| set.contains(p))
+        });
+        let source_dir = if targets.iter().all(|(p, _)| p.parent() == Some(parent.as_path())) {
+            Some(parent.as_path())
+        } else {
+            self.operation_parent(targets.iter().map(|(p, _)| p.as_path()))
+        };
+        let stem = zip_stem_for_targets(source_dir, &targets);
         let work = Compression {
-            sources: targets.iter().map(|(p, _)| p.clone()).collect(),
+            sources: targets.into_iter().map(|(p, _)| p).collect(),
             parent,
             stem,
         };
@@ -379,7 +413,7 @@ impl Explorer {
             parent,
             stem,
         } = work;
-        let listed = self.model.as_ref().is_some_and(|m| m.path == parent);
+        let listed = self.listed_folder(&parent).is_some();
         let taken = self.taken_names(&parent);
         let name = arke_core::path::unique_file_name(&stem, "zip", |n| taken.contains(n));
         let admin = as_admin.then(|| Admin {
@@ -426,9 +460,7 @@ impl Explorer {
     /// what this tab's queued and running jobs will make there before it shows up.
     fn taken_names(&self, folder: &Path) -> std::collections::HashSet<String> {
         let listed = self
-            .model
-            .as_ref()
-            .filter(|model| model.path == folder)
+            .listed_folder(folder)
             .into_iter()
             .flat_map(|model| model.entries.iter().map(|e| e.name.to_lowercase()));
         let claimed = self
@@ -593,13 +625,13 @@ impl Explorer {
                     );
                     crate::op_center::OpCenter::set_undo(cx, id, undo);
                 }
-                if dest.parent() == self.current_path() {
-                    self.selection.select_name(Arc::from(name.as_str()));
+                if let Some(row) = dest.parent().and_then(|p| self.result_row(p, &name)) {
+                    self.selection.select_name(Arc::clone(&row));
                     self.scroll_to_cursor = Some(gpui::ScrollStrategy::Nearest);
                     self.resolve_cursor();
                     // Named in the render, where focus can be checked once it is listed (#409).
                     if !self.search.mode {
-                        self.awaited.rename_archive(Arc::from(name.as_str()));
+                        self.awaited.rename_archive(row);
                     }
                 }
             }
@@ -648,6 +680,10 @@ impl Explorer {
             cx.notify();
             return;
         }
+        let folder_row = job.as_ref().and_then(|job| match &job.pack {
+            Pack::Extract(work) => self.result_row(&work.parent, folder.as_deref()?),
+            Pack::Compress(_) => None,
+        });
         let archive = job.as_ref().and_then(|job| match &job.pack {
             Pack::Extract(work) => Some(work.archive.clone()),
             Pack::Compress(_) => None,
@@ -708,9 +744,8 @@ impl Explorer {
                 if s.cancelled || s.skipped_existing > 0 || s.skipped_unsafe > 0 || inside {
                     self.notice.text = Some(msg);
                 }
-                if let Some(folder) = folder.filter(|_| !inside) {
-                    // Selected as soon as the new folder shows up in the list.
-                    self.selection.select_name(Arc::from(folder.as_str()));
+                if let Some(row) = folder_row.filter(|_| !inside) {
+                    self.selection.select_name(row);
                     self.scroll_to_cursor = Some(gpui::ScrollStrategy::Nearest);
                     self.resolve_cursor();
                 }

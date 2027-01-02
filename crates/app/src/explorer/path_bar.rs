@@ -168,7 +168,7 @@ fn columns(text: &str) -> usize {
 /// the first folder), "…" and the last folders that fit, so rows that start alike still tell their
 /// folders apart. The last folder is always there, cut in its own middle when it alone is too long.
 /// `None` when it fits as it is.
-fn elide_path(text: &str, max: usize) -> Option<String> {
+pub(super) fn elide_path(text: &str, max: usize) -> Option<String> {
     if columns(text) <= max {
         return None;
     }
@@ -1199,7 +1199,7 @@ impl Explorer {
             let state = self.search_box_state(window, cx);
             let width = self.path_bar.slot.get();
             self.sync_search_placeholder(width, window, cx);
-            self.render_filter_box(state, width, true, window, cx)
+            self.render_filter_box(state, width, None, window, cx)
                 .into_any_element()
         } else {
             self.render_path_bar(compact, window, cx)

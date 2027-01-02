@@ -71,7 +71,7 @@ use office::{SlidesView, WorkbookView};
 
 mod fast_picture;
 #[cfg(windows)]
-mod floating;
+pub(super) mod floating;
 mod folder_order;
 mod pane_files;
 mod folder_sweep;
@@ -114,6 +114,7 @@ mod quick_look;
 mod select;
 mod text;
 mod video;
+pub(super) mod comparison;
 mod zoom;
 use crate::splitter::{DragEnd, Splitter};
 use crate::theme;
@@ -539,6 +540,10 @@ impl Explorer {
     /// nothing to preview, even though the keyboard cursor still rests on an item; showing it
     /// would contradict the status line. Quick Look follows the cursor regardless, since Space on
     /// the cursor item asks for it explicitly.
+    pub(super) fn foreground_look(&self) -> bool {
+        self.quick_look.open && self.quick_look.hover.visible.is_none()
+    }
+
     fn preview_target(&self) -> Option<(PathBuf, Entry)> {
         if let Some(p)=&self.quick_look.hover.pages{return Some(p.current())}
         if let Some(target) = &self.quick_look.hover.pinned {
@@ -600,6 +605,7 @@ impl Explorer {
     fn preview_props(&self, cx: &Context<Self>) -> PreviewProps {
         let portrait = self.portrait_anchor();
         let mut props = PreviewProps {
+            compute_sizes: self.display.compute_sizes,
             archive_obstructed: false,
             grid: crate::settings::SettingsStore::try_global(cx).map_or(0,|s|s.read(cx).settings.pane_grid.min(3)),
             file_owner: self.picker.is_none().then(|| cx.weak_entity()),
@@ -720,6 +726,9 @@ impl Explorer {
     /// Called on every render: when the preview is open and the cursor moved to another item,
     /// the preview reads it.
     pub(super) fn sync_preview(&mut self, cx: &mut Context<Self>) {
+        if self.text_comparison.is_some() && self.comparison_pair().as_ref()!=self.text_comparison.as_ref().map(|c|&c.pair) {
+            self.text_comparison=None;
+        }
         self.validate_hover(cx);
         if let Some((folder, _)) = &self.quick_look.side_folder {
             let mut props = self.preview_props(cx);
@@ -803,15 +812,50 @@ impl Explorer {
         }).detach();
     }
 
-    /// Does what the preview asked.
+    // Resolve delayed callbacks by entity, even if the user pinned or closed the
+    // card while the callback was queued. Never fall through to another card.
+    fn with_preview(&mut self, id: gpui::EntityId, cx: &mut Context<Self>,
+        run: impl FnOnce(&mut Self, &mut Context<Self>)) {
+        if self.preview.entity_id() == id {
+            run(self, cx);
+            return;
+        }
+        #[cfg(windows)]
+        if let Some(i) = self.pins.iter().position(|pin| pin.pane.entity_id() == id) {
+            let mut pin = self.pins.remove(i);
+            std::mem::swap(&mut self.preview, &mut pin.pane);
+            std::mem::swap(&mut self.quick_look, &mut pin.look);
+            run(self, cx);
+            std::mem::swap(&mut self.quick_look, &mut pin.look);
+            std::mem::swap(&mut self.preview, &mut pin.pane);
+            if pin.look.hover.floating.is_some() {
+                self.pins.insert(i, pin);
+            }
+        }
+    }
+
     pub(super) fn on_preview_event(
         &mut self,
-        _: &Entity<PreviewPane>,
+        source: &Entity<PreviewPane>,
         event: &PreviewEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The still-visible folder list drives its temporary media popup.
+        if self.quick_look.side_folder.as_ref().is_some_and(|(folder, _)| folder == source) {
+            self.handle_preview_event(event, window, cx);
+            return;
+        }
+        self.with_preview(source.entity_id(), cx, |this, cx| {
+            this.handle_preview_event(event, window, cx);
+        });
+    }
+
+    fn handle_preview_event(&mut self, event: &PreviewEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
+            PreviewEvent::RecycleShown(path) => {
+                self.recycle_preview(path,window,cx);
+            }
             PreviewEvent::Open {
                 path,
                 is_dir,
@@ -1073,18 +1117,33 @@ impl Explorer {
             // Quick Look's video starts when the pane is drawn (`sync_video`).
             cx.notify();
         }
-        let target = match (&event, &self.quick_look.side_folder) {
-            (AppEvent::PreviewFolderTotal { .. }, Some((folder, _))) => folder,
-            (AppEvent::PreviewCreated { generation, .. }, Some((folder, _)))
-                if *generation == folder.read(cx).previewer.generation =>
-            {
-                folder
-            }
-            _ => &self.preview,
+        let generation = match &event {
+            AppEvent::PanePdfPage(page) => page.generation,
+            AppEvent::Preview { generation, .. }
+            | AppEvent::PreviewUnpacked { generation, .. }
+            | AppEvent::PreviewText { generation, .. }
+            | AppEvent::PreviewCreated { generation, .. }
+            | AppEvent::PreviewMedia { generation, .. }
+            | AppEvent::PreviewProgram { generation, .. }
+            | AppEvent::PreviewImages { generation, .. }
+            | AppEvent::ZoomImage { generation, .. }
+            | AppEvent::ZoomSvg { generation, .. }
+            | AppEvent::PreviewFolderTotal { generation, .. } => *generation,
+            _ => return,
+        };
+        let panes = std::iter::once(&self.preview)
+            .chain(self.quick_look.side_folder.iter().map(|(folder, _)| folder));
+        #[cfg(windows)]
+        let panes = panes.chain(self.pins.iter().map(|pin| &pin.pane));
+        let Some(target) = panes.into_iter().find(|pane| pane.read(cx).previewer.generation == generation) else {
+            return;
         };
         target.update(cx, |p, cx| match event {
             AppEvent::Preview { generation, data } => p.handle_preview(generation, data, cx),
-            AppEvent::PreviewUnpacked { generation, copy } => p.unpacked(generation, copy),
+            AppEvent::PreviewUnpacked { generation, copy } => {
+                p.unpacked(generation, copy);
+                cx.notify();
+            }
             AppEvent::PanePdfPage(page) => p.handle_pane_pdf_page(page, cx),
             AppEvent::PreviewText { generation, update } => {
                 p.handle_preview_text(generation, update, cx);
@@ -1185,6 +1244,7 @@ impl Explorer {
 
     /// A hidden pane will not run its render-time player cleanup.
     pub(crate) fn hide_video_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.preview.update(cx, |p,_| p.previewer.pane_movie = None);
         self.quick_look.folders = None;
         self.quick_look.hover_candidate = None;
         self.quick_look.hover.dismissed = None;
@@ -1198,7 +1258,11 @@ impl Explorer {
     /// Starts or closes the video Quick Look shows (see [`PreviewPane::sync_video`]).
     pub(super) fn sync_video(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.quick_look.hover.floating.is_none() {
-            self.preview.update(cx, |p, cx| p.sync_video(window, cx));
+            let stop = !(self.preview_shown() || self.hosts_shared_preview()) || self.selection.len() > 1 || self.quick_look.open;
+            self.preview.update(cx, |p, cx| {
+                if stop { p.previewer.pane_movie = None; }
+                p.sync_video(window, cx);
+            });
         }
     }
 
@@ -1230,6 +1294,12 @@ impl Explorer {
     /// (`external.rs`). When neither works (exe gone, a pipe that isn't there and no fallback, a
     /// setting it can't read), Arke's Quick Look opens instead.
     pub(super) fn space_preview(&mut self, cx: &mut Context<Self>) {
+        if !self.quick_look.open && (self.preview_shown() || self.hosts_shared_preview())
+            && let Some(state)=&mut self.text_comparison {
+            state.expanded=!state.expanded;
+            cx.notify();
+            return;
+        }
         let program = crate::external::Preview::parse(
             &crate::settings::SettingsStore::global(cx)
                 .read(cx)
@@ -1593,7 +1663,14 @@ impl Explorer {
         self.preview.read(cx).a11y_description(cx)
     }
 
-    pub(super) fn render_preview_pane(&self) -> Option<AnyElement> {
+    pub(super) fn expanded_diff(&self,cx:&mut Context<Self>)->Option<AnyElement>{
+        let state=self.text_comparison.as_ref()?;
+        if !state.expanded || self.quick_look.open || !(self.preview_shown() || self.hosts_shared_preview()) {return None;}
+        let panel=div().absolute().inset_0().bg(gpui::Rgba{a:1.,..theme::card()}).flex().flex_col().gap(theme::s_8()).p(theme::s_16()).occlude();
+        Some(self.comparison_panel(panel,state.pair.clone(),cx))
+    }
+
+    pub(super) fn render_preview_pane(&self,cx:&mut Context<Self>) -> Option<AnyElement> {
         if !self.preview_shown() {
             return None;
         }
@@ -1608,15 +1685,19 @@ impl Explorer {
             // instead of the rows seen when it opened.
             return Some(frame().into_any_element());
         }
-        Some(self.side_preview(frame))
+        Some(self.side_preview(frame,cx))
     }
 
     /// What the side preview shows: a summary of a multiple selection in `frame` (previewing the
     /// cursor item means little then), else the preview, which draws its own frame from the
     /// props (`sync_preview` hands them over before this is drawn). Drawn as its own view, the
     /// preview redraws without this pane when a read lands.
-    pub(super) fn side_preview(&self, frame: impl FnOnce() -> gpui::Div) -> AnyElement {
+    pub(super) fn side_preview(&self, frame: impl FnOnce() -> gpui::Div,cx:&mut Context<Self>) -> AnyElement {
         if self.selection.len() > 1 && !self.search.mode {
+            if let Some(pair) = self.comparison_pair() {
+                if self.text_comparison.as_ref().is_some_and(|s|s.expanded) {return frame().into_any_element();}
+                return self.comparison_panel(frame(),pair,cx);
+            }
             return self.selection_summary(frame());
         }
         self.quick_look
@@ -1968,5 +2049,42 @@ mod turn_tests {
         assert_eq!(turned(2, 3, PageTurn::Last), None);
         assert_eq!(turned(0, 1, PageTurn::Next), None);
         assert_eq!(turned(0, 0, PageTurn::Last), None);
+    }
+}
+
+impl Explorer {
+    fn recycle_preview(&mut self,path:&Path,window:&mut Window,cx:&mut Context<Self>) {
+        if self.picker.is_some() || !self.hover_pinned() || self.confirm_dialog.is_open()
+            || arke_core::site::off_disk(path) || arke_core::archive_path::in_archive(path)
+            || !self.preview.read(cx).shown().is_some_and(|p|p.path == path && !p.entry.is_dir_like())
+            || !self.preview_target().is_some_and(|(p,_)|p == path) {return;}
+        let next = self.view().and_then(|entries| {
+            let dir = self.current_path()?;
+            let at = entries.iter().position(|e| dir.join(&*e.name) == path)?;
+            entries[at+1..].iter().chain(entries[..at].iter().rev())
+                .find(|e| !e.is_dir_like() && !e.is_cloud_placeholder())
+                .map(|e|(dir.join(&*e.name),e.clone()))
+        });
+        self.delete_preview_path(path.to_owned(),next,window,cx);
+    }
+
+    pub(super) fn preview_deleted(&mut self,id:gpui::EntityId,path:&Path,next:Option<(PathBuf,Entry)>,cx:&mut Context<Self>) {
+        self.with_preview(id,cx,|this,cx| {
+            if !this.hover_pinned() || !this.preview_target().is_some_and(|(p,_)|p==path) {return;}
+            this.quick_look.hover.turning=None;
+            let target = match &mut this.quick_look.hover.pages {
+                Some(p) => p.remove_current(),
+                None => next,
+            };
+            if let Some((p,entry))=target {
+                this.preview.update(cx,|pane,cx|pane.show(p.clone(),entry.clone(),cx));
+                this.quick_look.hover.pinned=Some((p,entry));
+                this.push_preview_props(cx);
+                cx.notify();
+            } else {
+                this.quick_look.hover.pages=None;
+                this.close_quick_look(cx);
+            }
+        });
     }
 }

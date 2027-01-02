@@ -263,7 +263,9 @@ pub(crate) struct SettingsPanel {
     background_tolerance_drag: Rc<Cell<bool>>,
     tab_width_drag: Rc<Cell<bool>>,
     #[cfg(feature = "labs")]
-    tab_lab_drag: [Rc<Cell<bool>>; 13],
+    tab_lab_drag: [Rc<Cell<bool>>; 3],
+    #[cfg(feature = "labs")]
+    window_lab_drag: [Rc<Cell<bool>>; 2],
     hover_width_drag: [Rc<Cell<bool>>; 3],
     /// The details columns' labels while one is dragged or moved by key (#2229).
     column_moves: sorting::ColumnMoves,
@@ -1041,6 +1043,8 @@ impl SettingsPanel {
             tab_width_drag: Rc::default(),
             #[cfg(feature = "labs")]
             tab_lab_drag: Default::default(),
+            #[cfg(feature = "labs")]
+            window_lab_drag: Default::default(),
             hover_width_drag: Default::default(),
             column_moves: sorting::ColumnMoves::default(),
             #[cfg(windows)]
@@ -1335,7 +1339,7 @@ impl SettingsPanel {
                     .await;
                 let alive = this.update(cx, |this, cx| {
                     if SettingsStore::global(cx).read(cx).settings.global_search
-                        && this.search.query(cx).is_empty()
+                        && this.search.inactive(&this.search.query(cx))
                     {
                         cx.notify();
                     }
@@ -1383,7 +1387,8 @@ impl SettingsPanel {
         window: &Window,
         cx: &App,
     ) -> impl IntoElement + use<> {
-        let middle = Workspace::page_title_middle(
+        let tint = self.workspace.upgrade().and_then(|ws| ws.read(cx).title_layout.tint);
+        let middle = theme::with_title_icons(tint.and_then(|t| t.backdrop(false)), || Workspace::page_title_middle(
             t!("settings.title").into_owned(),
             Icon::Settings,
             Some(search_box),
@@ -1391,7 +1396,7 @@ impl SettingsPanel {
             &self.workspace,
             window,
             cx,
-        );
+        ));
         div()
             .h(theme::h_bar())
             .flex_none()
@@ -1401,10 +1406,12 @@ impl SettingsPanel {
             .pr(theme::s_8())
             // Without the sidebar's column, what its top row had, as on the other pages.
             .when(theme::sidebar_gone(), |d| {
-                d.child(Workspace::window_lead_of(self.workspace.clone(), cx))
+                d.child(theme::with_title_icons(tint.and_then(|t| t.backdrop(false)), || {
+                    Workspace::window_lead_of(self.workspace.clone(), cx)
+                }))
             })
             .children(middle)
-            .child(gpui::div().flex().items_center().children(crate::plugins::title::pin(window,cx)).child(crate::explorer::caption_buttons(window)))
+            .child(crate::plugins::title::page_controls(tint, window, cx))
     }
 
     /// The category list on the left of the paper. As icons (`compact`), resting the pointer on
@@ -1618,7 +1625,7 @@ impl SettingsPanel {
         let query = self.search.query(cx);
         self.search.begin(&query, selected);
         let row_menu = self.row_menu_list(&ui);
-        if query.is_empty() {
+        if self.search.inactive(&query) {
             let def = &PAGES[selected];
             if let Some(editor) = &self.menu_editor
                 && def.id == registry::PageId::ContextMenu

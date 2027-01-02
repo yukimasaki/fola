@@ -164,6 +164,10 @@ impl Workspace {
                 serde_json::Map::new()
             },
         };
+        // Belongs to the window, never to a named workspace or exported tabs.
+        if !expanded && let Some(color) = self.tools.window_color {
+            snapshot.other.insert("flutto_window_color".into(), serde_json::json!(color));
+        }
         if selected.is_none() {
             self.save_groups(&mut snapshot);
         }
@@ -174,7 +178,9 @@ impl Workspace {
     /// building it: the window asks on every frame, and nearly always nothing changed. Mirrors
     /// the snapshot field by field; a `false` only costs building it.
     pub(super) fn session_matches(&self, saved: &crate::settings::Session, cx: &App) -> bool {
-        if !self.groups_match(saved) {
+        if self.tools.window_color != super::tab_tools::saved_window_color(saved)
+            || !self.groups_match(saved)
+        {
             return false;
         }
         if (self.remember_top(cx) && self.tools.top)

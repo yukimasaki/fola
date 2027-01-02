@@ -623,7 +623,7 @@ fn failed_delete_names_the_program_and_retries_only_what_failed(cx: &mut TestApp
         let job = crate::op_center::OpCenter::jobs(cx).last().unwrap();
         (
             matches!(job.state, crate::op_center::JobState::Failed(_)),
-            job.retry.clone(),
+            job.retry.clone().map(|(op, _)| op),
             job.undo.is_some(),
         )
     });
@@ -1709,7 +1709,9 @@ fn copy_guard_blocks_ctrl_z_after_a_new_file_arrives(cx: &mut TestAppContext) {
     let disk = tempfile::tempdir().unwrap();
     let dest = disk.path().to_path_buf();
     let fs = FakeFs::new();
-    fs.insert_dir(&dest, vec![]);
+    fs.insert_dir(&dest, vec![dir("source")]);
+    fs.insert_dir(dest.join("source"), vec![dir("copy")]);
+    fs.insert_dir(dest.join("source/copy"), vec![]);
     let shell = Arc::new(FakeShell::default());
     *shell.on_op.lock() = Some(Box::new(|op| {
         if let FileOp::Copy { dest, .. } = op {

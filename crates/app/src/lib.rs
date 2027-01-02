@@ -104,6 +104,7 @@ mod external;
 mod file_icons;
 mod finish_first;
 mod folder_hidden;
+mod folder_options;
 mod folder_icon;
 mod folder_views;
 mod follow_settings;
@@ -718,12 +719,9 @@ fn app_main(mut args: Args, force_tab: bool) {
         // Settings load in the background; benchmarks neither read nor write, so test folders don't
         // land in Recent.
         masking::observe(cx);
-        let store = settings::SettingsStore::init(
-            if bench.is_some() {
-                None
-            } else {
-                settings::default_path()
-            },
+        let store = settings::SettingsStore::init_profile(
+            bench.is_none().then(settings::default_path).flatten(),
+            bench.is_none().then(folder_views::default_path).flatten(),
             cx,
         );
         if bench.is_none() && !store.read(cx).is_loaded() && settings::default_path().is_some() {
@@ -743,15 +741,6 @@ fn app_main(mut args: Args, force_tab: bool) {
             labs::init(cx);
         }
         // Per-folder views, next to the settings file; benchmarks keep them in memory only
-        folder_views::FolderViewStore::init(
-            if bench.is_some() {
-                None
-            } else {
-                folder_views::default_path()
-            },
-            cx,
-        );
-        // What the user opens, for ranking "This PC" results; benchmarks keep it in memory only
         search_history::SearchHistory::init(
             if bench.is_some() {
                 None
@@ -954,4 +943,6 @@ fn app_main(mut args: Args, force_tab: bool) {
             cx.activate(true);
         }
     });
+    #[cfg(windows)]
+    arke_core::finish_network_watches();
 }

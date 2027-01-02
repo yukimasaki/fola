@@ -320,13 +320,31 @@ impl Recorder {
         if let Ok(meta) = std::fs::metadata(&path)
             && meta.is_file()
         {
+            // A folder's completion callback proves nothing about child sizes.
+            // Reuse the size already fetched for the progress meter on SMB.
+            if !is_move
+                && super::finished(hr)
+                && arke_core::fs::is_network_path(&path)
+                && let Some(from) = item.and_then(item_path)
+            {
+                let invalid = match std::fs::symlink_metadata(arke_core::path::verbatim(&from)) {
+                    Ok(src) => src.is_file() && src.len() != meta.len(),
+                    Err(_) => true,
+                };
+                if invalid {
+                    self.check(
+                        windows::Win32::Foundation::ERROR_INVALID_DATA.to_hresult(),
+                        item,
+                    );
+                }
+            }
             p.bytes
                 .fetch_add(meta.len(), std::sync::atomic::Ordering::Relaxed);
         }
     }
 
     fn created(&self, hr: HRESULT, now: Option<&IShellItem>) {
-        if hr.is_err() {
+        if !super::finished(hr) {
             return;
         }
         if let Some(path) = now.and_then(item_path) {

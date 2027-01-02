@@ -77,11 +77,13 @@ fn side_rows(
             access,
             icon: menu_glyph(action),
             swatch: match action {
-                SidebarAction::Tool(_, super::super::tab_tools::Op::Color(color, _)) => *color,
+                SidebarAction::WindowColor(color, _)
+                | SidebarAction::Tool(_, super::super::tab_tools::Op::Color(color, _)) => *color,
                 _ => None,
             },
             checked: match action {
-                SidebarAction::Tool(_, super::super::tab_tools::Op::Color(_, checked)) => *checked,
+                SidebarAction::WindowColor(_, checked)
+                | SidebarAction::Tool(_, super::super::tab_tools::Op::Color(_, checked)) => *checked,
                 _ => menu_checked(action),
             },
             line_before: line_before(rows, ix),
@@ -107,7 +109,7 @@ pub(in crate::workspace) struct OpenPlaceMenu {
 /// Whether a row opens a submenu (it has a chevron).
 pub(super) const fn opens_submenu(action: &SidebarAction) -> bool {
     match action {
-        SidebarAction::GroupsFor(_) => true,
+        SidebarAction::WindowColorMenu | SidebarAction::GroupsFor(_) => true,
         SidebarAction::Layout(layout) => layout.opens_list(),
         SidebarAction::Tool(_,super::super::tab_tools::Op::ColorMenu | super::super::tab_tools::Op::MoveMenu | super::super::tab_tools::Op::Recent | super::super::tab_tools::Op::CloseMenu) => true,
         _ => false,
@@ -401,6 +403,12 @@ impl Workspace {
         let settings = &store.read(cx).settings;
         let named = |name: String, action| row(std::borrow::Cow::Owned(name), action);
         match action {
+            SidebarAction::WindowColorMenu => {
+                std::iter::once((rust_i18n::t!("window.inherit_color").into_owned(), None))
+                    .chain(super::super::tab_tools::palette())
+                    .map(|(label, color)| named(label, SidebarAction::WindowColor(color, self.tools.window_color == color)))
+                    .collect()
+            }
             // "Move to group ›" (#1272).
             SidebarAction::GroupsFor(path) => super::groups::group_rows(path, settings),
             SidebarAction::Layout(LayoutAction::Hidden(area)) => {

@@ -40,9 +40,8 @@ pub(super) struct ExtractRun {
     /// The new folder in `parent`; `None` to extract into `parent` itself.
     pub(super) folder: Option<String>,
     pub(super) admin: Option<Admin>,
-    /// Into `parent` itself as the user: what moves in the files whose names were taken there,
-    /// as the user chooses ([`Self::ask_about`]).
-    pub(super) here: Option<JobEnv>,
+    /// Conflict handling for both extraction modes, including case-only collisions.
+    pub(super) conflicts: Option<JobEnv>,
 }
 
 impl ExtractRun {
@@ -100,7 +99,7 @@ impl ExtractRun {
             .map_err(|e| bench.told(e))?;
         if self.admin.is_none() {
             let taken = taken.into_inner();
-            if let Some(env) = self.here.as_ref()
+            if let Some(env) = self.conflicts.as_ref()
                 && !taken.is_empty()
                 && !summary.cancelled
             {
@@ -149,7 +148,7 @@ impl ExtractRun {
                 password: self.password.as_deref(),
                 workers: archive_workers(on.shell, &self.archive, place),
                 taken: self
-                    .here
+                    .conflicts
                     .is_some()
                     .then_some(&told as &(dyn Fn(&Path) + Sync)),
             },
@@ -157,6 +156,7 @@ impl ExtractRun {
         // An archive that is one folder doesn't get a second one around it (#450): its
         // contents go straight into the new folder. Several items stay as they are.
         if self.folder.is_some()
+            && taken.lock().is_empty()
             && result.as_ref().is_ok_and(|s| !s.cancelled)
             && let Err(e) = archive::flatten_single_folder(dest)
         {
@@ -196,12 +196,13 @@ impl ExtractRun {
                 password: self.password.as_deref(),
             },
         )?;
+        let destination = self.dest_in(&self.parent);
         let bench = Bench::inside(&self.parent, on.shell)?;
         // A name Windows doesn't allow was changed as it came out: that one stays left alone.
         let items: Vec<(NodeId, PathBuf)> = taken
             .iter()
             .filter_map(|path| {
-                let rel = path.strip_prefix(&self.parent).ok()?;
+                let rel = path.strip_prefix(&destination).ok()?;
                 let names: Vec<String> = rel
                     .components()
                     .map(|part| part.as_os_str().to_string_lossy().into_owned())
@@ -238,7 +239,7 @@ impl ExtractRun {
         let count = on.ops.done.swap(0, Ordering::Relaxed);
         let op = FileOp::Move {
             sources: contents(bench.folder()),
-            dest: self.parent.clone(),
+            dest: destination,
         };
         let moved = crate::platform::sys::run_on_file_op_thread(|| env.move_in(&op, on.ops))
             .unwrap_or_else(|e| Err(e.into()));

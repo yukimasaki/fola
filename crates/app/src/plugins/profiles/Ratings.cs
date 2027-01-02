@@ -30,7 +30,7 @@ static partial class Program
 
     // A logical snapshot includes committed WAL rows without packaging a database,
     // scripts, tags, or any Windows property write-back preferences.
-    static byte[] ExportRatings(string profile, Map settings)
+    static byte[] ExportRatings(string profile, Map settings, SourceInfo source = null)
     {
         var dir = RatingDirectory(profile);
         var config = RatingConfig(dir);
@@ -64,6 +64,7 @@ static partial class Program
                 foreach (var row in rows)
                 {
                     ValidateRating(row.Key, row.Value);
+                    if (source != null) source.Observe(row.Key);
                     writer.Write((char)('0' + row.Value));
                     writer.Write('\t');
                     writer.Write(row.Key);
@@ -84,9 +85,10 @@ static partial class Program
             throw new InvalidDataException(T("profile.invalid"));
     }
 
-    static Dictionary<string, int> ReadRatings(byte[] bytes, string rules)
+    static Dictionary<string, int> ReadRatings(byte[] bytes, Transfer plan)
     {
-        var rows = new Dictionary<string, int>(String.IsNullOrWhiteSpace(rules) ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase);
+        var rows = new Dictionary<string, int>(StringComparer.Ordinal);
+        var sources = new Dictionary<string, string>(PathComparison);
         if (bytes.Length == 0 || bytes[bytes.Length - 1] != 10)
             throw new InvalidDataException(T("profile.invalid"));
         using (var reader = new StringReader(utf.GetString(bytes)))
@@ -102,13 +104,18 @@ static partial class Program
                 var path = line.Substring(2);
                 int stars = line[0] - '0';
                 ValidateRating(path, stars);
-                path = RemapPath(path, rules);
-                ValidateRating(path, stars);
-                if (rows.ContainsKey(path))
-                    throw new InvalidDataException(T("profile.rating_collision"));
-                rows.Add(path, stars);
+                var mapped = plan.MapPath(path);
+                ValidateRating(mapped, stars);
+                string other;
+                string key = PathKey(mapped) ?? mapped;
+                if (sources.TryGetValue(key, out other)) plan.Collision(other, path, mapped);
+                else
+                {
+                    sources.Add(key, path);
+                    rows.Add(mapped, stars);
+                }
             }
-            if (rows.Count != expected)
+            if (!plan.Blocked && rows.Count != expected)
                 throw new InvalidDataException(T("profile.invalid"));
         }
         return rows;

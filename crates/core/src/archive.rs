@@ -919,7 +919,7 @@ enum Entry {
     },
 }
 
-/// Compresses `sources` (files and folders in one folder) into `dest` (.zip).
+/// Compresses `sources` relative to their deepest common parent.
 ///
 /// - Writes to `dest.partial` and renames on success; deleted on cancel or failure, so no
 ///   broken archive is left behind. One already there, left by a crash, stays, and a number is
@@ -934,10 +934,20 @@ pub fn compress(
     crate::fs::debug_assert_not_ui_thread("compress", dest);
     let mut entries = Vec::new();
     let mut skipped = Vec::new();
+    let mut base = sources.first().and_then(|p| p.parent());
+    for source in sources.iter().skip(1) {
+        while let Some(dir) = base {
+            if source.parent().is_some_and(|p| p.starts_with(dir)) { break; }
+            base = dir.parent();
+        }
+    }
     for source in sources {
-        let Some(name) = source.file_name().map(|n| n.to_string_lossy().into_owned()) else {
-            continue;
-        };
+        let Some(leaf) = source.file_name() else { continue };
+        let relative = base.and_then(|dir| source.strip_prefix(dir).ok())
+            .filter(|path| path.components().all(|c| matches!(c, std::path::Component::Normal(_))));
+        let name = relative.map_or_else(|| leaf.to_string_lossy().into_owned(), |path| {
+            path.to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/")
+        });
         collect(source, &name, &mut entries, &mut skipped, opts.cancel);
     }
     if opts.cancel.load(Ordering::Relaxed) {
@@ -1322,14 +1332,18 @@ pub struct ArchiveListing {
 impl ArchiveListing {
     /// Counts `item` and keeps it if fewer than `max` are kept.
     fn push(&mut self, item: ArchiveItem, max: usize) {
-        if item.is_dir {
+        self.push_lazy(item.is_dir, item.size, max, || item.path);
+    }
+
+    fn push_lazy(&mut self, is_dir: bool, size: u64, max: usize, path: impl FnOnce() -> String) {
+        if is_dir {
             self.dirs += 1;
         } else {
             self.files += 1;
-            self.size = self.size.saturating_add(item.size);
+            self.size = self.size.saturating_add(size);
         }
         if self.items.len() < max {
-            self.items.push(item);
+            self.items.push(ArchiveItem { path: path(), size, is_dir });
         }
     }
 
@@ -1464,6 +1478,23 @@ pub fn list_path(
     list(kind, BufReader::new(source), max, decode_legacy)
 }
 
+#[test]
+fn capped_listing_counts_every_entry_but_decodes_only_visible_names() {
+    for max in [0, 1, 3] {
+        let mut listing = ArchiveListing::default();
+        let mut calls = 0;
+        for (is_dir, size) in [(false, 42), (true, 8), (false, 99)] {
+            listing.push_lazy(is_dir, size, max, || {
+                calls += 1;
+                String::from("試験")
+            });
+        }
+        assert_eq!(listing.items.len(), max);
+        assert_eq!(calls, max);
+        assert_eq!((listing.files, listing.dirs, listing.size), (2, 1, 141));
+    }
+}
+
 /// Lists archive contents without extracting. zip and 7z read only their directory; tar
 /// stops at item `max`. Kinds that [need a path](ArchiveKind::needs_path) fail with
 /// [`ArchiveError::NeedsFile`]; use [`list_path`] for those.
@@ -1473,9 +1504,7 @@ pub fn list(
     max: usize,
     decode_legacy: &dyn Fn(&[u8]) -> String,
 ) -> Result<ArchiveListing, ArchiveError> {
-    let name = |raw: &[u8]| display_name(raw, decode_legacy);
     let mut listing = ArchiveListing::default();
-    let push = |listing: &mut ArchiveListing, item: ArchiveItem| listing.push(item, max);
     match kind {
         ArchiveKind::Zip => {
             let mut zip =
@@ -1484,12 +1513,10 @@ pub fn list(
                 let entry = zip
                     .by_index_raw(i)
                     .map_err(|source| ArchiveError::CorruptZip { source })?;
-                let item = ArchiveItem {
-                    path: name(entry.name_raw()),
-                    size: entry.size(),
-                    is_dir: entry.is_dir(),
-                };
-                push(&mut listing, item);
+                // Continue validating and counting entries after the preview is full.
+                listing.push_lazy(entry.is_dir(), entry.size(), max, || {
+                    display_name(entry.name_raw(), decode_legacy)
+                });
             }
             listing.complete = true;
         }
@@ -2539,12 +2566,51 @@ mod tests {
         PathBuf::from(String::from_utf8_lossy(name).into_owned())
     }
 
+    #[test]
+    fn cancel_nested_zip_removes_the_partial_file() {
+        let sb = Sandbox::new("zip-tree-cancel");
+        let zip = sb.0.join("project.zip");
+        let mut report = String::new();
+        for i in 0..120_000 {
+            use std::fmt::Write as _;
+            writeln!(&mut report, "{i},projects/{i}/reports,complete").unwrap();
+        }
+        write_zip(&zip, &[(b"sub/report.csv", report.as_bytes())]);
+        let out = sb.0.join("out");
+        let cancel = AtomicBool::new(false);
+        let stop = |progress: ExtractProgress| {
+            if progress.done > 0 { cancel.store(true, Ordering::Relaxed); }
+        };
+        let summary = extract(&zip, &out, ArchiveKind::Zip, &self::opts(&cancel, &stop)).unwrap();
+        assert!(summary.cancelled);
+        assert!(!out.join("sub/report.csv").exists());
+    }
+
     #[expect(
         clippy::unnecessary_wraps,
         reason = "matches the zip writer's time callback"
     )]
     fn fixed_local_time(_: std::time::SystemTime) -> Option<[u16; 6]> {
         Some([2026, 11, 10, 9, 30, 0])
+    }
+
+    #[test]
+    fn compress_keeps_equal_names_in_different_branches() {
+        let sb = Sandbox::new("zip-tree");
+        let root = sb.0.join("src");
+        fs::create_dir_all(root.join("sub")).unwrap();
+        let paths = [root.join("a.txt"), root.join("sub/a.txt")];
+        fs::write(&paths[0], "top").unwrap();
+        fs::write(&paths[1], "inner").unwrap();
+        let dest = sb.0.join("test.zip");
+        let cancel = AtomicBool::new(false);
+        let progress = |_: ExtractProgress| {};
+        let options = CompressOptions { cancel: &cancel, progress: &progress, local_time: &fixed_local_time };
+        assert_eq!(compress(&paths, &dest, &options).unwrap().files, 2);
+        let out = sb.0.join("out");
+        extract(&dest, &out, ArchiveKind::Zip, &self::opts(&cancel, &progress)).unwrap();
+        assert_eq!(fs::read(out.join("a.txt")).unwrap(), b"top");
+        assert_eq!(fs::read(out.join("sub/a.txt")).unwrap(), b"inner");
     }
 
     #[test]

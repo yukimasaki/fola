@@ -167,6 +167,10 @@ pub(super) fn import_settings(
         };
         cx.update(|cx| {
             let note = match result {
+                // The profile may have finished loading while the file dialog was open.
+                Ok(_) if SettingsStore::global(cx).read(cx).import_blocked() => {
+                    BackupNote::Failed(t!("settings.import_blocked").into_owned())
+                }
                 Ok((imported, restricted)) => {
                     let store = SettingsStore::global(cx);
                     let before = store.read(cx).settings.clone();
@@ -299,8 +303,15 @@ pub(super) fn backup_body(
                             "backup-browse",
                             t!("settings.browse"),
                             false,
-                            cx.listener(|_, _: &ClickEvent, _, cx| {
-                                cx.emit(SettingsEvent::Browse(Browse::ImportSettings));
+                            cx.listener(|panel, _: &ClickEvent, _, cx| {
+                                if SettingsStore::global(cx).read(cx).import_blocked() {
+                                    panel.set_backup_note(
+                                        BackupNote::Failed(t!("settings.import_blocked").into_owned()),
+                                        cx,
+                                    );
+                                } else {
+                                    cx.emit(SettingsEvent::Browse(Browse::ImportSettings));
+                                }
                             }),
                         )),
                 ),

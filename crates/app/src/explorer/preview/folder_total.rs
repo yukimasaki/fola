@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::super::AppEvent;
-use super::super::sizes::{Total, TotalWalk, enabled};
+use super::super::sizes::{Total, TotalWalk};
 use super::{PreviewBody, PreviewPane};
 
 /// The size being worked out for the folder on screen, and the walk doing it.
@@ -37,7 +37,7 @@ impl PreviewPane {
     /// The folder's contents arrived: starts working out its size, or with "Calculate folder
     /// sizes" off, looks for one already known.
     pub(super) fn start_folder_total(&mut self, cx: &mut gpui::Context<Self>) {
-        if enabled(cx) {
+        if self.props.compute_sizes {
             self.walk_folder_total(cx);
             return;
         }
@@ -91,7 +91,7 @@ impl PreviewPane {
             generation,
             total: Some(Total::Calculating),
             walk: Some(walk),
-            on_request: !enabled(cx),
+            on_request: !self.props.compute_sizes,
         };
     }
 

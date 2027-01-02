@@ -40,7 +40,7 @@ enum Picture {
     /// A place, in the dark theme's colors or the light one's.
     Place { icon: Icon, dark: bool },
     Tile { icon: Icon, muted: bool },
-    Frosted { icon: Icon, color: bool },
+    Frosted { icon: Icon, color: bool, outline: bool },
 }
 
 impl Picture {
@@ -71,14 +71,25 @@ impl Picture {
                     .filter_map(|stop| stop.split_once('"').map(|(color, _)| color));
                 Some(svg.replace(stops.next()?, top).replace(stops.next()?, bottom))
             }
-            Self::Frosted { icon, color } => frosted_svg(icon).map(|source| {
-                if color {
+            Self::Frosted { icon, color, outline } => frosted_svg(icon).map(|source| {
+                let svg = if color {
                     source.replace("#85bdef", "#49a3ff").replace("#356a9f", "#174bbd")
                         .replace("#f9cb53", "#ffdc45").replace("#db8e19", "#f48200")
                         .replace("#50a69e", "#17d0ae").replace("#226765", "#007950")
                         .replace("#8ec4ec", "#b18ef8").replace("#3974ab", "#693aca")
                         .replace("#90c8ed", "#65d2ff").replace("#4c88ba", "#0472d2")
-                } else { source.to_owned() }
+                } else { source.to_owned() };
+                if !outline {
+                    return svg;
+                }
+                match icon {
+                    Icon::Sidebar => svg.replace("#41627e", "#173650").replace("#426685", "#173650"),
+                    Icon::Workspaces => svg.replace("#305d87", "#173650").replace("#426789", "#203f60"),
+                    Icon::TabsSide | Icon::TabsTop => svg.replace(
+                        if color { "#007950" } else { "#226765" }, "#113e40",
+                    ),
+                    _ => svg,
+                }
             }),
             Self::Place { icon, .. } => place_art::svg(icon, place_art::colors(icon)?),
         }
@@ -121,7 +132,7 @@ pub(crate) fn place(icon: Icon, side: Pixels) -> Option<AnyElement> {
     // Match built-in shortcuts to their tiles, keeping custom and system icons upstream.
     if crate::plugins::glass::tile_art() != 1 {
         if icon == Icon::KfUser {
-            return Some(picture(Picture::Frosted { icon, color: false }, side));
+            return Some(picture(Picture::Frosted { icon, color: false, outline: false }, side));
         }
         if tile_svg(icon).is_some() {
             return tile(icon, side);
@@ -133,7 +144,7 @@ pub(crate) fn place(icon: Icon, side: Pixels) -> Option<AnyElement> {
         return Some(el);
     }
     if crate::plugins::glass::flutto_files() && matches!(icon, Icon::Drive | Icon::NetDrive) {
-        return Some(picture(Picture::Frosted { icon, color: false }, side));
+        return Some(picture(Picture::Frosted { icon, color: false, outline: false }, side));
     }
     place_art::colors(icon)?;
     let dark = theme::is_dark();
@@ -188,7 +199,18 @@ pub(crate) fn control(icon: Icon, side: Pixels) -> Option<AnyElement> {
         return None;
     }
     frosted_svg(icon)?;
-    Some(picture(Picture::Frosted { icon, color: mode == 2 }, side))
+    let color = mode == 2;
+    // Keep a single extra cache entry per size, independent of the particular
+    // window color. The same glyph outside the title retains its original art.
+    let outline = match icon {
+        Icon::Sidebar => theme::title_needs_outline(gpui::rgb(0x41627e), gpui::rgb(0x173650)),
+        Icon::Workspaces => theme::title_needs_outline(gpui::rgb(0x426789), gpui::rgb(0x203f60)),
+        Icon::TabsSide | Icon::TabsTop => theme::title_needs_outline(
+            gpui::rgb(if color { 0x007950 } else { 0x226765 }), gpui::rgb(0x113e40),
+        ),
+        _ => false,
+    };
+    Some(picture(Picture::Frosted { icon, color, outline }, side))
 }
 
 pub(crate) fn tile(icon: Icon, side: Pixels) -> Option<AnyElement> {

@@ -208,6 +208,10 @@ fn id_of(file: &File) -> io::Result<FileId> {
 /// Whether the drive `file` is on keeps a number for an item as long as the item lives, and finds
 /// it by that. FAT's numbers are places on the disk, which another file takes over.
 fn numbers_last(file: &File) -> bool {
+    stable_numbers(file) == Some(true)
+}
+
+fn stable_numbers(file: &File) -> Option<bool> {
     let mut flags = 0;
     // SAFETY: `file` is open, and `flags` outlives the call.
     let asked = unsafe {
@@ -221,7 +225,18 @@ fn numbers_last(file: &File) -> bool {
         )
     };
     let needed = FILE_NAMED_STREAMS | FILE_SUPPORTS_OPEN_BY_FILE_ID;
-    asked.is_ok() && flags & needed == needed
+    asked.ok().map(|_| flags & needed == needed)
+}
+
+/// Query the exact containing directory. A failed query or a redirection
+/// point is not evidence that this directory lacks persistent file IDs.
+pub fn folder_file_ids(folder: &Path) -> Option<bool> {
+    let handle = open_item(folder, FILE_READ_ATTRIBUTES.0, SHARE_ALL).ok()?;
+    let meta = handle.metadata().ok()?;
+    if !meta.is_dir() || meta.file_attributes() & 0x400 != 0 {
+        return None;
+    }
+    stable_numbers(&handle)
 }
 
 /// The number the file system knows the item at `path` by; `None` where there is none that lasts.

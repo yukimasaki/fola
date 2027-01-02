@@ -199,7 +199,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
 
 /// What the Recycle Bin's view is remembered under, among the folders' (`folder_views.rs`): the
 /// name Windows gives the bin, which no folder has (#1042).
-const VIEW_KEY: &str = "shell:RecycleBinFolder";
+pub(crate) const VIEW_KEY: &str = "shell:RecycleBinFolder";
 
 /// The view the Recycle Bin was last left in: Details, or Icons at a size.
 fn remembered_look(cx: &mut App) -> (ViewMode, IconSize) {

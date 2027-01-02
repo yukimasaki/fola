@@ -1075,7 +1075,7 @@ impl Explorer {
             entries.push(MenuEntry::Separator);
             let zip = menu_name(&format!(
                 "{}.zip",
-                zip_stem_for_targets(if preview_items { path.parent() } else { self.current_path() }, targets)
+                zip_stem_for_targets(if preview_items { path.parent() } else { self.operation_parent(targets.iter().map(|(p, _)| p.as_path())) }, targets)
             ));
             entries.push(item(
                 lab_with("compress", t!("menu.compress", name = zip), &zip),
@@ -1319,20 +1319,16 @@ impl Explorer {
     }
 
     /// Whether the menu target `path` is a symlink or junction (from the listing, no I/O).
-    fn target_is_link(&self, path: &std::path::Path) -> bool {
+    pub(in crate::explorer) fn target_is_link(&self, path: &std::path::Path) -> bool {
         if self.search.mode {
             return self
                 .selected_hits()
                 .iter()
                 .any(|(at, hit)| at == path && hit.entry.is_link());
         }
-        let (Some(model), Some(name)) = (self.model.as_ref(), path.file_name()) else {
-            return false;
-        };
-        model
-            .index_of(&name.to_string_lossy())
-            .and_then(|ix| model.entries.get(ix))
-            .is_some_and(arke_core::Entry::is_link)
+        let Some(model) = path.parent().and_then(|dir| self.listed_folder(dir)) else { return false };
+        let Some(name) = path.file_name().and_then(|s| s.to_str()) else { return false };
+        model.index_of(name).is_some_and(|i| model.entries[i].is_link())
     }
 
     /// Right-click on the Details header: as File Explorer, sizing the column clicked or all of

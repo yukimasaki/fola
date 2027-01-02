@@ -13,7 +13,14 @@ static partial class Program
     {
         public string text = "";
         public int target = 0;
+        public bool move = false;
         public bool[] selected = null;
+    }
+
+    // The secondary action returns to the import form with the user's edits.
+    static bool Review(string message)
+    {
+        return Prompt("review", T("profile.import_items"), message) != null;
     }
 
     [DllImport("user32.dll")]
@@ -65,8 +72,8 @@ static partial class Program
                     kind, title, message, value, choices, masking, appearance,
                     owner = owner.ToInt64(), pid,
                     language = Environment.GetEnvironmentVariable("FLUTTO_PROFILE_LANG") ?? "en",
-                    ok = T(kind == "import" ? "profile.import" : kind == "export" ? "profile.export" : "profile.ok"),
-                    cancel = T("profile.cancel"), add = T("profile.add")
+                    ok = T(kind == "import" || kind == "review" ? "profile.import" : kind == "export" ? "profile.export" : "profile.ok"),
+                    cancel = T(kind == "review" ? "profile.revise" : "profile.cancel"), add = T("profile.add")
                 }));
                 send.Flush();
                 // Keep stdin open while the helper is alive. EOF dismisses an

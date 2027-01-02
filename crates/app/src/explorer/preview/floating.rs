@@ -5,6 +5,8 @@
 //! Promote a hover to an owned, modeless window only on an explicit pin or drag.
 //! Keep one PreviewPane, one decoder and the original Explorer event subscription.
 use super::{Explorer, PreviewPane};
+use rust_i18n::t;
+use crate::theme;
 use gpui::{
     AppContext, Bounds, Context, Render, WeakEntity, Window, WindowBounds, WindowOptions, div,
     prelude::*, px, size,
@@ -26,6 +28,28 @@ pub(super) fn toggle_maximized(window:&Window){
     }
 }
 
+pub(in crate::explorer) struct Pin {
+    pub(super) pane: gpui::Entity<PreviewPane>,
+    pub(super) look: super::QuickLook,
+    _subscription: gpui::Subscription,
+}
+
+// Share the budget across tabs and split views without retaining closed tabs.
+struct Slot {
+    parent: gpui::WindowId,
+    pane: WeakEntity<PreviewPane>,
+    life: WeakEntity<()>,
+    window: gpui::WindowHandle<Floating>,
+}
+
+#[derive(Default)]
+struct Slots(Vec<Slot>);
+impl gpui::Global for Slots {}
+
+pub(super) fn parent_of(pane: gpui::EntityId, cx: &gpui::App) -> Option<gpui::WindowId> {
+    cx.try_global::<Slots>()?.0.iter().find(|s| s.pane.entity_id() == pane).map(|s| s.parent)
+}
+
 struct Floating {
     keys: gpui::FocusHandle,
     pane: WeakEntity<PreviewPane>,
@@ -35,6 +59,59 @@ struct Floating {
 }
 
 impl Explorer {
+    pub(super) fn can_pin(&mut self, window: &Window, path: &std::path::Path, cx: &mut Context<Self>) -> bool {
+        let parent = window.window_handle().window_id();
+        let limit = pin_limit(cx);
+        cx.default_global::<Slots>().0.retain(|s| s.life.upgrade().is_some());
+        let mut count = 0;
+        for slot in &cx.global::<Slots>().0 {
+            if slot.parent != parent { continue; }
+            if let Some(pane) = slot.pane.upgrade()
+                && pane.read(cx).preview.as_ref().is_some_and(|p| arke_core::path::same(&p.path, path))
+            {
+                let handle = slot.window;
+                cx.defer(move |cx| {
+                    let _ = handle.update(cx, |_, w, _| w.activate_window());
+                });
+                return false;
+            }
+            count += 1;
+        }
+        if count >= limit {
+            self.preview.update(cx, |pane, cx| {
+                let timer = cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(std::time::Duration::from_secs(3)).await;
+                    let _ = this.update(cx, |pane, cx| {
+                        pane.pin_notice = None;
+                        cx.notify();
+                    });
+                });
+                pane.pin_notice = Some((pane.previewer.generation, timer));
+                cx.notify();
+            });
+            cx.notify();
+            return false;
+        }
+        true
+    }
+
+    fn detach_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut look = std::mem::take(&mut self.quick_look);
+        let (next, subscription) = look.side_folder.take().unwrap_or_else(|| {
+            let next = cx.new(|cx| PreviewPane::new(self.services.clone(), self.events_tx.clone(), cx));
+            let sub = cx.subscribe_in(&next, window, Self::on_preview_event);
+            (next, std::mem::replace(&mut self.preview_subscription, sub))
+        });
+        let pane = std::mem::replace(&mut self.preview, next);
+        if let Some((ix, _, at)) = &look.hover.visible {
+            self.quick_look.hover.dismissed = Some((*ix, *at, cx.background_executor().now()
+                + std::time::Duration::from_millis(150)));
+        }
+        self.pins.push(Pin { pane, look, _subscription: subscription });
+        self.after_quick_look(cx);
+        cx.notify();
+    }
+
     pub(super) fn float_preview(
         &mut self,
         window: &mut Window,
@@ -79,6 +156,8 @@ impl Explorer {
         };
         // SAFETY: parent belongs to this live GPUI window, at is writable.
         let positioned = unsafe { ClientToScreen(parent.raw() as HWND, &mut at) != 0 };
+        let id = pane.entity_id();
+        let life = token.downgrade();
         let result = cx.open_window(options, move |w, cx| {
             if let Some(child) = crate::shell::window_ref(w) {
                 let hwnd = child.raw() as HWND;
@@ -122,7 +201,7 @@ impl Explorer {
                 let life = token.downgrade();
                 w.on_window_should_close(cx, move |_, cx| {
                     if life.upgrade().is_some() {
-                        let _ = weak.update(cx, |e, cx| e.close_quick_look(cx));
+                        let _ = weak.update(cx, |e, cx| e.with_preview(id, cx, Explorer::close_quick_look));
                     }
                     true
                 });
@@ -138,20 +217,27 @@ impl Explorer {
             })
         });
         match result {
-            Ok(handle) => cx.defer(move |cx| {
-                let _ = handle.update(cx, |this, w, cx| {
-                    if this.token.upgrade().is_none() {
-                        return;
-                    }
-                    this.resize(w, cx);
-                    if let Some((edge, start)) = drag {
-                        start_drag(w, edge, start - card.origin, cx);
-                    }
+            Ok(handle) => {
+                cx.default_global::<Slots>().0.push(Slot {
+                    parent: window.window_handle().window_id(), pane: self.preview.downgrade(), life, window: handle,
                 });
-            }),
+                self.detach_preview(window, cx);
+                cx.defer(move |cx| {
+                    let _ = handle.update(cx, |this, w, cx| {
+                        if this.token.upgrade().is_none() {
+                            return;
+                        }
+                        this.resize(w, cx);
+                        if let Some((edge, start)) = drag {
+                            start_drag(w, edge, start - card.origin, cx);
+                        }
+                    });
+                });
+            }
             Err(err) => {
                 log::warn!("Floating preview: {err}");
                 self.quick_look.hover.floating = None;
+                self.quick_look.hover.pinned = None;
                 self.push_preview_props(cx);
             }
         }
@@ -265,14 +351,14 @@ impl Floating {
         if size.width < px(1.) || size.height < px(1.) || self.token.upgrade().is_none() {
             return;
         }
-        let _ = self.owner.update(cx, |e, cx| {
+        let _ = self.owner.update(cx, |e, cx| e.with_preview(self.pane.entity_id(), cx, |e, cx| {
             if let Some((_, current)) = &mut e.quick_look.hover.floating
                 && *current != size
             {
                 *current = size;
                 e.push_preview_props(cx);
             }
-        });
+        }));
     }
 }
 
@@ -308,7 +394,7 @@ impl Render for Floating {
                 }
                 if crate::explorer::Explorer::is_close_preview_key(&e.keystroke) {
                     cx.stop_propagation();
-                    let _ = this.owner.update(cx, |owner, cx| owner.close_quick_look(cx));
+                    let _ = this.owner.update(cx, |owner, cx| owner.with_preview(this.pane.entity_id(), cx, Explorer::close_quick_look));
                     return;
                 }
                 if e.keystroke.modifiers != gpui::Modifiers::none() {
@@ -320,7 +406,11 @@ impl Render for Floating {
                 }
                 let _ = this
                     .owner
-                    .update(cx, |owner, cx| match e.keystroke.key.as_str() {
+                    .update(cx, |owner, cx| owner.with_preview(this.pane.entity_id(), cx, |owner, cx| match e.keystroke.key.as_str() {
+                        "delete" if !e.is_held => {
+                            let path = owner.preview.read(cx).shown().map(|p|p.path.clone());
+                            if let Some(path) = path { owner.preview.update(cx, |_,cx| cx.emit(super::PreviewEvent::RecycleShown(path))); }
+                        }
                         "escape" => owner.close_quick_look(cx),
                         "left" | "right" => {
                             let next=e.keystroke.key=="right";
@@ -332,7 +422,78 @@ impl Render for Floating {
                             if !owner.preview.update(cx,|p,cx|p.toggle_animation(cx)){owner.video_toggle_play(cx);}
                         }
                         _ => {}
-                    });
+                    }));
             }))
+    }
+}
+
+fn pin_limit(_cx:&gpui::App)->usize{
+    #[cfg(feature="labs")]
+    { usize::from(crate::labs::tabs::pin_limit(_cx)) }
+    #[cfg(not(feature="labs"))]
+    { 4 }
+}
+impl Explorer {
+    pub(in crate::explorer) fn pin_status(&mut self,w:&Window,cx:&mut Context<Self>)->Option<gpui::AnyElement>{
+        let parent=w.window_handle().window_id();
+        let pins:Vec<_>=cx.try_global::<Slots>()?.0.iter()
+            .filter(|s|s.parent==parent && s.life.upgrade().is_some())
+            .filter_map(|s|{
+                let pane=s.pane.upgrade()?;
+                let path=&pane.read(cx).preview.as_ref()?.path;
+                Some((s.window,s.pane.clone(),path.clone()))
+            }).collect();
+        if pins.is_empty(){self.pins_open=false;return None;}
+        let count=format!("{} / {}",pins.len(),pin_limit(cx));
+        let popup=self.pins_open.then(||{
+            let mut panel=div().id("pin-popup").occlude().flex().flex_col().p(theme::s_4())
+                .w(theme::scaled_px(272.)).rounded(theme::r_8()).shadow(theme::elev_menu())
+                .bg(gpui::Rgba{a:1.,..theme::overlay()}).text_color(theme::text()).text_size(theme::fs_14())
+                .on_mouse_down_out(cx.listener(|this,_,_,cx|{this.pins_open=false;cx.notify();}));
+            for (i,(handle,_,path)) in pins.iter().enumerate(){
+                let handle=*handle;
+                let title=path.display().to_string();
+                panel=panel.child(div().id(("pin-select",i)).p(theme::s_6()).truncate().cursor_pointer()
+                    .hover(|d|d.bg(theme::wash_strong())).tooltip(crate::workspace::tooltip(title))
+                    .child(path.file_name().unwrap_or_default().to_string_lossy().into_owned())
+                    .on_click(cx.listener(move |this,_,_,cx|{
+                        this.pins_open=false;
+                        cx.defer(move |cx|{let _=handle.update(cx,|_,w,_|w.activate_window());});
+                        cx.notify();
+                    })));
+            }
+            for close in [false,true] {
+                let pins=pins.clone();
+                panel=panel.child(div().id(if close {"close-pins"}else{"pause-pins"}).p(theme::s_6())
+                    .cursor_pointer().hover(|d|d.bg(theme::wash_strong()))
+                    .child(if close {t!("preview.close_pins")}else{t!("preview.pause_pins")}.into_owned())
+                    .on_click(cx.listener(move |this,_,_,cx|{
+                        this.pins_open=false;
+                        let pins=pins.clone();
+                        cx.defer(move |cx|{
+                            for (handle,pane,_) in pins {
+                                if close {
+                                    let _=handle.update(cx,|f,_,cx|{
+                                        let _=f.owner.update(cx,|owner,cx|owner.with_preview(pane.entity_id(),cx,Explorer::close_quick_look));
+                                    });
+                                }else{
+                                    let _=pane.update(cx,|v,cx|v.pause_from_list(cx));
+                                }
+                            }
+                            cx.refresh_windows();
+                        });
+                        cx.notify();
+                    })));
+            }
+            div().absolute().bottom(theme::s_24()).right_0().child(gpui::deferred(
+                gpui::anchored().anchor(gpui::Anchor::BottomRight).snap_to_window_with_margin(theme::s_8()).child(panel)
+            ).with_priority(3))
+        });
+        Some(div().relative().flex_none().children(popup)
+            .child(div().id("pin-count").flex().gap(theme::s_4()).items_center().cursor_pointer()
+                .tooltip(crate::workspace::tooltip(t!("preview.pins")))
+                .child(gpui::svg().path(crate::assets::Icon::Pin.path()).size(theme::s_16()).text_color(theme::signal()))
+                .child(count).on_click(cx.listener(|this,_,_,cx|{this.pins_open=!this.pins_open;cx.notify();})))
+            .into_any_element())
     }
 }

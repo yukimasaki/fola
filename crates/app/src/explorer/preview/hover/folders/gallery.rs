@@ -74,6 +74,14 @@ impl Pages {
     pub(in crate::explorer::preview) fn count(&self) -> (usize, usize) {
         (if self.video { self.shown } else { self.pos }, self.order.len())
     }
+    pub(in crate::explorer::preview) fn remove_current(&mut self) -> Option<(PathBuf,Entry)> {
+        self.order.remove(self.shown);
+        self.warm = None;
+        self.thumb = None;
+        self.shown = self.shown.min(self.order.len().checked_sub(1)?);
+        self.pos = self.shown;
+        Some(self.current())
+    }
     fn preload(&mut self, fs: Arc<dyn arke_core::Fs>, cx: &mut Context<Explorer>) {
         if self.video { return; } // Never open adjacent videos for prefetch.
         self.warm = None;
@@ -449,11 +457,12 @@ impl Explorer {
             p.frame = self.preview.read(cx).card_bounds.get();
         }
         p.pos = next;
+        let pane = self.preview.entity_id();
         h.turning = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(std::time::Duration::from_millis(48))
                 .await;
-            let _ = this.update(cx, |this, cx| {
+            let _ = this.update(cx, |this, cx| this.with_preview(pane, cx, |this, cx| {
                 let Some(p) = this.quick_look.hover.pages.as_mut() else {
                     return;
                 };
@@ -473,11 +482,12 @@ impl Explorer {
                         .scroll_to_item(i / cols, gpui::ScrollStrategy::Nearest);
                 }
                 if this.hover_pinned() {
+                    this.preview.update(cx, |p, cx| p.show(target.0.clone(), target.1.clone(), cx));
                     this.quick_look.hover.pinned = Some(target);
                 }
                 this.push_preview_props(cx);
                 cx.notify();
-            });
+            }));
         }));
         true
     }

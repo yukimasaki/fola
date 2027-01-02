@@ -160,6 +160,7 @@ pub struct TextInput {
     focus_handle: FocusHandle,
     content: SharedString,
     placeholder: SharedString,
+    strong_placeholder: bool,
     selected_range: Range<usize>,
     selection_reversed: bool,
     marked_range: Option<Range<usize>>,
@@ -317,6 +318,7 @@ impl TextInput {
             focus_handle: cx.focus_handle(),
             content: SharedString::default(),
             placeholder: placeholder.into(),
+            strong_placeholder: false,
             selected_range: 0..0,
             selection_reversed: false,
             marked_range: None,
@@ -493,6 +495,17 @@ impl TextInput {
     #[cfg(any(test, feature = "test-support"))]
     pub const fn bounds_for_test(&self) -> Option<Bounds<Pixels>> {
         self.last_bounds
+    }
+
+    /// Whether the hint uses secondary ink on a colored surface.
+    pub fn strong_placeholder(&self) -> bool {
+        self.strong_placeholder
+    }
+
+    /// Increase hint contrast without changing the text or its selection.
+    pub fn set_strong_placeholder(&mut self, strong: bool, cx: &mut Context<Self>) {
+        self.strong_placeholder = strong;
+        cx.notify();
     }
 
     /// Replaces the text shown while the box is empty.
@@ -2122,10 +2135,12 @@ impl Element for TextElement {
         let style = window.text_style();
 
         let display_text = input.drawn_text();
-        let text_color = if input.content.is_empty() {
-            theme::placeholder()
-        } else {
+        let text_color = if !input.content.is_empty() {
             style.color
+        } else if input.strong_placeholder {
+            theme::text_muted().into()
+        } else {
+            theme::placeholder()
         };
 
         let run = TextRun {

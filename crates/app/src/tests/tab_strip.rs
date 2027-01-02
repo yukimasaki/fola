@@ -217,6 +217,39 @@ fn multi_row_limits_height_and_reveals_active_tab(cx: &mut TestAppContext) {
 
 #[cfg(feature = "labs")]
 #[gpui::test]
+fn window_color_lab_is_independent_of_tab_design(cx: &mut TestAppContext) {
+    use crate::labs::tabs;
+    let (_ws, cx) = strip_with_tabs(cx, 4, 4, 1400.);
+    cx.simulate_resize(gpui::size(px(1400.), px(1200.)));
+    cx.dispatch_action(crate::workspace::OpenSettings);
+    settle(cx);
+    settings_category(cx, &t!("labs.page"));
+    settle(cx);
+    let before = serde_json::to_value(settings(cx)).unwrap();
+    click_drawn_with(cx, "lab-window-color", Modifiers::none());
+    settle(cx);
+    cx.update(|_, cx| {
+        assert_eq!(tabs::current(cx).window.percent, 40);
+        assert!(tabs::current(cx).window.enabled);
+    });
+    for id in ["lab-window-active", "lab-window-ratio"] {
+        let bar = bounds(cx, id);
+        cx.simulate_click(bar.center(), Modifiers::none());
+        settle(cx);
+    }
+    cx.update(|_, cx| {
+        let s = tabs::current(cx);
+        assert_eq!((s.window.opacity, s.window.percent), (Some(50), 50));
+        assert!(!s.enabled);
+    });
+    click_drawn_with(cx, "lab-window-reset", Modifiers::none());
+    settle(cx);
+    cx.update(|_, cx| assert_eq!(tabs::current(cx).window, tabs::WindowTint::default()));
+    assert_eq!(serde_json::to_value(settings(cx)).unwrap(), before);
+}
+
+#[cfg(feature = "labs")]
+#[gpui::test]
 fn tab_lab_controls_preview_without_changing_shared_settings(cx: &mut TestAppContext) {
     use crate::labs::tabs;
     let (_ws, cx) = strip_with_tabs(cx, 4, 4, 1400.);
@@ -234,19 +267,24 @@ fn tab_lab_controls_preview_without_changing_shared_settings(cx: &mut TestAppCon
     settle(cx);
     let bar = bounds(cx,"lab-tabs-active");
     // The knob travels between points 9 px inside either end of this control.
-    let x = bar.left() + px(9.) + (bar.size.width - px(18.)) * 0.95;
-    cx.simulate_click(gpui::point(x,bar.center().y),Modifiers::none());
-    settle(cx);
-    cx.update(|_, cx| assert_eq!(tabs::active(cx).unwrap().tone().active, 95));
+    let at = |fraction| {
+        let x = bar.left() + px(9.) + (bar.size.width - px(18.)) * fraction;
+        gpui::point(x, bar.center().y)
+    };
+    for (fraction, expected) in [(0., 0), (0.25, 100), (0.5, 200), (0.75, 300), (1., 400)] {
+        cx.simulate_click(at(fraction), Modifiers::none());
+        settle(cx);
+        cx.update(|_, cx| assert_eq!(tabs::active(cx).unwrap().tone().active, expected));
+    }
     click_drawn_with(cx, "lab-save-a", Modifiers::none());
     settle(cx);
-    cx.simulate_click(bar.center(), Modifiers::none());
+    cx.simulate_click(at(0.125), Modifiers::none());
     settle(cx);
     click_drawn_with(cx, "lab-save-b", Modifiers::none());
     settle(cx);
     cx.update(|_, cx| {
         let state = tabs::current(cx);
-        assert_eq!(state.slots[0].unwrap().tone().active, 95);
+        assert_eq!(state.slots[0].unwrap().tone().active, 400);
         assert_eq!(state.slots[1].unwrap().tone().active, 50);
     });
     let tab = bounds(cx, "tab-0");
@@ -259,6 +297,9 @@ fn tab_lab_controls_preview_without_changing_shared_settings(cx: &mut TestAppCon
         assert_eq!(d.tone().shadow, 0);
     });
     assert_eq!(bounds(cx, "tab-0"), tab);
+    cx.simulate_click(at(0.75), Modifiers::none());
+    settle(cx);
+    cx.update(|_, cx| assert_eq!(tabs::active(cx).unwrap().tone().active, 300));
     click_drawn_with(cx, "lab-save-c", Modifiers::none());
     settle(cx);
     click_drawn_with(cx, "lab-tab-glass", Modifiers::none());
@@ -273,14 +314,14 @@ fn tab_lab_controls_preview_without_changing_shared_settings(cx: &mut TestAppCon
     cx.update(|_, cx| {
         let text = cx.read_from_clipboard().unwrap().text().unwrap();
         let copy: tabs::Design = serde_json::from_str(&text).unwrap();
-        assert_eq!(copy.tone().active, 95);
+        assert_eq!(copy.tone().active, 400);
     });
     assert_eq!(serde_json::to_value(settings(cx)).unwrap(),original);
     click_drawn_with(cx,"lab-tabs",Modifiers::none());
     settle(cx);
     cx.update(|_,cx| {
         assert!(tabs::active(cx).is_none());
-        assert_eq!(tabs::current(cx).draft.tone().active, 95);
+        assert_eq!(tabs::current(cx).draft.tone().active, 400);
     });
     click_drawn_with(cx, "lab-tabs", Modifiers::none());
     settle(cx);
@@ -289,7 +330,7 @@ fn tab_lab_controls_preview_without_changing_shared_settings(cx: &mut TestAppCon
     cx.update(|_, cx| {
         assert!(tabs::active(cx).is_none());
         assert_eq!(tabs::current(cx).draft, tabs::Design::default());
-        assert_eq!(tabs::current(cx).slots[0].unwrap().tone().active, 95);
+        assert_eq!(tabs::current(cx).slots[0].unwrap().tone().active, 400);
     });
 }
 

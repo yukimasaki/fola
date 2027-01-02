@@ -956,3 +956,32 @@ fn delete_of_the_only_item_closes_quick_look(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("delete");
     wait_until(cx, &view, "Quick Look closed", |v| !v.quick_look.open);
 }
+
+#[gpui::test]
+#[cfg_attr(not(windows), ignore = "Windows paths")]
+fn delete_in_quick_look_keeps_other_selected_files(cx: &mut TestAppContext) {
+    let (view, cx) = look_in(cx, &["a.txt", "b.txt", "c.txt"], "down shift-down space");
+    assert_eq!(view.update(cx, |v, _| v.selection.len()), 2);
+    cx.simulate_keystrokes("delete");
+    wait_until(cx, &view, "only b deleted", |v| {
+        v.view().is_some_and(|items|items.len()==2 && items[0].name.as_ref()=="a.txt"
+            && items[1].name.as_ref()=="c.txt")
+    });
+}
+
+#[gpui::test]
+#[cfg_attr(not(windows), ignore = "Windows paths")]
+fn purge_in_quick_look_confirms_only_the_shown_item(cx: &mut TestAppContext) {
+    let (view, cx) = look_in(cx, &["a.txt", "b.txt", "c.txt"], "down shift-down space");
+    cx.simulate_keystrokes("shift-delete");
+    cx.run_until_parked();
+    assert!(view.update(cx, |v, _| v.confirm_title().is_some()));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(view.update(cx, |v,_| v.quick_look.open && v.selection.len()==2 && v.view().unwrap().len()==3));
+    cx.simulate_keystrokes("shift-delete y");
+    wait_until(cx, &view, "only b deleted", |v| {
+        v.view().is_some_and(|items|items.len()==2 && items[0].name.as_ref()=="a.txt"
+            && items[1].name.as_ref()=="c.txt")
+    });
+}

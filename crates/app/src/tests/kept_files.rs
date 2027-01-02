@@ -181,3 +181,183 @@ fn settings_held_at_the_start_are_used_later_and_never_lost(cx: &mut TestAppCont
     });
     assert!(holds(&path, r"C:\\mine"));
 }
+
+#[gpui::test]
+fn independent_folder_saves_and_rapid_edits(cx: &mut TestAppContext) {
+    use crate::folder_options::FolderOptions;
+    cx.executor().allow_parking();
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("settings.json");
+    let vp = tmp.path().join("folder_views.json");
+    let initial = r#"{"version":4,"show_extensions":true,"remember_folder_views":false}"#;
+    std::fs::write(&path, initial).unwrap();
+    let entity =
+        cx.update(|cx| SettingsStore::init_profile(Some(path.clone()), Some(vp.clone()), cx));
+    run_until(cx, "paired reads", |cx| entity.read(cx).loaded);
+    entity.update(cx, |store, cx| {
+        for i in 0..101 {
+            store.update(
+                |s| {
+                    s.set_folder_options(
+                        r"c:\a".into(),
+                        FolderOptions {
+                            extensions: Some(i % 2 == 0),
+                            descendants: true,
+                            ..Default::default()
+                        },
+                    )
+                },
+                cx,
+            );
+        }
+    });
+    run_until(cx, "last choice written", |_| holds(&vp, "extensions"));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), initial);
+    assert_eq!(
+        crate::folder_views::peek_file(&vp)
+            .options
+            .get(r"c:\a")
+            .extensions,
+        Some(true)
+    );
+    let saved = std::fs::metadata(&vp).unwrap().modified().unwrap();
+    entity.update(cx, |store, cx| {
+        store.update(|s| s.show_extensions = false, cx)
+    });
+    run_until(cx, "global saved", |_| {
+        holds(&path, r#""show_extensions": false"#)
+    });
+    assert_eq!(saved, std::fs::metadata(&vp).unwrap().modified().unwrap());
+    assert!(!holds(&path, "folder_options"));
+    cx.update(|cx| FolderViewStore::global(cx).update(cx, |store, cx| store.clear(cx)));
+    entity.update(cx, |store, cx| {
+        store.update(
+            |s| {
+                s.set_folder_options(
+                    r"c:\b".into(),
+                    FolderOptions {
+                        markers: Some(0),
+                        ..Default::default()
+                    },
+                )
+            },
+            cx,
+        )
+    });
+    cx.quit();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !holds(&vp, "markers") {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let rules = crate::folder_views::peek_file(&vp).options;
+    assert_eq!(rules.iter().count(), 2);
+    assert_eq!(rules.get(r"c:\b").markers, Some(0));
+}
+
+#[gpui::test]
+fn damaged_reference_preserves_all_30000_entries_on_change_and_quit(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("folder_views.json");
+    let global = dir.path().join("settings.json");
+    let names: Vec<_> = (0..30000).map(|i| format!("dir{i}")).collect();
+    let mut ids = vec![0; names.len()];
+    ids[214] = 1;
+    let input = serde_json::to_vec(&serde_json::json!({
+        "version":1, "folders":[], "options":{
+            "format":2, "fields":["tree"], "rules":[[1]],
+            "groups":[["\\\\offline\\share\\", names, ids]]
+        }
+    }))
+    .unwrap();
+    std::fs::write(&file, &input).unwrap();
+    std::fs::write(&global, r#"{"version":4,"show_extensions":false}"#).unwrap();
+    let settings =
+        cx.update(|cx| SettingsStore::init_profile(Some(global.clone()), Some(file.clone()), cx));
+    run_until(cx, "read", |cx| settings.read(cx).loaded);
+    settings.update(cx, |store, cx| {
+        assert!(store.save_notices.message().is_some());
+        assert!(!store.import_blocked(), "a protected views file is independent");
+        store.save_notices.dismiss();
+        store.update(|s| s.show_extensions = true, cx);
+    });
+    cx.update(|cx| {
+        FolderViewStore::global(cx).update(cx, |s, cx| s.clear(cx));
+        json_store::save_all(cx);
+    });
+    run_until(cx, "independent settings save", |_| {
+        holds(&global, r#""show_extensions": true"#)
+    });
+    cx.quit();
+    assert_eq!(std::fs::read(&file).unwrap(), input);
+}
+
+#[gpui::test]
+fn interrupted_migration_never_drops_source_on_later_save(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("settings.json");
+    let vp = tmp.path().join("folder_views.json");
+    let source = br#"{"version":4,"folder_options":{"C:\\Old":{"hidden":true}}}"#;
+    let dest = br#"{"version":9,"folders":[],"future":true}"#;
+    std::fs::write(&path, source).unwrap();
+    std::fs::write(&vp, dest).unwrap();
+    let settings =
+        cx.update(|cx| SettingsStore::init_profile(Some(path.clone()), Some(vp.clone()), cx));
+    run_until(cx, "merge for display", |cx| settings.read(cx).loaded);
+    settings.update(cx, |s, cx| {
+        assert!(s.save_notices.message().is_some());
+        assert_eq!(s.settings.local_options(r"c:\old").hidden, Some(true));
+        s.update(|st| st.show_extensions = !st.show_extensions, cx);
+    });
+    cx.update(|cx| FolderViewStore::global(cx).update(cx, |s, cx| s.clear(cx)));
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.run_until_parked();
+    cx.quit();
+    assert_eq!(std::fs::read(path).unwrap(), source);
+    assert_eq!(std::fs::read(vp).unwrap(), dest);
+}
+
+#[gpui::test]
+fn folder_write_failure_clears_after_successful_retry(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().unwrap();
+    let vp = dir.path().join("folder_views.json");
+    let path = dir.path().join("settings.json");
+    std::fs::write(&path, r#"{"version":4}"#).unwrap();
+    std::fs::write(&vp, r#"{"version":1,"folders":[]}"#).unwrap();
+    let settings = cx.update(|cx| SettingsStore::init_profile(Some(path), Some(vp.clone()), cx));
+    run_until(cx, "read", |cx| settings.read(cx).loaded);
+    let lock = hold(&vp);
+    cx.update(|cx| FolderViewStore::global(cx).update(cx, |s, cx| s.clear(cx)));
+    run_until(cx, "save error", |cx| {
+        settings.read(cx).save_notices.message().is_some()
+    });
+    drop(lock);
+    cx.update(json_store::save_all);
+    run_until(cx, "retry", |cx| {
+        settings.read(cx).save_notices.message().is_none()
+    });
+    assert!(!json_store::take_failed_exit(&vp));
+}
+
+#[gpui::test]
+fn headless_profile_keeps_both_failure_flags_until_shown(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().unwrap();
+    let settings = dir.path().join("settings.json");
+    let views = dir.path().join("folder_views.json");
+    for p in [&settings, &views] {
+        json_store::mark_failed_exit(p);
+    }
+    let store = cx.update(|cx| SettingsStore::init_profile(
+        Some(settings.clone()), Some(views.clone()), cx,
+    ));
+    run_until(cx, "headless load", |cx| store.read(cx).loaded);
+    assert!(store.read_with(cx, |s, _| s.save_notices.awaiting_display()));
+    cx.quit();
+    for p in [&settings, &views] {
+        assert!(json_store::has_failed_exit(p));
+    }
+}

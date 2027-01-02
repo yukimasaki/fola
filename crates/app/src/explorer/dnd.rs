@@ -3464,25 +3464,10 @@ impl Explorer {
     /// Paths dragged when starting from item `ix`: the whole selection if it's selected, else just
     /// that item.
     pub(crate) fn drag_paths(&self, ix: usize) -> Vec<PathBuf> {
-        if self.search.mode {
-            return self
-                .search_drag_items(ix)
-                .into_iter()
-                .map(|(p, _)| p)
-                .collect();
-        }
-        let selected = self
-            .view()
-            .and_then(|v| v.get(ix).map(|e| self.selection.contains(&e.name)))
-            .unwrap_or(false);
-        if selected {
-            self.selected_targets()
-                .into_iter()
-                .map(|(p, _)| p)
-                .collect()
-        } else {
-            self.path_at(ix).map(|(p, _)| p).into_iter().collect()
-        }
+        self.drag_items(ix)
+            .into_iter()
+            .map(|(path, _)| path)
+            .collect()
     }
 
     /// What to build the drag image from for item `ix`, the one under the cursor.
@@ -3595,7 +3580,7 @@ impl Explorer {
         if !useful_drop(&sources, &dest) && (is_move || !already_in(&sources, &dest)) {
             return;
         }
-        self.run_transfer_with(sources, dest, is_move, Writable::default(), tabs, cx);
+        self.run_transfer_with(sources, dest, is_move, Writable::default(), tabs, None, cx);
     }
 }
 

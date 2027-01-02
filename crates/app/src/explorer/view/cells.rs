@@ -47,12 +47,15 @@ pub(crate) fn shown_name(entry: &Entry, show_ext: bool) -> SharedString {
         leaf => leaf,
     };
     let show_ext = show_ext && !arke_core::filetype::never_shows_extension(entry);
-    if show_ext || entry.is_dir_like() {
-        return SharedString::from(name.to_owned());
-    }
-    match name.rfind('.') {
-        Some(dot) if dot > 0 => SharedString::from(name[..dot].to_owned()),
-        _ => SharedString::from(name.to_owned()),
+    let name = match name.rfind('.') {
+        Some(dot) if !show_ext && !entry.is_dir_like() && dot > 0 => &name[..dot],
+        _ => name,
+    };
+    // Measuring a large popup visits the whole listing. Share unmodified names.
+    if name.len() == entry.name.len() {
+        SharedString::from(entry.name.clone())
+    } else {
+        SharedString::from(name.to_owned())
     }
 }
 
@@ -382,6 +385,9 @@ pub(crate) fn entry_visual(
     scale: f32,
 ) -> AnyElement {
     let visual = match image {
+        // Folder inserts are transparent layers, including the empty one.
+        // Draw the same back and front as in the main view.
+        Some(own) if own.folder_insert => folder_with_pictures(own.image, icon_size),
         Some(own) if own.own_icon => file_icon(own.image, image_size),
         Some(own) => own_visual(own.image, image_size, icon_size, scale),
         None => entry_icon(entry, icon_size),

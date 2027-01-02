@@ -760,6 +760,7 @@ pub(crate) struct FolderSizes {
     sizes: Arc<HashMap<Arc<str>, u64>>,
     /// Handed to the worker, not computed yet
     pending: HashSet<Arc<str>>,
+    changed_while_pending: HashSet<Arc<str>>,
     /// Not handed to the worker yet: off screen, not selected, not sorting by size
     waiting: HashMap<Arc<str>, Option<SystemTime>>,
     /// The worker's queue for `dir`
@@ -784,7 +785,7 @@ pub(crate) struct FolderSizes {
 
 /// Subfolders for one tab's worker thread to compute, in order. The thread runs while there is
 /// work and quits when the queue is empty; adding more starts it again.
-struct SizeQueue {
+pub(crate) struct SizeQueue {
     remote: bool,
     dir: PathBuf,
     /// Take sizes another tab computed meanwhile (not after F5)
@@ -816,7 +817,7 @@ struct SizeWorker {
 impl SizeWorker {
     fn send(&self, name: Arc<str>, bytes: Option<u64>) {
         let _ = self.tx.send(AppEvent::FolderSize {
-            dir: self.queue.dir.clone(),
+            queue: Arc::downgrade(&self.queue),
             name,
             bytes,
         });
@@ -972,12 +973,51 @@ impl FolderSizes {
         self.stale = true;
     }
 
+    /// The parent row still contributes to its own parent's total. Only rows
+    /// *immediately inside* disabled nodes lose their per-row size requests.
+    pub(super) fn update_branches(&mut self, disabled: &HashSet<Arc<str>>) {
+        self.tree_checked = None;
+        if disabled.is_empty() || self.seen.is_empty() {
+            return;
+        }
+        let removed = |name: &str| arke_core::tree::parent(name).is_some_and(|p| disabled.contains(p));
+        if let Some(queue) = &self.queue {
+            queue.todo.lock().0.retain(|(name, _)| {
+                if !removed(name) {
+                    return true;
+                }
+                self.pending.remove(name);
+                self.changed_while_pending.remove(name);
+                false
+            });
+        }
+        let mut changed = false;
+        self.seen.retain(|name, _| {
+            if !removed(name) {
+                return true;
+            }
+            self.waiting.remove(name);
+            if self.pending.contains(name) {
+                self.changed_while_pending.insert(Arc::clone(name));
+            }
+            if self.sizes.contains_key(name) {
+                Arc::make_mut(&mut self.sizes).remove(name);
+                changed = true;
+            }
+            false
+        });
+        if changed {
+            self.rev += 1;
+        }
+    }
+
     /// Drop everything (folder changed or setting turned off).
-    fn clear(&mut self) {
+    pub(super) fn clear(&mut self) {
         self.stop();
         self.dir = None;
         self.stale = false;
         self.pending.clear();
+        self.changed_while_pending.clear();
         self.waiting.clear();
         self.seen.clear();
         self.tree_checked = None;
@@ -1045,12 +1085,6 @@ pub(crate) enum FolderSize {
     Computing,
 }
 
-/// The "Calculate folder sizes" setting.
-pub(super) fn enabled(cx: &App) -> bool {
-    cx.try_global::<crate::settings::GlobalSettings>()
-        .is_some_and(|g| g.0.read(cx).settings.folder_sizes)
-}
-
 /// Subfolder names with their modified times, as listed.
 type Subfolders = Vec<(Arc<str>, Option<SystemTime>)>;
 
@@ -1058,7 +1092,7 @@ impl Explorer {
     /// Before each render: once the current folder is listed, look up what is known and hand
     /// what isn't to the worker (the ones on screen, selected, or all when sorting by size).
     pub(super) fn sync_folder_sizes(&mut self, cx: &mut Context<Self>) {
-        let calculate = enabled(cx);
+        let calculate = self.display.compute_sizes || self.tree_needs_sizes();
         if calculate != self.folder_sizes.shared.is_some() {
             self.folder_sizes.shared = calculate.then(|| shared(cx));
         }
@@ -1106,12 +1140,16 @@ impl Explorer {
         }) else {
             return;
         };
-        let dirs: Subfolders = model
-            .entries
-            .iter()
-            .filter(|e| e.kind == EntryKind::Dir)
-            .map(|e| (Arc::clone(&e.name), e.modified))
-            .collect();
+        let dirs: Subfolders = if self.display.compute_sizes {
+            model
+                .entries
+                .iter()
+                .filter(|e| e.kind == EntryKind::Dir)
+                .map(|e| (Arc::clone(&e.name), e.modified))
+                .collect()
+        } else {
+            Vec::new()
+        };
         self.folder_sizes.checked_version = model.version;
         self.folder_sizes.stop();
         // F5 walks everything again; otherwise recent sizes are used as they are.
@@ -1134,6 +1172,7 @@ impl Explorer {
         self.folder_sizes.sizes = Arc::new(sizes);
         self.folder_sizes.rev += 1;
         self.folder_sizes.pending.clear();
+        self.folder_sizes.changed_while_pending.clear();
         self.folder_sizes.waiting = waiting;
         self.folder_sizes.seen = dirs.into_iter().collect();
         self.folder_sizes.tree_checked = None;
@@ -1161,6 +1200,11 @@ impl Explorer {
         }
         let remote = self.folder_sizes.queue.as_ref().is_some_and(|q| q.remote);
         let names: Vec<Arc<str>> = if !remote && self.sort.uses(arke_core::SortColumn::Size) {
+            // The sort only needs top-level rows. When only nested folders
+            // request sizes, visible rows already schedule their own work.
+            if !self.display.compute_sizes {
+                return;
+            }
             // In the list's order (the worker takes one at a time): a map's order was random, so
             // a slow folder could come first and hold up the rest at random.
             let in_list: Vec<Arc<str>> = self.model.as_ref().map_or_default(|m| {
@@ -1231,6 +1275,10 @@ impl Explorer {
         let mut todo: Subfolders = Vec::new();
         let dir = self.folder_sizes.dir.clone();
         for name in names {
+            if !self.row_options(&name).sizes {
+                self.folder_sizes.waiting.remove(&name);
+                continue;
+            }
             // A folder an operation is deleting or moving right now stays waiting: walked while it
             // emptied, it was walked again at every change, and deleting 20,000 files took three
             // times as long (42.7 s against 13.8 s, 12-18). Its row asks again once drawn after.
@@ -1271,7 +1319,7 @@ impl Explorer {
         let Some(model) = self.model.as_ref() else {
             return;
         };
-        if model.version == self.folder_sizes.checked_version || self.folder_sizes.computing() {
+        if !self.display.compute_sizes || model.version == self.folder_sizes.checked_version || self.folder_sizes.computing() {
             return;
         }
         self.folder_sizes.checked_version = model.version;
@@ -1333,7 +1381,7 @@ impl Explorer {
     /// at once (a walk of the subfolder above already kept the levels below it); the rest is
     /// computed once on screen or selected. Looked at only when an expansion or a listing changes,
     /// not on every render.
-    fn track_expanded_folders(&mut self, cx: &mut App) {
+    fn track_expanded_folders(&mut self, cx: &mut Context<Self>) {
         let Some(version) = self.model.as_ref().map(|m| m.version) else {
             return;
         };
@@ -1358,13 +1406,19 @@ impl Explorer {
             .iter()
             .filter(|e| e.kind == EntryKind::Dir && arke_core::tree::parent(&e.name).is_some())
         {
-            if self.folder_sizes.seen.get(&entry.name) == Some(&entry.modified) {
+            if !self.row_options(&entry.name).sizes || self.folder_sizes.seen.get(&entry.name) == Some(&entry.modified) {
                 continue;
             }
             let name = Arc::clone(&entry.name);
             self.folder_sizes
                 .seen
                 .insert(Arc::clone(&name), entry.modified);
+            if self.folder_sizes.pending.contains(&name) {
+                // A branch re-enabled before its old walk replied is scheduled
+                // after that reply, never twice concurrently.
+                self.folder_sizes.changed_while_pending.insert(name);
+                continue;
+            }
             let known = shared.get_key(&child_key(&folder, &name));
             if let Some(known) = known {
                 Arc::make_mut(&mut self.folder_sizes.sizes)
@@ -1377,6 +1431,10 @@ impl Explorer {
         }
         if changed {
             self.folder_sizes.rev += 1;
+            // Cached descendants have no worker completion to trigger a resort.
+            if self.sort.uses(arke_core::SortColumn::Size) {
+                self.ensure_sorted(cx);
+            }
         }
     }
 
@@ -1472,15 +1530,23 @@ impl Explorer {
 
     pub(super) fn handle_folder_size(
         &mut self,
-        dir: &Path,
+        queue: &std::sync::Weak<SizeQueue>,
         name: Arc<str>,
         bytes: Option<u64>,
         cx: &mut Context<Self>,
     ) {
-        if self.folder_sizes.dir.as_deref() != Some(dir) {
+        // A path alone cannot distinguish two visits to the same directory.
+        if !self.folder_sizes.queue.as_ref().is_some_and(|q| std::ptr::eq(Arc::as_ptr(q), queue.as_ptr())) {
             return;
         }
         self.folder_sizes.pending.remove(&name);
+        if self.folder_sizes.changed_while_pending.remove(&name) {
+            if let Some(modified) = self.folder_sizes.seen.get(&name).copied() {
+                self.folder_sizes.waiting.insert(name, modified);
+            }
+            cx.notify();
+            return;
+        }
         let before = self.folder_sizes.sizes.get(&name).copied();
         if before != bytes {
             // Same as the last value: leave it so no re-sort is needed.
@@ -1506,6 +1572,20 @@ impl Explorer {
         // Re-sort when sorting by size (always once when everything is done).
         self.ensure_sorted(cx);
         cx.notify();
+    }
+
+    pub(super) fn invalidate_tree_sizes(&mut self, rel: &str, cx: &mut Context<Self>) {
+        let mut at = Some(rel);
+        while let Some(name) = at {
+            let sizes = &mut self.folder_sizes;
+            if sizes.pending.contains(name) {
+                sizes.changed_while_pending.insert(Arc::from(name));
+            } else if let Some(modified) = sizes.seen.get(name).copied() {
+                sizes.waiting.insert(Arc::from(name), modified);
+            }
+            at = arke_core::tree::parent(name);
+        }
+        self.recheck_asked_ancestors(rel, cx);
     }
 
     /// The watcher saw a change in the folder shown: cached sizes of it and the folders above it
@@ -1562,7 +1642,7 @@ impl Explorer {
         {
             return FolderSize::Known { bytes, fresh: true };
         }
-        if self.folder_sizes.dir.is_none() {
+        if self.folder_sizes.dir.is_none() || !self.row_options(name).sizes {
             // Not worked out by the list here: one the status row was asked for, if any.
             return self.asked_size(name);
         }
@@ -1603,6 +1683,29 @@ mod tests {
     use super::*;
     use arke_core::Entry;
     use arke_core::fake::FakeFs;
+
+    #[test]
+    fn one_branch_keeps_other_sizes_and_the_parent_total() {
+        let mut sizes = FolderSizes::default();
+        let child = arke_core::tree::join(Some("a"), "child");
+        let sibling = arke_core::tree::join(Some("b"), "child");
+        let nested = arke_core::tree::join(Some(&child), "nested");
+        for name in [Arc::from("a"), child.clone(), sibling.clone(), nested.clone()] {
+            sizes.seen.insert(name.clone(), None);
+            sizes.waiting.insert(name.clone(), None);
+            Arc::make_mut(&mut sizes.sizes).insert(name, 12);
+        }
+        sizes.pending.insert(child.clone());
+        sizes.update_branches(&HashSet::from([Arc::from("a")]));
+        assert!(!sizes.seen.contains_key(&child));
+        assert!(!sizes.waiting.contains_key(&child));
+        assert!(!sizes.sizes.contains_key(&child));
+        assert!(sizes.changed_while_pending.contains(&child));
+        for name in ["a", &sibling, &nested] {
+            assert_eq!(sizes.sizes.get(name), Some(&12));
+            assert!(sizes.waiting.contains_key(name));
+        }
+    }
 
     /// Sizes on solid-state disks: walks don't wait for each other.
     fn test_shared() -> Arc<SharedSizes> {

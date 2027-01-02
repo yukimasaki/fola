@@ -303,6 +303,31 @@ fn setup_tree(
     (view, cx)
 }
 
+#[gpui::test]
+#[cfg_attr(not(windows), ignore = "written with Windows paths")]
+fn tree_undo_resolution_reaches_other_windows_only_for_its_operation(cx: &mut TestAppContext) {
+    let (first, _) = setup_tree(cx, tree_fs(), Arc::default());
+    let (second, cx) = setup_tree(cx, tree_fs(), Arc::default());
+    first.update(cx, |v, cx| {
+        v.error = Some("conflict".to_owned());
+        v.show_restore_status(7, 3, 2, true, cx);
+    });
+    second.update(cx, |v, cx| v.show_restore_status(8, 3, 0, false, cx));
+    cx.run_until_parked();
+    assert!(first.update(cx, |v, _| v.error.is_some()));
+    second.update(cx, |v, cx| v.show_restore_status(7, 3, 0, false, cx));
+    cx.run_until_parked();
+    assert!(first.update(cx, |v, _| v.error.is_none()));
+    first.update(cx, |v, cx| {
+        v.error = Some("again".to_owned());
+        v.show_restore_status(10, 3, 1, true, cx);
+        v.error = Some("unrelated".to_owned());
+    });
+    second.update(cx, |v, cx| v.show_restore_status(10, 3, 0, false, cx));
+    cx.run_until_parked();
+    first.update(cx, |v, _| assert_eq!(v.error.as_deref(), Some("unrelated")));
+}
+
 /// Clicks the chevron of the folder row `name`, where it is drawn.
 fn click_chevron(cx: &mut VisualTestContext, name: &str) {
     cx.update(|window, _| window.refresh());
@@ -313,6 +338,54 @@ fn click_chevron(cx: &mut VisualTestContext, name: &str) {
         .unwrap_or_else(|| panic!("{name}'s chevron should be drawn"));
     cx.simulate_click(chevron.center(), Modifiers::none());
     cx.run_until_parked();
+}
+
+#[gpui::test]
+#[cfg_attr(not(windows), ignore = "written with Windows paths")]
+fn tree_drag_collapses_descendants_but_not_other_selected_rows(cx: &mut TestAppContext) {
+    let (view, cx) = setup_tree(cx, tree_fs(), Arc::default());
+    cx.simulate_keystrokes("home right");
+    wait_until(cx, &view, "expanded", |v| view_names(v).len() == 5);
+    view.update(cx, |v, _| {
+        v.selection.select_names(["alpha", r"alpha\a1.txt", "top.txt"].map(Arc::from));
+        assert_eq!(v.drag_items(2), [(PathBuf::from(r"C:\t\alpha"), true),
+            (PathBuf::from(r"C:\t\top.txt"), false)]);
+        v.selection.select_name(Arc::from("top.txt"));
+        v.selection.set_cursor_name(Some(Arc::from(r"alpha\a1.txt")));
+        v.cursor = Some(2);
+    });
+    click_chevron(cx, "alpha");
+    view.update(cx, |v, _| {
+        assert_eq!(selected_names(v), ["top.txt"]);
+        assert_eq!(v.selection.cursor().map(|n| &**n), Some("alpha"));
+    });
+}
+
+#[gpui::test]
+#[cfg_attr(not(windows), ignore = "written with Windows paths")]
+fn tree_picker_filter_keeps_keyboard_and_rows_together(cx: &mut TestAppContext) {
+    let (view, cx) = setup_tree(cx, tree_fs(), Arc::default());
+    cx.simulate_keystrokes("home right");
+    wait_until(cx, &view, "expanded", |v| view_names(v).len() == 5);
+    view.update(cx, |v, cx| {
+        let line = v.info_parts(cx).join(" ");
+        assert!(line.contains('5'), "{line}");
+        v.set_picker_filter("Markdown (*.md)", cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(view.update(cx, |v, _| view_names(v)), ["alpha", r"alpha\inner", "beta"]);
+    view.update(cx, |v,cx| {
+        let line = v.info_parts(cx).join(" ");
+        assert!(line.contains('3') && line.contains('5'), "{line}");
+    });
+    cx.simulate_keystrokes("end right");
+    wait_until(cx, &view, "beta open", |v| v.tree_lists(Path::new(r"C:\t\beta")));
+    cx.simulate_keystrokes("left");
+    assert!(!view.update(cx, |v, _| v.tree_lists(Path::new(r"C:\t\beta"))));
+    cx.simulate_keystrokes("home right right");
+    wait_until(cx, &view, "deep file", |v| view_names(v).contains(&sep(&["alpha", "inner", "deep.md"])));
+    view.update(cx, |v, cx| v.set_picker_filter("All (*.*)", cx));
+    assert_eq!(view.update(cx, |v, _| view_names(v)).len(), 6);
 }
 
 /// → expands the cursor folder (listed off the UI thread), → again steps into it, ← goes back to
@@ -363,8 +436,17 @@ fn tree_expands_and_collapses_with_arrows(cx: &mut TestAppContext) {
             .update(cx, |v, _| view_names(v))
             .contains(&sep(&["alpha", "inner", "deep.md"]))
     );
-    // Collapsing alpha with a child selected moves the selection to alpha.
+    // Pointer collapse hides a selected child. Delete must not act on its parent.
     cx.simulate_keystrokes("down");
+    click_chevron(cx, "alpha");
+    view.update(cx, |v, _| {
+        assert!(selected_names(v).is_empty());
+        assert_eq!(v.selection.cursor().map(|n| &**n), Some("alpha"));
+    });
+    cx.simulate_keystrokes("delete");
+    assert!(view.update(cx, |v, _| selected_names(v)).is_empty());
+    click_chevron(cx, "alpha");
+    cx.simulate_keystrokes("home");
     click_chevron(cx, "alpha");
     assert_eq!(view.update(cx, |v, _| selected_names(v)), ["alpha"]);
     assert_eq!(
@@ -538,6 +620,46 @@ fn tree_follows_sort_and_watcher(cx: &mut TestAppContext) {
     wait_until(cx, &view, "alpha gone", |v| {
         view_names(v) == ["top.txt", "beta"] && v.tree_expanded().is_empty()
     });
+}
+
+#[cfg(windows)]
+#[gpui::test]
+fn tree_refreshes_child_options_while_expanded(cx: &mut TestAppContext) {
+    use crate::explorer::FolderSize;
+    let (view, cx) = setup_tree(cx, tree_fs(), Arc::default());
+    cx.simulate_keystrokes("home right");
+    wait_until(cx, &view, "alpha listed", |v| view_names(v).len() == 5);
+    let inner = sep(&["alpha", "inner"]);
+    for on in [false, true, false] {
+        cx.update(|_, cx| {
+            SettingsStore::global(cx).update(cx, |store, cx| store.update(|s| {
+                s.folder_sizes = !on;
+                s.show_extensions = !on;
+                s.set_folder_options(
+                    crate::folder_views::folder_key(Path::new(r"C:\t\alpha")),
+                    crate::folder_options::FolderOptions {
+                        extensions: Some(on),
+                        sizes: Some(on),
+                        ..Default::default()
+                    },
+                );
+            }, cx));
+        });
+        cx.run_until_parked();
+        wait_until(cx, &view, "updated child size", |v| {
+            if on {
+                matches!(v.folder_size(&inner), FolderSize::Known { bytes: 1, .. })
+            } else {
+                v.folder_size(&inner) == FolderSize::Unknown
+            }
+        });
+        cx.simulate_keystrokes("home down down f2");
+        let text = view.update(cx, |v, cx| {
+            v.renaming.as_ref().unwrap().input.read(cx).text().to_owned()
+        });
+        assert_eq!(text, if on { "a1.txt" } else { "a1" });
+        cx.simulate_keystrokes("escape");
+    }
 }
 
 /// Rename, selection and the context menu work on nested rows; turning the setting off brings
@@ -1829,4 +1951,28 @@ fn a_narrow_icon_grid_keeps_one_clickable_column(cx: &mut TestAppContext) {
     cx.simulate_click(second.center(), Modifiers::none());
     cx.run_until_parked();
     assert_eq!(view.update(cx, |v, _| v.cursor), Some(1));
+}
+
+#[gpui::test]
+#[cfg_attr(not(windows), ignore = "Windows paths")]
+fn tree_hover_avoids_chevrons_and_expanded_names(cx:&mut TestAppContext) {
+    let (view,cx)=setup_tree(cx,tree_fs(),Arc::default());
+    cx.simulate_resize(gpui::size(px(1200.),px(800.)));
+    cx.update(|window,_|window.activate_window());
+    cx.run_until_parked();
+    let hover=|cx:&mut VisualTestContext,id:&'static str|{
+        let pos=cx.debug_bounds(id).unwrap().center();
+        cx.simulate_mouse_move(pos,None,Modifiers::none());
+        cx.run_until_parked();
+        cx.executor().advance_clock(std::time::Duration::from_millis(900));
+        cx.run_until_parked();
+    };
+    hover(cx,"tree-chevron alpha");
+    assert!(cx.debug_bounds("cascade-menu-0").is_none());
+    click_chevron(cx,"alpha");
+    wait_until(cx,&view,"nested list",|v| view_names(v).len()==5);
+    hover(cx,"name-hover-0");
+    assert!(cx.debug_bounds("cascade-menu-0").is_none());
+    hover(cx,"name-hover-1");
+    assert!(cx.debug_bounds("cascade-menu-0").is_some());
 }

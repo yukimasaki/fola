@@ -766,7 +766,7 @@ impl Sidebar {
             let active = tabs.rows.get(tabs.active).map(|t| t.id);
             self.tabs_glide[0].target(active.as_ref());
             let rows: Vec<AnyElement> = tabs.slots().map(|slot| match slot {
-                crate::workspace::groups::Slot::Tab(ix) => self.render_tab(ix, false, cx),
+                crate::workspace::groups::Slot::Tab(ix) => self.render_tab(ix, false, None, None, None, cx),
                 crate::workspace::groups::Slot::Header(g, n, a) => self.group_header(&g, n, a, false, cx),
             })
                 .collect();

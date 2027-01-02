@@ -24,7 +24,7 @@ fn shown_text(v: &Explorer, cx: &App) -> Option<String> {
 
 /// The Info list's size, as a screen reader reads it.
 fn size_row(cx: &mut VisualTestContext) -> Option<String> {
-    super::preview_info::info_value(cx, &t!("col.size"))
+    super::preview_info::info_value(cx, &t!("preview.file_bytes"))
 }
 
 /// `C:\r\note.txt`, joined as the list joins it (on Linux `C:\r` is a folder name of its own).

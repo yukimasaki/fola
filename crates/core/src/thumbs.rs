@@ -358,7 +358,7 @@ fn decode_sized(
     if let Some(orientation) = orientation {
         small.apply_orientation(orientation);
     }
-    let rgba = small.to_rgba8();
+    let rgba = small.into_rgba8();
     Ok(Photo {
         image: Thumbnail {
             width: rgba.width(),
@@ -456,7 +456,7 @@ pub fn exif_preview(head: &[u8], max_side: u32) -> Option<Thumbnail> {
     {
         small.apply_orientation(orientation);
     }
-    let rgba = small.to_rgba8();
+    let rgba = small.into_rgba8();
     Some(Thumbnail {
         width: rgba.width(),
         height: rgba.height(),

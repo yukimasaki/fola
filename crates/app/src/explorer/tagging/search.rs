@@ -63,8 +63,39 @@ pub(in crate::explorer) struct Among {
 }
 
 impl Among {
-    fn has(&self, entry: &Entry) -> bool {
-        self.keys.contains(&row_key(&self.folder, &entry.name))
+    fn matching(&self, entries: &[Entry]) -> Vec<Entry> {
+        if self.keys.is_empty() {
+            return Vec::new();
+        }
+        // A drive folder's key is already normalized. Reuse a single buffer
+        // only for leaf names whose sort key is also their Windows tag key.
+        // Unicode titlecase, compound paths and virtual sites use row_key.
+        let local = cfg!(windows) && self.folder.as_bytes().get(1..3) == Some(b":\\");
+        let mut key = String::with_capacity(self.folder.len() + 64);
+        key.push_str(&self.folder);
+        if !key.ends_with('\\') {
+            key.push('\\');
+        }
+        let prefix = key.len();
+        let mut hits = Vec::with_capacity(entries.len().min(self.keys.len()));
+        for e in entries {
+            let hit = if local && !e.name.is_empty() && e.name.chars().all(|c| match c {
+                '/' | '\\' | ':' => false,
+                '\u{3040}'..='\u{30ff}' | '\u{4e00}'..='\u{9fff}' => true,
+                _ => c.is_ascii(),
+            }) {
+                key.truncate(prefix);
+                key.push_str(&e.sort_key);
+                self.keys.contains(&key)
+            } else {
+                self.keys.contains(&row_key(&self.folder, &e.name))
+            };
+            if hit {
+                hits.push(e.clone());
+            }
+        }
+        hits.shrink_to_fit();
+        hits
     }
 }
 
@@ -75,18 +106,35 @@ pub(in crate::explorer) fn find(
     among: Option<&Among>,
     similar: bool,
 ) -> NameHits {
-    let narrowed: Vec<Entry>;
-    let entries = match among {
-        Some(among) => {
-            narrowed = entries.iter().filter(|e| among.has(e)).cloned().collect();
-            &narrowed
+    let narrowed = among.map(|tags| tags.matching(entries));
+    filter_by_query(narrowed.as_deref().unwrap_or(entries), query, similar).unwrap_or_else(|| {
+        NameHits {
+            entries: narrowed.unwrap_or_else(|| entries.to_vec()),
+            similar: 0,
         }
-        None => entries,
-    };
-    filter_by_query(entries, query, similar).unwrap_or_else(|| NameHits {
-        entries: entries.to_vec(),
-        similar: 0,
     })
+}
+
+#[test]
+fn tag_keys_agree_for_local_remote_nested_and_titlecase_names() {
+    use arke_core::EntryKind;
+    let entries: Vec<_> = [
+        "制作_ABC.png", "ǅ.txt", "ΟΣ.txt", "İ.xls", "foo/bar", "A\\b", "x", "a.txt",
+        "ひらがなカナ", "ｚ.zip", "emoji😀", "abc.TXT", "ABC.txt",
+    ].into_iter().map(|s| Entry::new(s, EntryKind::File, 1, None, 0)).collect();
+    for folder in [r"c:\制作", r"d:\", r"\\nas\share", "sftp://server/Case", "/folder"] {
+        for e in &entries {
+            let tags = Among {
+                folder: folder.to_owned(),
+                keys: HashSet::from([row_key(folder, &e.name)]),
+            };
+            let expected: Vec<_> = entries.iter()
+                .filter(|v| tags.keys.contains(&row_key(folder, &v.name)))
+                .map(|v| &v.name).collect();
+            let hits = tags.matching(&entries);
+            assert_eq!(hits.iter().map(|v| &v.name).collect::<Vec<_>>(), expected);
+        }
+    }
 }
 
 /// Items from a list kept in Arke (the tags', the shelf's), to look at where they are.

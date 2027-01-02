@@ -17,6 +17,7 @@ pub(super) struct TabTools {
     pub(super) cycle: Vec<u64>,
     pub(super) force: bool,
     pub(super) top: bool,
+    pub(super) window_color: Option<arke_core::tags::TagColor>,
     pub(super) close_target: Option<u64>,
     pub(super) hover: Option<(u64, gpui::Task<()>)>,
     pub(super) press: Option<gpui::Point<gpui::Pixels>>,
@@ -55,6 +56,16 @@ pub(super) fn saved_color(tab: &crate::settings::SessionTab) -> Option<arke_core
     tab.other.get("isark_tab_color")?.as_str()?.parse().ok()
 }
 
+pub(super) fn saved_window_color(s: &crate::settings::Session) -> Option<arke_core::tags::TagColor> {
+    s.other.get("flutto_window_color")?.as_str()?.parse().ok()
+}
+
+pub(super) fn palette() -> impl Iterator<Item = (String, Option<arke_core::tags::TagColor>)> {
+    arke_core::tags::TagColor::SET.into_iter().map(|color| {
+        (crate::explorer::tagging::color_name(color), Some(color))
+    })
+}
+
 type Rows = Vec<(SharedString, A)>;
 impl Workspace {
     pub(super) fn remember_top(&self, cx: &App) -> bool {
@@ -62,7 +73,8 @@ impl Workspace {
             && crate::plugins::TITLE.active(cx)
             && SettingsStore::try_global(cx).is_some_and(|s| s.read(cx).settings.remember_top)
     }
-    pub(super) fn restore_top(&mut self, s: &crate::settings::Session, w: &mut Window, cx: &App) {
+    pub(super) fn restore_window_style(&mut self, s: &crate::settings::Session, w: &mut Window, cx: &App) {
+        self.tools.window_color = saved_window_color(s);
         if self.remember_top(cx) && s.other.get("isark_top").and_then(|v| v.as_bool()) == Some(true)
         {
             crate::plugins::title::set_top(w, true);
@@ -459,8 +471,8 @@ impl Workspace {
                     rows.push((label.into(), A::Tool(id, Op::Color(color, checked))));
                 };
                 add(t!("tg.no_color").into_owned(), None);
-                for color in arke_core::tags::TagColor::SET {
-                    add(crate::explorer::tagging::color_name(color), Some(color));
+                for (label, color) in palette() {
+                    add(label, color);
                 }
             }
             Op::MoveMenu => {

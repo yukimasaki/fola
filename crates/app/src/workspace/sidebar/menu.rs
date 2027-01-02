@@ -181,6 +181,8 @@ pub(super) const fn menu_glyph(action: &SidebarAction) -> Option<Icon> {
         A::TabsToSide => Icon::TabsSide,
         A::ReopenClosedTab | A::RestoreAllRecycled => Icon::Restore,
         A::ShelfToHere { is_move: true } => Icon::Cut,
+        A::WindowColorMenu => Icon::Brush,
+        A::WindowColor(..) => return None,
         A::WindowMinimize => Icon::WinMin,
         A::WindowMaximize => Icon::WinMax,
         A::WindowRestore => Icon::WinRestore,
@@ -314,6 +316,7 @@ fn access_name(label: &str, action: &SidebarAction) -> Option<&'static str> {
         A::Unsplit(_) => "unsplit",
         A::CloseSide(_) => "close_side",
         A::SaveWorkspace => "save_ws",
+        A::WindowColorMenu | A::WindowColor(..) => return None,
         A::WindowMinimize => "win_min",
         A::WindowMaximize => "win_max",
         A::WindowRestore => "win_restore",
@@ -496,6 +499,7 @@ const fn menu_group(action: &SidebarAction) -> u8 {
         | A::CopyTabToOtherSide(_)
         | A::Unsplit(_)
         | A::CloseSide(_) => 6,
+        A::WindowColorMenu | A::WindowColor(..) => 6,
         A::WindowMinimize | A::WindowMaximize | A::WindowRestore | A::WindowClose => 7,
         #[cfg(windows)]
         A::Profile(ProfileAction::Switch { .. }) => 0,
@@ -2010,6 +2014,7 @@ impl Workspace {
                 t!("sidebar.reopen_closed_tab").to_string().into(),
                 SidebarAction::ReopenClosedTab,
             ),
+            row(t!("window.color"), SidebarAction::WindowColorMenu),
             (
                 t!("window.minimize").to_string().into(),
                 SidebarAction::WindowMinimize,

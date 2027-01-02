@@ -147,6 +147,7 @@ pub(super) struct Reads {
     /// for which columns: every file in it they need is known or asked for, so it needn't be
     /// looked through again.
     scanned: Option<(Gen, u64)>,
+    scanned_tree: u64,
     scanned_for: Wants,
     /// The listing whose every file a sort needs is known, which a sort by the columns waits for.
     settled: Option<(Gen, u64)>,
@@ -289,7 +290,7 @@ impl Explorer {
         }
         let Some(model) = &self.model else { return };
         let (dir, listing) = (model.path.clone(), (model.generation, model.version));
-        let all = Arc::clone(&model.entries);
+        let tree_revision = self.tree_revision();
         if self.reads.dir.as_deref() != Some(dir.as_path()) {
             self.reads.reset(dir.clone());
         }
@@ -317,7 +318,14 @@ impl Explorer {
         }
         let mut now_settled = None;
         if sorted.any() {
-            if self.reads.scanned != Some(listing) || self.reads.scanned_for != sorted {
+            if self.reads.scanned != Some(listing)
+                || self.reads.scanned_for != sorted
+                || self.reads.scanned_tree != tree_revision
+            {
+                self.reads.scanned_tree = tree_revision;
+                let all = self
+                    .tree_view()
+                    .unwrap_or_else(|| Arc::clone(&model.entries));
                 for entry in all.iter() {
                     self.reads.ask(&mut batch, entry, sorted, true);
                 }

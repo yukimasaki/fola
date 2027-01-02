@@ -118,6 +118,15 @@ pub(crate) fn paper() -> Rgba {
 // One gradient for the whole frame. Equal alpha at both ends keeps the
 // composited file pane opacity independent of its position in the window.
 pub(crate) fn frost() -> gpui::Background {
+    let [start, end] = frame_stops();
+    gpui::linear_gradient(
+        angle(),
+        gpui::linear_color_stop(start, 0.),
+        gpui::linear_color_stop(end, 1.),
+    )
+}
+
+pub(crate) fn frame_stops() -> [Rgba; 2] {
     let base = frame();
     let dark = theme::is_dark();
     if frosted() {
@@ -126,40 +135,46 @@ pub(crate) fn frost() -> gpui::Background {
             a: base.a,
             ..theme::blend(base, gpui::rgb(rgb), strength().sqrt())
         };
-        return gpui::linear_gradient(
-            angle(),
-            gpui::linear_color_stop(tint(light), 0.),
-            gpui::linear_color_stop(tint(shade), 1.),
-        );
+        return [tint(light), tint(shade)];
     }
     let tint = |rgb| Rgba {
         a: base.a,
         ..theme::blend(base, gpui::rgb(rgb), strength() * if dark { 0.54 } else { 0.72 })
     };
+    [
+        tint(if dark { 0x255072 } else { 0x80cafa }),
+        tint(if dark { 0x42375e } else { 0xd2bafb }),
+    ]
+}
+
+fn facet_stops(frosted: bool) -> [Rgba; 2] {
+    if frosted {
+        [sheen(0.66, 0.18), sheen(0.37, 0.095)]
+    } else {
+        [sheen(0.88, 0.17), sheen(0.18, 0.028)]
+    }
+}
+
+pub(crate) fn facet_center() -> Rgba {
+    let [start, end] = facet_stops(frosted());
+    theme::blend(start, end, 0.5)
+}
+
+fn facet_gradient(frosted: bool) -> gpui::Background {
+    let [start, end] = facet_stops(frosted);
     gpui::linear_gradient(
         angle(),
-        gpui::linear_color_stop(tint(if dark { 0x255072 } else { 0x80cafa }), 0.),
-        gpui::linear_color_stop(tint(if dark { 0x42375e } else { 0xd2bafb }), 1.),
+        gpui::linear_color_stop(start, 0.),
+        gpui::linear_color_stop(end, 1.),
     )
 }
 
 pub(crate) fn frosted_facet() -> gpui::Background {
-    gpui::linear_gradient(
-        angle(),
-        gpui::linear_color_stop(sheen(0.66, 0.18), 0.),
-        gpui::linear_color_stop(sheen(0.37, 0.095), 1.),
-    )
+    facet_gradient(true)
 }
 
 pub(crate) fn facet() -> gpui::Background {
-    if frosted() {
-        return frosted_facet();
-    }
-    gpui::linear_gradient(
-        angle(),
-        gpui::linear_color_stop(sheen(0.88, 0.17), 0.),
-        gpui::linear_color_stop(sheen(0.18, 0.028), 1.),
-    )
+    facet_gradient(frosted())
 }
 
 pub(crate) fn sheen(light: f32, dark: f32) -> Rgba {

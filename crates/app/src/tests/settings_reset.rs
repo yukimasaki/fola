@@ -267,6 +267,8 @@ fn reset_all_asks_keeps_the_users_lists_and_can_be_undone(cx: &mut TestAppContex
     let favorites = Some(vec![PathBuf::from(r"C:\r")]);
     let kept = favorites.clone();
     let (_ws, cx) = settings_with(cx, move |s| {
+        // The generic workspace fixture uses the legacy deserialization defaults.
+        *s = crate::settings::fresh_profile_settings();
         s.show_hidden = true;
         s.sort_by = SortBy::Size;
         s.theme = ThemeMode::Dark;
@@ -289,7 +291,7 @@ fn reset_all_asks_keeps_the_users_lists_and_can_be_undone(cx: &mut TestAppContex
     click_at(cx, "settings-reset-confirm".to_owned());
     assert_eq!(asked(cx), None);
     let s = settings(cx);
-    let defaults = Settings::default();
+    let defaults = crate::settings::fresh_profile_settings();
     assert_eq!(
         (s.show_hidden, s.sort_by, s.theme),
         (defaults.show_hidden, defaults.sort_by, defaults.theme),

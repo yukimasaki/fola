@@ -405,11 +405,25 @@ fn settings_export_import_and_undo(cx: &mut TestAppContext) {
     press_as(cx, "Button", &t!("backup.undo"));
     assert_eq!(density(cx), Density::Comfortable);
 
+    let broken = sandbox.join("partial.json");
+    std::fs::write(&broken, br#"{"flutto_settings_export":1,"density":"compact","ui_scale":false}"#).unwrap();
+    browse_to_import(cx, &shell, broken.clone());
+    wait_note(cx, "incomplete", &|n| n.contains(&*t!("backup.incomplete")));
+    assert_eq!(density(cx), Density::Comfortable);
+
     // Other JSON isn't applied.
     let other = sandbox.join("package.json");
     std::fs::write(&other, br#"{"arke_settings_export":1,"density":"compact","tab_layout":"top"}"#).unwrap();
     browse_to_import(cx, &shell, other);
     wait_note(cx, "rejected", &|n| n.contains(&*t!("backup.invalid_export")));
+    assert_eq!(density(cx), Density::Comfortable);
+
+    cx.update(|_, cx| {
+        SettingsStore::global(cx).update(cx, |s, cx| s.finish_reading(&broken, cx));
+    });
+    set_density(cx, Density::Comfortable);
+    press_as(cx, "Button", &t!("settings.browse"));
+    wait_note(cx, "protected", &|n| n.contains(&*t!("settings.import_blocked")));
     assert_eq!(density(cx), Density::Comfortable);
 }
 
@@ -1224,6 +1238,7 @@ fn a_note_says_that_settings_are_not_saved(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
     fs.insert_dir(r"C:\o", vec![file("a.txt", 1)]);
     let (_ws, cx) = setup_workspace(cx, fs, r"C:\o");
+    screen::connect(cx);
     assert!(cx.debug_bounds("unsaved-note").is_none());
     cx.update(|_, cx| {
         SettingsStore::global(cx).update(cx, |s, cx| {
@@ -1234,6 +1249,38 @@ fn a_note_says_that_settings_are_not_saved(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(cx.debug_bounds("unsaved-note").is_some());
     let close = cx.debug_bounds("unsaved-note-close").expect("drawn");
+    cx.simulate_click(close.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("unsaved-note").is_none());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    std::fs::write(&path, br#"{"version":4,"show_hidden":1}"#).unwrap();
+    cx.update(|_, cx| SettingsStore::global(cx).update(cx, |s, cx| s.finish_reading(&path, cx)));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("unsaved-note").is_some());
+    assert!(screen::Screen::read(cx).with_role("Status")
+        .any(|n| n.label() == t!("settings.protected_settings")));
+}
+
+#[gpui::test]
+fn previous_save_failure_waits_for_a_visible_notice(cx: &mut TestAppContext) {
+    use crate::{json_store, settings::SettingsStore};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    std::fs::write(&path, br#"{"version":4}"#).unwrap();
+    json_store::mark_failed_exit(&path);
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\o", vec![file("a.txt", 1)]);
+    let (_ws, cx) = setup_workspace(cx, fs, r"C:\o");
+    cx.simulate_visibility_change(gpui::WindowVisibility::Hidden);
+    cx.update(|_, cx| SettingsStore::global(cx).update(cx, |s, cx| s.finish_reading(&path, cx)));
+    cx.run_until_parked();
+    assert!(json_store::has_failed_exit(&path));
+    cx.simulate_visibility_change(gpui::WindowVisibility::Visible);
+    cx.update(|window, _| window.refresh());
+    wait_shell_in(cx, "displayed failure notice", || !json_store::has_failed_exit(&path));
+    assert!(cx.debug_bounds("unsaved-note").is_some());
+    let close = cx.debug_bounds("unsaved-note-close").unwrap();
     cx.simulate_click(close.center(), gpui::Modifiers::none());
     cx.run_until_parked();
     assert!(cx.debug_bounds("unsaved-note").is_none());

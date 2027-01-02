@@ -86,34 +86,31 @@ pub(super) fn destination(key: &str) -> Option<(PageId, usize, bool)> {
         | "new-tab-folder"
         | "last-tab"
         | "tab-progress"
-        | "tab-flow"
         | "tab-mru"
         | "tab-insert"
         | "tab-after"
         | "tab-undo" => (TabsWindows, 1, false),
         "preview" | "external-preview" => (Preview, 0, false),
         "hover-enabled" | "hover-name-only" | "hover-list" | "hover-icons" | "hover-photos"
-        | "hover-pin-button" | "hover-inactive" => (Preview, 1, false),
+        | "hover-inactive" => (Preview, 1, false),
         "image-rtl" | "archive-rtl" => (Preview, 4, false),
-        "hover-delay" => (Preview, 1, true),
+        "hover-delay" | "hover-pin-button" => (Preview, 1, true),
         "hover-tabs"
         | "hover-folders"
-        | "folder-menu-width"
-        | "folder-menu-fit"
-        | "folder-menu-max-width"
         | "hover-order"
-        | "hover-reverse"
-        | "hover-placement"
         | "hover-sidebar"
         | "hover-grid" => (Preview, 2, false),
-        "tab-hover-delay" | "folder-close-delay" => (Preview, 2, true),
-        "hover-media-width" | "hover-archive-pair" | "image-editor" | "video-editor" => {
+        "tab-hover-delay" | "folder-close-delay" | "folder-menu-width" | "folder-menu-fit"
+        | "folder-menu-max-width" => (Preview, 2, true),
+        "hover-media-width" => (Preview, 3, true),
+        "hover-archive-pair" | "image-editor" | "video-editor" => {
             (Preview, 3, false)
         }
         "tabs" | "tab-design" | "multi-row-tabs" | "tab-minimum" | "top-tab-width"
         | "fit-tab-titles" | "tab-parents" | "tab-parent-width" | "tab-rows" | "tab-icons" => {
             (TabsWindows, 0, false)
         }
+        "tab-parent-grow" => (TabsWindows, 0, true),
         "tab-force" | "shortcuts" => (Shortcuts, 0, false),
         "tab-close-delay" => (TabsWindows, 1, true),
         "sidebar-peek" | "sidebar-follow" | "tile-frame" | "tile-size-px" | "tile-names"
@@ -145,9 +142,8 @@ pub(super) fn destination(key: &str) -> Option<(PageId, usize, bool)> {
         | "plugin-PICKER" => (Integration, 0, false),
         "external-preview-switch" => (Preview, 0, true),
         "about-header" | "update" | "whats-new" | "uninstall" => (About, 0, false),
-        "setup-guide" | "report" | "settings-file" | "log-location" | "diagnostics" => {
-            (About, 1, false)
-        }
+        "usage-guide" | "setup-guide" | "report" | "settings-file" | "log-location"
+        | "diagnostics" => (About, 1, false),
         "update-route" => (About, 0, true),
         _ => return None,
     })

@@ -47,6 +47,7 @@ use crate::theme;
     reason = "each flag mirrors one independent piece of the pane's state; the preview compares them, not a state machine"
 )]
 pub(crate) struct PreviewProps {
+    pub(super) compute_sizes: bool,
     pub(super) grid:u8,
     pub(super) file_owner: Option<gpui::WeakEntity<crate::explorer::Explorer>>,
     /// Quick Look is open.
@@ -135,6 +136,7 @@ pub(in crate::explorer) fn nothing_icon_size() -> Pixels {
 /// What the preview asks of the pane it belongs to: the list, navigation and the item's commands
 /// are the pane's. The Explorer subscribes to these.
 pub(crate) enum PreviewEvent {
+    RecycleShown(PathBuf),
     Enlarge(gpui::Point<gpui::Pixels>),
     PinHover,
     FloatHover(u32, gpui::Point<Pixels>),
@@ -208,6 +210,7 @@ pub(crate) struct PreviewPane {
     pub(super) folder_selection: super::FolderSelection,
     pub(super) order_menu: Option<super::folder_order::Menu>,
     pub(super) playback_frame: std::rc::Rc<std::cell::Cell<(usize,Option<std::time::Instant>)>>,
+    pub(super) pin_notice: Option<(u64, gpui::Task<()>)>,
     pub(super) paused:bool,
     pub(super) folded:Option<Rc<super::text::TextDoc>>,
     pub(super) movie_scale:f32,
@@ -256,6 +259,8 @@ impl PreviewPane {
             }
         }).detach();
         cx.observe_global::<crate::labs::Changed>(|_,cx|cx.notify()).detach();
+        // Closing a tab can dispose of the pane without setting another preview.
+        cx.on_release(|pane, cx| pane.reset_turn(cx)).detach();
         PdfCache::register_droppable(cx);
         Self {
             parents:Vec::new(), key_row:None, folder_focus:cx.focus_handle(),
@@ -264,6 +269,7 @@ impl PreviewPane {
             order_menu: None,
             archive_focus: cx.focus_handle(),
             archive_row: None,
+            pin_notice: None,
             playback_frame:Default::default(),paused:false,folded:None,movie_scale:1.,
             props: PreviewProps::default(),
             card_hit: Default::default(),
@@ -295,6 +301,7 @@ impl PreviewPane {
             self.look_first.get_mut().take();
         }
         if self.props != props {
+            let totals_changed=self.props.compute_sizes != props.compute_sizes;
             let hiding_changed = self.props.visibility != props.visibility
                 || self.props.hidden_rules != props.hidden_rules;
             let sort_changed = (self.props.folder_order != props.folder_order
@@ -312,15 +319,18 @@ impl PreviewPane {
                 .map(|p| (p.path.clone(), p.entry.clone()));
             if let Some((path, entry)) = folder {
                 self.start_preview(path, entry, self.pdf_target(), cx);
-            } else if sort_changed {
-                self.resort_folder(cx);
+            } else {
+                if sort_changed {self.resort_folder(cx);}
+                if totals_changed && self.folder_total().is_some() {
+                    self.previewer.stop_folder_total();
+                    self.start_folder_total(cx);
+                }
             }
             cx.notify();
         }
     }
 
     /// The item on screen, and what was read of it.
-    #[cfg(test)]
     pub(crate) fn shown(&self) -> Option<&Preview> {
         self.preview.as_ref()
     }
@@ -385,6 +395,16 @@ impl PreviewPane {
         Some(crate::a11y::item_label(&preview.entry.name, &details))
     }
 
+    #[cfg(test)]
+    pub(crate) fn rotate_for_test(&mut self, cx: &mut Context<Self>) {
+        self.rotate_pane_image(1, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn rotated_for_test(&self) -> Option<&Arc<gpui::RenderImage>> {
+        self.previewer.rotated.as_ref()
+    }
+
     /// The boundary under the frame is being dragged.
     #[cfg(test)]
     pub(crate) fn split_held(&self) -> bool {
@@ -396,6 +416,11 @@ impl PreviewPane {
 /// pane's frame, the scroll positions and scrollbars of both, Quick Look's zoom and the PDF pages
 /// kept. Only the preview's modules change it; tests read the scroll handles and the generation.
 pub(crate) struct Previewer {
+    more_details: bool,
+    turns: u8,
+    pub(in crate::explorer) pane_movie: Option<PathBuf>,
+    rotated: Option<Arc<gpui::RenderImage>>,
+    turning: Option<gpui::Task<()>>,
     /// Bumped by every read; a result of an older one is dropped when it arrives.
     pub(crate) generation: u64,
     pub(super) task: Option<gpui::Task<()>>,
@@ -455,6 +480,7 @@ pub(crate) struct Previewer {
 impl Previewer {
     pub(super) fn new() -> Self {
         Self {
+            more_details:false, turns:0, pane_movie: None, rotated: None, turning: None,
             generation: 0,
             task: None,
             unpacking: Arc::default(),
@@ -593,7 +619,7 @@ impl PreviewPane {
 
     /// Height of the pane's frame for a PDF: page-shaped, but leaving room for the details below.
     pub(super) fn pdf_frame_h(&self, width: Pixels) -> Pixels {
-        (width * PDF_FRAME_RATIO).min(self.props.screen.0.height * 0.55)
+        (width * PDF_FRAME_RATIO).min(self.props.screen.0.height * 0.72)
     }
 
     /// The tallest the frame gets for a PDF at `width`, as the layout will give it: the dragged
@@ -757,6 +783,12 @@ impl PreviewPane {
             .flex_none()
             .items_center()
             .gap(theme::s_2())
+            .flex_wrap()
+            .when(known_kind(&preview.path,&preview.entry)==FileKind::Image && matches!(preview.body,PreviewBody::Image{..}), |d| d
+                .child(quiet_button("turn-left",crate::assets::Icon::Undo,true,t!("preview.turn_left"),
+                    cx.listener(|this,_,_,cx| this.rotate_pane_image(3,cx))))
+                .child(quiet_button("turn-right",crate::assets::Icon::Redo,true,t!("preview.turn_right"),
+                    cx.listener(|this,_,_,cx| this.rotate_pane_image(1,cx)))))
             .child(quiet_button(
                 "pane-open",
                 crate::assets::Icon::External,
@@ -841,9 +873,31 @@ impl PreviewPane {
         // A folder's size not worked out: its row's value is a link that works it out (#991).
         let size = (self.folder_total() == Some(Total::Ask)).then(|| t!("col.size").into_owned());
         // Each row with its date as it is drawn, which the list may write shorter.
-        let rows: Vec<_> = self
-            .preview_details(preview, cx)
-            .into_iter()
+        let mut details=self.preview_details(preview,cx);
+        // Keep units with their numbers, including the compact combined row.
+        for (key, value) in &mut details {
+            if key == t!("preview.file_bytes").as_ref() {
+                *value = value.replace(' ', "\u{a0}");
+            }
+        }
+        let extra=!raised && details.iter().any(|(k,_)|k==&dates[0].0 || (k==&location && !reveal));
+        if !raised && !self.previewer.more_details {
+            details.retain(|(k,_)| k!=&dates[0].0 && (k!=&location || reveal));
+            for (left,right) in [
+                (t!("col.type"),t!("preview.file_bytes")),
+                (t!("preview.dimensions"),t!("preview.frame_rate")),
+                (t!("preview.duration"),t!("preview.bitrate")),
+            ] {
+                if let Some(i)=details.iter().position(|(k,_)|k==right.as_ref())
+                    && let Some(j)=details.iter().position(|(k,_)|k==left.as_ref()) && i!=j {
+                    let value=details[i].1.clone();
+                    details[j].1.push_str("  ·  ");
+                    details[j].1.push_str(&value);
+                    details.remove(i);
+                }
+            }
+        }
+        let rows: Vec<_> = details.into_iter()
             .map(|(key, value)| {
                 let date = dates
                     .iter()
@@ -861,10 +915,11 @@ impl PreviewPane {
             .flex()
             .flex_col()
             .text_size(theme::fs_12())
-            .gap(if stacked { theme::s_8() } else { theme::s_6() });
+            .gap(if stacked { theme::s_6() } else { theme::s_4() });
         for (ix, (key, value, date)) in rows.into_iter().enumerate() {
             // A screen reader reads each row as one line, label and value.
-            let spoken = crate::a11y::active().then(|| format!("{key}: {value}"));
+            let spoken =
+                crate::a11y::active().then(|| format!("{key}: {value}").replace('\u{a0}', " "));
             let link = reveal && key == location;
             let calculate = size.as_ref() == Some(&key);
             // A path wraps at its separators, so all of it shows.
@@ -898,6 +953,12 @@ impl PreviewPane {
                 value.into_any_element()
             };
             list = list.child(Self::detail_row(ix, key, value, spoken, column, subtle));
+        }
+        if extra {
+            let open=self.previewer.more_details;
+            list=list.child(div().id("pane-more-details").debug_selector(move ||if open {"details-expanded".into()}else{"details-collapsed".into()})
+                .cursor_pointer().text_color(theme::link_arrow()).child(format!("{} {}",if open {"▲"}else{"▼"}, t!("preview.more_details")))
+                .on_click(cx.listener(|this,_,_,cx|{this.previewer.more_details=!this.previewer.more_details;cx.notify();})));
         }
         list.into_any_element()
     }
@@ -934,7 +995,7 @@ impl PreviewPane {
             .flex()
             .map(|d| {
                 if column.is_some() {
-                    d.items_start().gap(theme::s_12())
+                    d.items_start().gap(theme::s_8())
                 } else {
                     d.flex_col().gap(theme::s_2())
                 }
@@ -974,15 +1035,10 @@ impl PreviewPane {
             .filter(|(_, value, _)| value != calculating)
             .flat_map(|(key, value, date)| {
                 let text = date.as_ref().map_or(value.as_str(), AsRef::as_ref);
-                let path = key == location;
-                text.split(move |c: char| {
-                    if path {
-                        c == '\\'
-                    } else {
-                        // East Asian text wraps between any two characters.
-                        c.is_whitespace() || c >= '\u{2e80}'
-                    }
-                })
+                // A long location wraps in its own value cell; it must not force all
+                // the other rows into stacked mode.
+                let text = if key == location { "" } else { text };
+                text.split(|c: char| (c.is_whitespace() && c != '\u{a0}') || c >= '\u{2e80}')
             })
             .map(width)
             .max()
@@ -990,7 +1046,10 @@ impl PreviewPane {
         let border = px(if self.props.bordered { 1. } else { 0. });
         // The pane's box without its padding and border (`preview_frame`).
         let room = self.props.width - theme::s_16() * 2. - border;
-        (label_w, label_w + theme::s_12() + widest > room)
+        (
+            label_w,
+            label_w + theme::s_8() + widest.max(theme::scaled_px(106.)) > room,
+        )
     }
 
     /// "Calculate" in the size row (#991): works out the folder's size on a click. Underlined at
@@ -1044,7 +1103,7 @@ impl PreviewPane {
             rows.push((t!("tag.list").into_owned(), tags));
         }
         if let Some(size) = self.size_row(preview) {
-            rows.push((t!("col.size").to_string(), size));
+            rows.push((if preview.entry.is_dir_like(){t!("col.size")}else{t!("preview.file_bytes")}.to_string(), size));
         }
         if let PreviewBody::Image {
             width,
@@ -1227,6 +1286,7 @@ impl PreviewPane {
     /// `frame_ratio`: width over height of the frame the body is drawn in. Text is selectable on
     /// `select`'s surface.
     pub(super) fn preview_body(
+        rotated: Option<&Arc<gpui::RenderImage>>,
         preview: &Preview,
         scroll: &gpui::ScrollHandle,
         bars: super::office::SheetBars,
@@ -1237,7 +1297,7 @@ impl PreviewPane {
             // Give the element the frame's aspect ratio; otherwise GPUI sizes by the image's own
             // ratio and portrait photos overflow (and a frame hugging a wide picture would cut
             // it off).
-            PreviewBody::Image { image, .. } => img(Arc::clone(image)).id("pane-motion")
+            PreviewBody::Image { image, .. } => img(Arc::clone(rotated.unwrap_or(image))).id("pane-motion")
                 .size_full()
                 .aspect_ratio(frame_ratio)
                 .object_fit(ObjectFit::Contain)
@@ -2084,6 +2144,10 @@ impl PreviewPane {
         let blank = matches!(preview.body, PreviewBody::Cloud | PreviewBody::Locked);
         let auto_h = if paged && !blank {
             self.pdf_frame_h(frame_w)
+        } else if Self::has_text(&preview.body) {
+            self.props.screen.0.height * 0.64
+        } else if matches!(&preview.body, PreviewBody::Image { .. }) {
+            self.props.screen.0.height * 0.66
         } else {
             self.image_frame_h(frame_w)
         };
@@ -2099,9 +2163,10 @@ impl PreviewPane {
         let cap = frame_cap_h(auto_h, self.props.screen.0.height, info_hidden, dragged);
         // A picture with a known shape doesn't get a frame taller than it is at this width, so
         // the boundary handle sits right under it. Like `cap`, never less than the least height.
-        let frame_h = if info_hidden {
+        let frame_h = if info_hidden || dragged.is_some() {
             cap
         } else {
+            // Keep the title buttons stationary through successive turns.
             hugged_frame_h(cap, frame_w, Self::content_size(&preview.body))
         };
         // The frame takes up to `frame_h` and gives height back in a short window, so the name and
@@ -2138,6 +2203,15 @@ impl PreviewPane {
         let used_column = self.previewer.split.get().column;
         let column_split = Rc::clone(&self.previewer.split);
         let share_set = crate::prefs::preview_split().is_some();
+        let media = paged || Self::has_text(&preview.body) || matches!(preview.body, PreviewBody::Image { .. });
+        let preferred = if info_hidden || dragged.is_some() || !media {
+            None
+        } else {
+            let room = if used_column > px(0.) {used_column} else {self.props.screen.0.height};
+            let ratio = if known_kind(&preview.path,&preview.entry)==FileKind::Video {0.47} else {0.62};
+            // On very short windows let the information block keep its natural height.
+            (room >= theme::scaled_px(500.)).then(|| frame_h.min(room * ratio).max(pane_frame_min_h()))
+        };
         let column_measure = gpui::canvas(
             move |bounds, _, _| {
                 let mut split = column_split.get();
@@ -2145,7 +2219,7 @@ impl PreviewPane {
                 column_split.set(split);
             },
             move |bounds, (), window, _| {
-                if share_set && bounds.size.height != used_column {
+                if (share_set || media) && bounds.size.height != used_column {
                     crate::redraw::after_this_frame(window);
                 }
             },
@@ -2163,7 +2237,9 @@ impl PreviewPane {
                     .overflow_hidden()
                     .debug_selector(|| "preview-frame".into())
                     .map(|d| {
-                        if dragged.is_some() {
+                        if let Some(preferred) = preferred {
+                            d.h(preferred).flex_none()
+                        } else if dragged.is_some() {
                             // The dragged height, giving way first when the window is too short.
                             d.h(frame_h).flex_shrink(1.)
                         } else {
@@ -2172,7 +2248,9 @@ impl PreviewPane {
                     })
                     .child(measure)
                     .child({
-                        if let PreviewBody::Pdf(view) = &preview.body {
+                        if let Some(player) = self.video_player(preview, cx) {
+                            player
+                        } else if let PreviewBody::Pdf(view) = &preview.body {
                             if view.render.pages > 1 {
                                 self.pane_pdf_pages(view, shown, cx)
                             } else {
@@ -2197,7 +2275,7 @@ impl PreviewPane {
                         } else if matches!(preview.body, PreviewBody::Locked) {
                             Self::locked_body(cx)
                         } else {
-                            let body = Self::preview_body(
+                            let body = Self::preview_body(self.previewer.rotated.as_ref(),
                                 preview,
                                 &self.previewer.scroll,
                                 (
@@ -2237,8 +2315,11 @@ impl PreviewPane {
                                 body
                             }
                         }
-                    }),
+                    })
+                    .children(self.poster_button(preview,cx)),
             )
+            .children(self.previewer.pane_movie.as_ref().filter(|path| **path==preview.path)
+                .and_then(|_| self.docked_controls(cx)))
             .children((!info_hidden).then(|| self.preview_split_handle(cx)))
             .child(div().flex_none().child(self.pane_title(preview, cx)))
             .child(self.pane_info_block(preview, window, cx))
@@ -2346,6 +2427,8 @@ pub(in crate::explorer) fn toggle_info(cx: &mut gpui::App) {
 impl Render for PreviewPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::redraw::drawing(cx.entity_id());
+        #[cfg(windows)]
+        if self.previewer.pane_movie.is_some() { self.schedule_freeze(cx); }
         let frame = preview_frame(self.props.width).when(self.props.bordered, |frame| {
             frame.border_l_1().border_color(theme::line())
         });
@@ -2365,15 +2448,14 @@ pub(in crate::explorer) fn preview_frame(width: Pixels) -> gpui::Div {
         .p(theme::s_16())
 }
 
-/// Width of the label column in the preview pane's Info list: the icon and the widest of
-/// `labels` as `width` measures it, and never less than the column the short ones always had.
+/// Fit the visible labels, leaving short translations more room for values.
 fn detail_label_w<'a>(
     labels: impl Iterator<Item = &'a str>,
     width: impl Fn(&str) -> Pixels,
 ) -> Pixels {
     let text = labels.map(width).max().unwrap_or_default();
     // The icon, the gap after it, and a pixel so rounding never wraps the widest label.
-    (theme::scaled_px(14.) + theme::s_6() + text + px(1.)).max(theme::width_for_text(96.))
+    theme::scaled_px(14.) + theme::s_6() + text + px(1.)
 }
 
 /// A path that may wrap after each separator: the line breaker doesn't break after a backslash by
@@ -2424,6 +2506,7 @@ pub(super) fn detail_icon(key: &str) -> Option<crate::assets::Icon> {
         ("col.type", Icon::FileExt),
         ("tag.list", Icon::Tag),
         ("col.size", Icon::Drive),
+        ("preview.file_bytes", Icon::Drive),
         ("col.created", Icon::Calendar),
         ("col.modified", Icon::Clock),
         ("col.location", Icon::Folder),
@@ -2609,4 +2692,81 @@ pub(super) fn archive_member_name(path: &str) -> bool {
         && !path.chars().any(char::is_control)
         && !path.split('/').any(|part| part == "..")
         && path.split('/').any(|part| !matches!(part, "" | "."))
+}
+
+impl PreviewPane {
+    fn release_rotation(&mut self, cx: &mut gpui::App) {
+        // Only the derived image belongs to this pane. Other previews can
+        // still be drawing the original held by the shared media store.
+        if let Some(old) = self.previewer.rotated.take() {
+            crate::media::drop_image_later(old, cx);
+        }
+    }
+
+    pub(super) fn reset_turn(&mut self, cx: &mut gpui::App) {
+        self.previewer.turns = 0;
+        self.previewer.turning = None;
+        self.release_rotation(cx);
+    }
+
+    fn rotate_pane_image(&mut self, delta:u8, cx: &mut Context<Self>) {
+        self.previewer.turns = (self.previewer.turns + delta) % 4;
+        if self.previewer.turning.is_some() { return; }
+        let turn=self.previewer.turns;
+        if turn==0 {
+            self.reset_turn(cx);
+            cx.notify();
+            return;
+        }
+        let Some(Preview { body: PreviewBody::Image { image, .. }, .. }) = &self.preview else {return};
+        let source = Arc::clone(image);
+        self.previewer.turning = Some(cx.spawn(async move |this,cx| {
+            let result = cx.background_executor().spawn(async move {
+                let mut frames = Vec::new();
+                for i in 0..source.frame_count() {
+                    let size = source.size(i);
+                    let data = image::ImageBuffer::<image::Rgba<u8>,_>::from_raw(size.width.0 as u32,size.height.0 as u32,source.as_bytes(i)?)?;
+                    let pixels=match turn {
+                        1=>image::imageops::rotate90(&data),
+                        2=>image::imageops::rotate180(&data),
+                        _=>image::imageops::rotate270(&data),
+                    };
+                    frames.push(image::Frame::from_parts(pixels,0,0,source.delay(i)));
+                }
+                Some(Arc::new(gpui::RenderImage::new(frames)))
+            }).await;
+            let _ = this.update(cx, |pane,cx| {
+                pane.previewer.turning = None;
+                if pane.previewer.turns!=turn {
+                    pane.rotate_pane_image(0,cx);
+                    return;
+                }
+                if let Some(image) = result {
+                    pane.release_rotation(cx);
+                    pane.previewer.rotated = Some(image);
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    fn poster_button(&self, preview:&Preview, cx:&mut Context<Self>) -> Option<AnyElement> {
+        if known_kind(&preview.path,&preview.entry)!=FileKind::Video ||
+            (self.previewer.pane_movie.is_some() && !self.playback_fallback()) {return None;}
+        self.on_disk(&preview.path)?;
+        let path = preview.path.clone();
+        Some(div().absolute().inset_0().flex().items_center().justify_center().child(
+            div().id("pane-media-action").cursor_pointer().rounded_full().p(theme::s_8())
+            .bg(gpui::black().opacity(0.55)).hover(|s|s.bg(gpui::black().opacity(0.8)))
+            .tooltip(crate::workspace::tooltip(t!("preview.video_play")))
+            .child(gpui::svg().path(crate::assets::Icon::PlayBadge.path()).size(theme::s_32()).text_color(gpui::white()))
+            .on_click(cx.listener(move |this,_:&ClickEvent,window,cx|{
+                cx.stop_propagation();
+                if this.playback_fallback() { this.previewer.video = None; }
+                this.previewer.pane_movie=Some(path.clone());
+                this.sync_video(window,cx);
+                cx.notify();
+            }))
+        ).into_any_element())
+    }
 }

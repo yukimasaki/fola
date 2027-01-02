@@ -975,7 +975,7 @@ pub(crate) fn title_marks(
             .px(px(4.))
             .h(px(24.))
             .text_size(theme::scaled_px(11.))
-            .text_color(theme::text_muted())
+            .text_color(theme::title_label(theme::text_muted()))
             .child(dot)
             .when(masked,|d|d.child(shield()))
             .when(standard, |d| {

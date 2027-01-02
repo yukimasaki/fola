@@ -4,6 +4,8 @@
 
 use super::*;
 mod menu_drag;
+mod options;
+mod pictures;
 use gpui::{Modifiers, MouseButton, px};
 fn advance(cx: &mut VisualTestContext, ms: u64) {
     cx.run_until_parked();

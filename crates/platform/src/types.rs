@@ -824,7 +824,9 @@ pub struct OpProgress {
     pub queue_place: std::sync::atomic::AtomicU32,
     /// How many jobs wait in the operation queue in all, this one included (see `queue_place`).
     pub queue_total: std::sync::atomic::AtomicU32,
-    /// Copied; now reading the copies back to compare ("Verify after copy").
+    /// A copy-based move must verify each file before retiring its source.
+    pub verify_move: std::sync::atomic::AtomicBool,
+    /// Reading transferred files back to compare with their sources.
     pub verifying: std::sync::atomic::AtomicBool,
     /// Reading what is in the destination before a copy or move, to find the names taken there.
     pub checking: std::sync::atomic::AtomicBool,
@@ -883,6 +885,23 @@ impl Work {
 }
 
 impl OpProgress {
+    /// Start the comparison phase, independent of the transfer engine's work units.
+    pub fn begin_verification(&self) {
+        use std::sync::atomic::Ordering;
+        self.set_work(Work {
+            done: 0,
+            total: self.bytes_total.load(Ordering::Relaxed),
+            in_bytes: true,
+        });
+        self.verifying.store(true, Ordering::Relaxed);
+    }
+
+    /// A pause also applies between comparison blocks, while both files are open.
+    pub fn compared(&self, n: u64) {
+        self.add_work_done(n);
+        self.wait_if_paused();
+    }
+
     /// What the bar shows now; the one way to read the work counters.
     pub fn work(&self) -> Work {
         use std::sync::atomic::Ordering;

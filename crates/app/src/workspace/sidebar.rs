@@ -238,6 +238,8 @@ pub(super) enum SidebarAction {
     /// Add to or remove from global search's network locations.
     ToggleSearchNetwork(PathBuf),
     /// Window menu (right click on the title bar).
+    WindowColorMenu,
+    WindowColor(Option<arke_core::tags::TagColor>, bool),
     WindowMinimize,
     WindowMaximize,
     WindowRestore,
@@ -361,6 +363,7 @@ pub(crate) struct DraggedPin {
     reason = "each page flag mirrors one page the window can show; the sidebar compares them, not a state machine"
 )]
 pub(super) struct SidebarProps {
+    pub(super) title_bg: Option<gpui::Rgba>,
     /// Home is showing: a place being renamed is renamed there, not in the sidebar.
     pub(super) home_open: bool,
     /// The Recycle Bin is showing in the active tab: its row is marked like the current folder.
@@ -1305,6 +1308,7 @@ impl Workspace {
             layout: Rc::clone(&self.tab_layout),
         };
         SidebarProps {
+            title_bg: self.title_layout.tint.and_then(|t| t.backdrop(false)),
             home_open: self.home_open(),
             recycle_open: self.recycle_open(),
             settings_open: self.settings_open(),
@@ -1367,7 +1371,7 @@ impl Sidebar {
             .w_full()
             .flex()
             .flex_col()
-            .children(self.render_brand_row(cx))
+            .children(theme::with_title_icons(self.props.title_bg, || self.render_brand_row(cx)))
             .children(self.vertical_navigation(cx))
             // Above the places while it is the first section (R-10); among them otherwise.
             .children(
@@ -1471,9 +1475,9 @@ fn here_layer(look: crate::motion::Look, strength: f32) -> AnyElement {
         .into_any_element()
 }
 
-fn here_look(strength: f32) -> crate::motion::Look {
+fn here_look(percent: u16) -> crate::motion::Look {
     let mut fill = theme::here_fill();
-    fill.a *= 0.9 * strength;
+    fill.a = crate::plugins::tab_style::active_alpha(fill.a, percent);
     crate::motion::Look {
         fill,
         line: Some(theme::here_line()),

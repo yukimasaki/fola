@@ -510,6 +510,11 @@ impl Workspace {
             SidebarAction::RequireSecure(url) => {
                 crate::remote_shell::revoke_insecure_http(&self.services.remotes, &url, cx);
             }
+            SidebarAction::WindowColorMenu => {}
+            SidebarAction::WindowColor(color, _) => {
+                self.tools.window_color = color;
+                cx.notify();
+            }
             SidebarAction::WindowMinimize => window.minimize_window(),
             SidebarAction::WindowMaximize => window.zoom_window(),
             SidebarAction::WindowRestore => {

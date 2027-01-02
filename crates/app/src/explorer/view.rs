@@ -315,7 +315,11 @@ impl Render for Explorer {
         let (window_id, view) = (window.window_handle().window_id(), cx.entity_id());
         self.media
             .update(cx, |m, cx| m.drawing(window_id, view, cx));
+        if self.display.folder_context != self.options_path().is_some() {
+            self.refresh_local_options(cx);
+        }
         self.before_render(window, cx);
+        self.prioritize_tree_refresh();
         let searching = self.search_box_state(window, cx) == layout::SearchBox::Typing;
         div()
             .id("explorer")
@@ -389,6 +393,7 @@ impl Render for Explorer {
                     )
                     .children((self.pane.split && self.pane.active).then(active_outline))
                     .children(searching.then(search_outline))
+                    .children(self.expanded_diff(cx))
                     .children(self.render_carried_tag(window, cx))
                     .children(self.render_toast_stack(cx)),
             )
@@ -562,7 +567,7 @@ impl Explorer {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let pane = self.render_preview_pane()?;
+        let pane = self.render_preview_pane(cx)?;
         let description = crate::a11y::active()
             .then(|| self.preview_a11y_description(cx))
             .flatten();
@@ -634,7 +639,7 @@ impl Explorer {
                     .into_any_element(),
             )
         } else {
-            Some(self.side_preview(frame))
+            Some(self.side_preview(frame,cx))
         };
         let description = crate::a11y::active()
             .then(|| self.preview_a11y_description(cx))

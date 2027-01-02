@@ -334,7 +334,10 @@ impl Explorer {
         }
         match event.keystroke.key.as_str() {
             "escape" => {
-                if !self.close_view_options(cx) && !self.escape_sort_options(cx) {
+                if !self.back_folder_options(cx)
+                    && !self.close_view_options(cx)
+                    && !self.escape_sort_options(cx)
+                {
                     window.focus(&self.list_focus, cx);
                 }
             }
@@ -425,8 +428,7 @@ pub(super) enum Choice {
     /// View options: a row density.
     Density(Density),
     /// View options: a switch.
-    HiddenScope(bool),
-    Markers(u8),
+    Folder(super::viewopts::local::Action),
     Switch(ViewSwitch),
 }
 
@@ -445,6 +447,29 @@ pub(super) enum ViewSwitch {
 }
 
 impl ViewSwitch {
+    pub(super) fn field(self) -> Option<super::viewopts::local::Field> {
+        use super::viewopts::local::Field;
+        match self {
+            Self::GroupRows => None,
+            Self::DetailsTree => Some(Field::Tree),
+            Self::ShowHidden => Some(Field::Hidden),
+            Self::ShowExtensions => Some(Field::Extensions),
+        }
+    }
+
+    pub(super) fn flip_for(self, s: &mut Settings, path: Option<&std::path::Path>) {
+        if self == Self::ShowHidden {
+            return s.flip_hidden_for(path);
+        }
+        if let Some(field) = self.field()
+            && let Some(path) = path
+            && field.flip_local(s, path)
+        {
+            return;
+        }
+        self.flip(s);
+    }
+
     /// Whether it is on: its setting, or for grouping whether the folder shown is `grouped`.
     pub(super) const fn on(self, s: &Settings, grouped: bool) -> bool {
         match self {
@@ -468,34 +493,16 @@ impl ViewSwitch {
 }
 
 impl Explorer {
-    /// A view options switch was flipped: its setting, for every tab, or the grouping of the
-    /// folder shown (#478).
-    pub(super) fn choose_markers(&self, n: u8, cx: &mut Context<Self>) {
-        if let Some(path) = self.display_path() {
-            let key = crate::folder_views::folder_key(path);
-            change(cx, |s| {
-                if n == 3 {
-                    s.marker_modes.remove(&key);
-                } else {
-                    s.marker_modes.insert(key, n);
-                }
-            });
-            cx.notify();
-        }
-    }
     pub(super) fn flip_hidden_scope(&self, cx: &mut Context<Self>) {
-        change(cx, |s| s.flip_hidden_for(self.display_path()));
-    }
-    pub(super) fn choose_hidden_scope(&self, local: bool, cx: &mut Context<Self>) {
-        if let Some(path) = self.display_path() {
-            change(cx, |s| s.pin_hidden(path, local));
-        }
+        change(cx, |s| {
+            ViewSwitch::ShowHidden.flip_for(s, self.display_path())
+        });
     }
     pub(super) fn flip_view_switch(&mut self, switch: ViewSwitch, cx: &mut Context<Self>) {
         match switch {
             ViewSwitch::ShowHidden => self.flip_hidden_scope(cx),
             ViewSwitch::GroupRows => self.toggle_grouping(cx),
-            _ => change(cx, |s| switch.flip(s)),
+            _ => change(cx, |s| switch.flip_for(s, self.options_path())),
         }
     }
 }
@@ -601,6 +608,10 @@ impl Explorer {
         let key = event.keystroke.key.as_str();
         let sort = self.sort_options.is_open();
         // A submenu first: Esc goes back one level at a time.
+        if !sort && !m.shift && matches!(key, "escape" | "left") && self.back_folder_options(cx) {
+            cx.stop_propagation();
+            return;
+        }
         if key == "escape" && !m.shift && self.close_sort_submenu(cx) {
             cx.stop_propagation();
             return;
@@ -618,6 +629,17 @@ impl Explorer {
             return;
         };
         let at = self.flyout.at.min(last);
+        if key == "right"
+            && !m.shift
+            && let Choice::Folder(
+                a
+                @ (super::viewopts::local::Action::Open | super::viewopts::local::Action::Edit(_)),
+            ) = choices[at]
+        {
+            self.choose_local(a, cx);
+            cx.stop_propagation();
+            return;
+        }
         if sort && !m.shift && matches!(key, "left" | "right") {
             self.sort_flyout_sideways(choices[at], key == "right", cx);
             cx.stop_propagation();
@@ -652,6 +674,8 @@ impl Explorer {
         self.flyout.at = to;
         if sort {
             self.sort_flyout_moved(&choices, cx);
+        } else if self.view_options.local {
+            self.view_options.local_scroll.scroll_to_item(to);
         }
         cx.stop_propagation();
         cx.notify();
@@ -708,9 +732,8 @@ impl Explorer {
             Choice::Layout(ViewMode::List) => self.view_list(&super::ViewList, window, cx),
             // The arrows move it.
             Choice::IconSize => {}
-            Choice::Density(density) => change(cx, |s| s.density = density),
-            Choice::Markers(n) => self.choose_markers(n, cx),
-            Choice::HiddenScope(local) => self.choose_hidden_scope(local, cx),
+            Choice::Density(density) => self.pick_density(density, cx),
+            Choice::Folder(action) => self.choose_local(action, cx),
             Choice::Switch(switch) => self.flip_view_switch(switch, cx),
         }
     }

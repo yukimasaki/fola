@@ -425,6 +425,10 @@ impl Workspace {
     /// search is in each pane's path box.
     /// A side showing Home has Home's title row while it is the active one (#1031).
     pub(super) fn title_lead(&self, row: AnyElement, cx: &mut Context<Self>) -> AnyElement {
+        self.with_title_tools(false, || self.build_title_lead(row, cx))
+    }
+
+    fn build_title_lead(&self, row: AnyElement, cx: &mut Context<Self>) -> AnyElement {
         let horizontal = Self::horizontal_tabs(cx);
         let mut lead = Vec::new();
         if crate::layout::TopUi::nav(cx) == 1 && !Self::tabs_in_title(cx) {
@@ -458,8 +462,7 @@ impl Workspace {
                 return None;
             }
             let view = self.active_view().clone();
-            let title = self.title_layout.clone();
-            let row = view.update(cx, |e, cx| e.render_title_row(&title, window, cx));
+            let row = view.update(cx, |e, cx| e.render_title_row(&self.title_layout, window, cx));
             // Without the sidebar's column (`theme::sidebar_gone`), the row starts with what its
             // top row had: the mark and Settings.
             if !theme::sidebar_gone() {
@@ -470,7 +473,7 @@ impl Workspace {
                     .flex()
                     .flex_none()
                     .items_center()
-                    .child(Self::window_lead(cx))
+                    .child(self.with_title_tools(false, || Self::window_lead(cx)))
                     .child(div().flex_1().min_w_0().child(row))
                     .into_any_element(),
             )

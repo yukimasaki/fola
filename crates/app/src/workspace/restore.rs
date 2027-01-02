@@ -22,7 +22,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.restore_top(session, window, cx);
+        self.restore_window_style(session, window, cx);
         let ids = self.restore_tabs(session, true, window, cx);
         self.restore_pages(session, &ids, window, cx);
         self.restore_shown_workspace(session.workspace.as_ref(), &ids, None);
@@ -41,7 +41,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.restore_top(session,window,cx);
+        self.restore_window_style(session,window,cx);
         let kept = self.active_view().entity_id();
         let showing = self
             .active_view()

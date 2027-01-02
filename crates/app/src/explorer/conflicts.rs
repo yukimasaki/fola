@@ -82,6 +82,8 @@ impl Side {
 pub(crate) struct Conflict {
     /// The item being copied or moved.
     pub(crate) source: PathBuf,
+    /// An earlier source with this name in the same transfer, not a destination file.
+    pub(crate) earlier_source: Option<PathBuf>,
     /// Its place from the destination: its name, or `Docs\a.txt` inside a folder that merges.
     pub(crate) rel: Arc<str>,
     /// The item being copied or moved, and what has its name there.
@@ -128,6 +130,9 @@ pub(crate) struct Scan {
     /// The operation as asked.
     pub(crate) op: FileOp,
     nodes: Vec<Node>,
+    blocked_links: Vec<PathBuf>,
+    // Only sources whose attributes were unavailable need another check on the fast path.
+    unreadable: HashSet<PathBuf>,
     /// The items whose names are taken, in the order found.
     pub(crate) conflicts: Vec<Conflict>,
     /// Some folder merges into a folder of the same name.
@@ -264,6 +269,8 @@ pub(super) fn can_merge(fs: &dyn Fs, source: &Path, target: &Path) -> bool {
 struct Scanner<'a> {
     fs: &'a dyn Fs,
     cancel: &'a AtomicBool,
+    copy: bool,
+    blocked_links: Vec<PathBuf>,
     conflicts: Vec<Conflict>,
     merges: bool,
     taken: HashMap<String, HashSet<String>>,
@@ -272,6 +279,16 @@ struct Scanner<'a> {
 impl Scanner<'_> {
     fn cancelled(&self) -> bool {
         self.cancel.load(Ordering::Relaxed)
+    }
+
+    // A merge promotes children to individual Shell items. Apply the same
+    // rule there as for an explicit selection, before reserving any names.
+    fn exclude_link(&mut self, path: &Path, dest: &Path, entry: &Entry) -> bool {
+        if entry.is_link() && would_follow_link(path, dest, self.copy) {
+            self.blocked_links.push(path.to_owned());
+            return true;
+        }
+        false
     }
 
     /// Notes a conflict and returns its node.
@@ -316,6 +333,7 @@ impl Scanner<'_> {
         }
         let (incoming, existing) = (Side::of(incoming), Side::of(existing));
         let conflict = Conflict {
+            earlier_source: None,
             source: source.to_path_buf(),
             rel: Arc::from(rel),
             incoming,
@@ -352,6 +370,9 @@ impl Scanner<'_> {
                 return None;
             }
             let child = source.join(&*entry.name);
+            if self.exclude_link(&child, target, entry) {
+                continue;
+            }
             let child_rel = Path::new(rel).join(&*entry.name);
             let child_rel = child_rel.to_string_lossy();
             match there.get(&entry.name) {
@@ -376,10 +397,16 @@ impl Scanner<'_> {
 /// destination that can't be read counts as empty: whatever turns out to be taken there is
 /// refused when the operation runs, never replaced.
 pub(crate) fn scan(fs: &dyn Fs, op: &FileOp, cancel: &AtomicBool) -> Option<Scan> {
+    scan_destination(fs, op, cancel, false)
+}
+
+fn scan_destination(fs: &dyn Fs, op: &FileOp, cancel: &AtomicBool, new_folder: bool) -> Option<Scan> {
     let (FileOp::Copy { sources, dest } | FileOp::Move { sources, dest }) = op else {
         return Some(Scan {
             op: op.clone(),
             nodes: Vec::new(),
+            blocked_links: Vec::new(),
+            unreadable: HashSet::new(),
             conflicts: Vec::new(),
             merges: false,
             taken: HashMap::new(),
@@ -387,17 +414,24 @@ pub(crate) fn scan(fs: &dyn Fs, op: &FileOp, cancel: &AtomicBool) -> Option<Scan
     };
     let is_copy = matches!(op, FileOp::Copy { .. });
     let home = path_key(dest);
-    let there = listing(fs, dest).unwrap_or_else(|| Listing::empty(fs, dest));
+    let there = if new_folder {
+        Listing::empty(fs, dest.parent().unwrap_or(dest))
+    } else {
+        listing(fs, dest).unwrap_or_else(|| Listing::empty(fs, dest))
+    };
     let mut scanner = Scanner {
         fs,
         cancel,
+        copy: is_copy,
+        blocked_links: Vec::new(),
         conflicts: Vec::new(),
         merges: false,
         taken: HashMap::from([(home.clone(), there.lowered().collect())]),
     };
     // What earlier items of this operation put into the destination, by name as it matches them.
-    let mut given: HashMap<String, Side> = HashMap::new();
+    let mut given: HashMap<String, (Side, &Path)> = HashMap::new();
     let mut nodes = Vec::new();
+    let mut unreadable = HashSet::new();
     for source in sources {
         if scanner.cancelled() {
             return None;
@@ -405,6 +439,16 @@ pub(crate) fn scan(fs: &dyn Fs, op: &FileOp, cancel: &AtomicBool) -> Option<Scan
         let Some(name) = source.file_name().map(|n| n.to_string_lossy().into_owned()) else {
             continue;
         };
+        let entry = fs.stat(source).ok();
+        if entry.is_none() && would_follow_link(source, dest, is_copy) {
+            unreadable.insert(source.clone());
+        }
+        if entry
+            .as_ref()
+            .is_some_and(|e| scanner.exclude_link(source, dest, e))
+        {
+            continue;
+        }
         let own = source.parent().is_some_and(|p| path_key(p) == home);
         if own {
             // Into its own folder: a copy keeps both, a move has nothing to do.
@@ -416,12 +460,12 @@ pub(crate) fn scan(fs: &dyn Fs, op: &FileOp, cancel: &AtomicBool) -> Option<Scan
             }
             continue;
         }
-        let entry = fs.stat(source).ok();
         let side = entry.as_ref().map_or(Side::UNKNOWN, Side::of);
         let key = there.key(&name);
-        if let Some(earlier) = given.get(&key).copied() {
+        if let Some((earlier, first)) = given.get(&key).copied() {
             // Another item of this operation takes the name first.
             let conflict = Conflict {
+                earlier_source: Some(first.to_path_buf()),
                 source: source.clone(),
                 rel: Arc::from(name.as_str()),
                 incoming: side,
@@ -431,7 +475,7 @@ pub(crate) fn scan(fs: &dyn Fs, op: &FileOp, cancel: &AtomicBool) -> Option<Scan
             nodes.push(scanner.ask(conflict, dest));
             continue;
         }
-        given.insert(key, side);
+        given.insert(key, (side, source));
         match (there.get(&name), &entry) {
             (None, _) => {
                 scanner.take(dest, &name);
@@ -446,6 +490,7 @@ pub(crate) fn scan(fs: &dyn Fs, op: &FileOp, cancel: &AtomicBool) -> Option<Scan
             // The item can't be read: asked about as a whole, kept as both or skipped.
             (Some(existing), None) => {
                 let conflict = Conflict {
+                    earlier_source: None,
                     source: source.clone(),
                     rel: Arc::from(name.as_str()),
                     incoming: side,
@@ -458,6 +503,8 @@ pub(crate) fn scan(fs: &dyn Fs, op: &FileOp, cancel: &AtomicBool) -> Option<Scan
     }
     Some(Scan {
         op: op.clone(),
+        blocked_links: scanner.blocked_links,
+        unreadable,
         nodes,
         conflicts: scanner.conflicts,
         merges: scanner.merges,
@@ -489,6 +536,32 @@ pub(crate) fn settle(scan: &Scan, choices: &[Choice]) -> Option<SettledOp> {
         if let Some(source) = settling.place(node) {
             kept.insert(path_key(source));
         }
+    }
+    if !scan.blocked_links.is_empty() {
+        // An explicit descendant must never become an independent source
+        // just because its link was excluded. Keep the containing folders.
+        let blocked: HashSet<_> = scan.blocked_links.iter().map(|p| path_key(p)).collect();
+        let below = |p: &Path| p.ancestors().any(|a| blocked.contains(&path_key(a)));
+        settling.items.retain(|item| !below(&item.source));
+        let parents: HashSet<_> = scan
+            .blocked_links
+            .iter()
+            .flat_map(|p| p.ancestors().skip(1))
+            .map(path_key)
+            .collect();
+        settling
+            .emptied
+            .retain(|p| !parents.contains(&path_key(p)) && !below(p));
+        kept.retain(|p| !below(Path::new(p)));
+        let actual: HashSet<_> = settling
+            .items
+            .iter()
+            .filter_map(Placed::target)
+            .map(|p| path_key(&p))
+            .collect();
+        settling
+            .replaced
+            .retain(|r| actual.contains(&path_key(&r.path)));
     }
     if settling.items.is_empty() && (settling.emptied.is_empty() || !scan.conflicts.is_empty()) {
         return None;
@@ -612,6 +685,43 @@ fn answered_before(conflicts: &[Conflict], earlier: &[(Conflict, Choice)]) -> Op
 /// How often a job waiting for the user's answer looks at its Cancel.
 const ANSWER_POLL: Duration = Duration::from_millis(50);
 
+/// Resolve collisions between sources before making a directory. The ordinary
+/// scan after creation still checks for changes and reuses only identical answers.
+pub(super) fn before_create(
+    op: &FileOp, fs: &dyn Fs, progress: &Arc<OpProgress>, ask: &flume::Sender<AppEvent>,
+) -> Result<Answers, OpOutcome> {
+    let FileOp::Move { sources, .. } = op else { return Ok(Vec::new()) };
+    let mut names = HashSet::new();
+    if sources.len() < 2 || sources.iter().filter_map(|p| p.file_name())
+        .all(|n| names.insert(n.to_string_lossy().to_lowercase())) {
+        return Ok(Vec::new());
+    }
+    let scan = Arc::new(scan_destination(fs, op, &progress.cancel, true).ok_or(OpOutcome::Cancelled)?);
+    let choices = choices_for(&scan, progress, ask, &[])?;
+    Ok(scan.conflicts.iter().cloned().zip(choices).collect())
+}
+
+// Windows may dereference a top-level junction when given it as a copy
+// source, even though it skips junctions encountered within a directory.
+pub(super) fn would_follow_link(source: &Path, dest: &Path, copy: bool) -> bool {
+    cfg!(windows)
+        && !off_disk(source)
+        && (copy || off_disk(dest) || !crate::op_queue::same_volume(source, dest))
+}
+
+pub(super) fn link_error(source: &Path) -> crate::shell::ShellError {
+    std::io::Error::other(
+        rust_i18n::t!(
+            "error.link_transfer",
+            name = super::confirm::item_name(source)
+        )
+        .into_owned(),
+    )
+    .into()
+}
+
+pub(super) type TransferEnd = Result<OpOutcome, crate::shell::ShellError>;
+
 /// Settles the name conflicts of `op` (a copy or move) before it runs, on the job's own thread:
 /// reads the destination (the job's progress says it is checking), and when names are taken,
 /// asks the user through `ask` and waits for the answer, unless `earlier` already holds the
@@ -623,35 +733,132 @@ pub(crate) fn settle_with_user(
     progress: &Arc<OpProgress>,
     ask: &flume::Sender<AppEvent>,
     earlier: &[(Conflict, Choice)],
-) -> Result<Option<SettledOp>, OpOutcome> {
+) -> Result<Option<SettledOp>, TransferEnd> {
     progress.checking.store(true, Ordering::Relaxed);
     let started = std::time::Instant::now();
     let scanned = scan(fs, op, &progress.cancel);
     progress.checking.store(false, Ordering::Relaxed);
-    let scan = Arc::new(scanned.ok_or(OpOutcome::Cancelled)?);
+    let scan = Arc::new(scanned.ok_or(Ok(OpOutcome::Cancelled))?);
     log::info!(
         "{} name conflicts found in {:?}",
         scan.conflicts.len(),
         started.elapsed()
     );
-    if scan.conflicts.is_empty() {
-        return Ok(settle(&scan, &[]));
-    }
-    if let Some(choices) = answered_before(&scan.conflicts, earlier) {
+    let choices = choices_for(&scan, progress, ask, earlier).map_err(Ok)?;
+    if !choices.is_empty() {
         log::info!("{}", scan.describe(&choices));
-        return Ok(settle(&scan, &choices));
+    }
+    let plan = settle(&scan, &choices);
+    if let Some(first) = scan.blocked_links.first() {
+        let count = plan.as_ref().map_or(0, |plan| plan.items.len());
+        if count == 0 {
+            return Err(Err(link_error(first)));
+        }
+        let ready = confirm_safety(
+            ask,
+            progress,
+            rust_i18n::t!(op.verb()).into_owned(),
+            rust_i18n::t!(
+                "transfer.links_body",
+                count = count,
+                skipped = scan.blocked_links.len()
+            )
+            .into_owned(),
+            rust_i18n::t!("transfer.links_continue").into_owned(),
+        );
+        if !ready {
+            return Err(Ok(OpOutcome::Cancelled));
+        }
+    }
+    if let Some(plan) = &plan {
+        validate_sources(
+            fs,
+            plan,
+            &scan,
+            !choices.is_empty() || !scan.blocked_links.is_empty(),
+        )
+        .map_err(Err)?;
+    }
+    Ok(plan)
+}
+
+fn validate_sources(
+    fs: &dyn Fs,
+    plan: &SettledOp,
+    scan: &Scan,
+    after_prompt: bool,
+) -> Result<(), crate::shell::ShellError> {
+    if after_prompt {
+        return check_replay(fs, plan);
+    }
+    if !scan.unreadable.is_empty() {
+        check_sources(fs, plan, |p| scan.unreadable.contains(p))?;
+    }
+    Ok(())
+}
+
+// A delay (conflict prompt, elevation or another attempt) can change a
+// previously plain item into a junction. Never replay the old assumption.
+pub(super) fn check_replay(fs: &dyn Fs, plan: &SettledOp) -> Result<(), crate::shell::ShellError> {
+    check_sources(fs, plan, |_| true)
+}
+
+fn check_sources(
+    fs: &dyn Fs,
+    plan: &SettledOp,
+    include: impl Fn(&Path) -> bool,
+) -> Result<(), crate::shell::ShellError> {
+    for item in &plan.items {
+        if !include(&item.source) || !would_follow_link(&item.source, &item.folder, !plan.is_move())
+        {
+            continue;
+        }
+        let entry = fs.stat(&item.source).map_err(|err| {
+            crate::shell::ShellError::Io(std::io::Error::new(
+                err.kind(),
+                format!("{} ({err})", super::confirm::item_name(&item.source)),
+            ))
+        })?;
+        if entry.is_link() {
+            return Err(link_error(&item.source));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn confirm_safety(
+    ask: &flume::Sender<AppEvent>,
+    progress: &Arc<OpProgress>,
+    title: String,
+    body: String,
+    ok: String,
+) -> bool {
+    let (reply, answer) = flume::bounded(1);
+    let question = AppEvent::SafetyAsk(Box::new(super::confirm::SafetyAsk {
+        title,
+        body,
+        ok,
+        reply,
+        progress: Arc::clone(progress),
+    }));
+    ask_user(ask, question, &answer, progress) == Some(true)
+        && !progress.cancel.load(Ordering::Relaxed)
+}
+
+fn choices_for(
+    scan: &Arc<Scan>, progress: &Arc<OpProgress>, ask: &flume::Sender<AppEvent>,
+    earlier: &[(Conflict, Choice)],
+) -> Result<Vec<Choice>, OpOutcome> {
+    if let Some(choices) = answered_before(&scan.conflicts, earlier) {
+        return Ok(choices);
     }
     let (reply, answer) = flume::bounded(1);
     let question = AppEvent::ConflictAsk(Box::new(Ask {
-        scan: Arc::clone(&scan),
+        scan: Arc::clone(scan),
         progress: Arc::clone(progress),
         reply,
     }));
-    let choices = ask_user(ask, question, &answer, progress)
-        .flatten()
-        .ok_or(OpOutcome::Cancelled)?;
-    log::info!("{}", scan.describe(&choices));
-    Ok(settle(&scan, &choices))
+    ask_user(ask, question, &answer, progress).flatten().ok_or(OpOutcome::Cancelled)
 }
 
 /// Puts a job's `question` to the user, through `ask`, and waits for what comes back on `answer`;
@@ -1022,6 +1229,77 @@ mod tests {
         fs
     }
 
+    #[test]
+    #[cfg(windows)]
+    fn inaccessible_sources_are_checked_without_restat_of_known_siblings() {
+        let fs = FakeFs::new();
+        fs.insert_dir(r"C:\src", vec![file("known", 1, 1)]);
+        fs.insert_dir(r"D:\dst", vec![]);
+        let scan = scanned(&fs, &copy(&[r"C:\src\known", r"C:\src\missing"], r"D:\dst"));
+        assert_eq!(scan.unreadable.len(), 1);
+        let plan = settle(&scan, &[]).unwrap();
+        assert!(validate_sources(&*fs, &plan, &scan, false).is_err());
+        fs.insert_dir(r"C:\src", vec![dir_link("missing")]);
+        assert!(validate_sources(&*fs, &plan, &scan, false).is_err());
+        fs.remove(Path::new(r"C:\src"), "missing");
+        fs.remove(Path::new(r"C:\src"), "known");
+        fs.insert_dir(r"C:\src", vec![file("missing", 1, 1)]);
+        assert!(validate_sources(&*fs, &plan, &scan, false).is_ok());
+        assert!(validate_sources(&*fs, &plan, &scan, true).is_err());
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn promoted_junction_stays_out_of_transfers_and_retries() {
+        let fs = FakeFs::new();
+        fs.insert_dir(r"C:\src", vec![dir("A")]);
+        fs.insert_dir(r"C:\src\A", vec![dir_link("Alias"), file("plain", 1, 1)]);
+        fs.insert_dir(r"C:\dst", vec![dir("A")]);
+        fs.insert_dir(r"C:\dst\A", vec![]);
+        let scan = scanned(&fs, &copy(&[r"C:\src\A"], r"C:\dst"));
+        assert_eq!(scan.blocked_links, [PathBuf::from(r"C:\src\A\Alias")]);
+        let plan = settle(&scan, &[]).unwrap();
+        assert_eq!(plan.items.len(), 1);
+        assert_eq!(plan.items[0].source, Path::new(r"C:\src\A\plain"));
+        assert!(check_replay(&*fs, &plan).is_ok());
+        fs.insert_dir(r"D:\dst", vec![dir("A")]);
+        fs.insert_dir(r"D:\dst\A", vec![]);
+        let mv = scanned(&fs, &moving(&[r"C:\src\A"], r"D:\dst"));
+        let mv = settle(&mv, &[]).unwrap();
+        assert_eq!(
+            super::super::ops::move_effects(&*fs, &mv, &Ok(OpOutcome::Done), None).unwrap(),
+            [PathBuf::from(r"C:\src\A\plain")]
+        );
+        fs.remove(Path::new(r"C:\src\A"), "plain");
+        fs.insert_dir(r"C:\src\A", vec![dir_link("plain")]);
+        assert!(check_replay(&*fs, &plan).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn skipping_a_link_includes_its_selected_children_but_not_a_child_selected_alone() {
+        let fs = FakeFs::new();
+        fs.insert_dir(r"C:\src", vec![dir_link("Alias"), file("ok", 1, 1)]);
+        fs.insert_dir(r"C:\src\Alias", vec![file("file", 1, 1)]);
+        fs.insert_dir(r"D:\dst", vec![]);
+        let child = r"C:\src\Alias\file";
+        let items = [child, r"C:\src\Alias", r"C:\src\ok"];
+        for op in [copy(&items, r"D:\dst"), moving(&items, r"D:\dst")] {
+            let scan = scanned(&fs, &op);
+            let plan = settle(&scan, &[]).unwrap();
+            assert_eq!(plan.items.len(), 1);
+            assert_eq!(plan.items[0].source, Path::new(items[2]));
+            let moved = super::super::ops::move_effects(&*fs, &plan, &Ok(OpOutcome::Done), None);
+            assert_eq!(moved, plan.is_move().then(|| vec![PathBuf::from(items[2])]));
+        }
+        let scan = scanned(&fs, &copy(&[child], r"D:\dst"));
+        assert!(scan.blocked_links.is_empty());
+        assert_eq!(
+            settle(&scan, &[]).unwrap().items[0].source,
+            Path::new(child)
+        );
+    }
+
     /// A folder meeting a link to a folder merges into it like into a folder (#713): only the file
     /// of the same name inside is asked about, and it may be replaced.
     #[test]
@@ -1065,9 +1343,24 @@ mod tests {
         fs.insert_dir(r"C:\dst\Shared", vec![file("a.md", 1, 10)]);
         fs.insert_dir(r"C:\src\Shared", vec![file("a.md", 1, 10)]);
         let scan = scanned(&fs, &copy(&[r"C:\src\Shared"], r"C:\dst"));
+        assert_eq!(
+            scan.blocked_links.first().map(PathBuf::as_path),
+            Some(Path::new(r"C:\src\Shared"))
+        );
+        assert!(
+            scanned(&fs, &moving(&[r"C:\src\Shared"], r"C:\dst"))
+                .blocked_links
+                .is_empty()
+        );
+        assert!(
+            scanned(&fs, &moving(&[r"C:\src\Shared"], r"D:\dst"))
+                .blocked_links
+                .first()
+                .is_some()
+        );
         assert!(!scan.merges);
-        assert_eq!(rels(&scan), ["Shared"]);
-        assert!(!scan.conflicts[0].replaceable);
+        assert!(scan.conflicts.is_empty());
+        assert!(settle(&scan, &[]).is_none());
 
         let fs = FakeFs::new();
         fs.insert_dir(r"C:\src\Skill", vec![file("SKILL.md", 2, 20)]);
@@ -1185,6 +1478,7 @@ mod tests {
     #[test]
     fn earlier_answers_hold_only_for_the_same_conflicts() {
         let conflict = |size: u64| Conflict {
+            earlier_source: None,
             source: PathBuf::from(r"C:\src\a.txt"),
             rel: Arc::from("a.txt"),
             incoming: Side::of(&file("a.txt", 1, 10)),

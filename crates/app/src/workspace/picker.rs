@@ -30,6 +30,7 @@ pub(crate) struct Picker {
     _release: Subscription,
     place: Option<crate::settings::WindowPlace>,
     shown_folder: Option<PathBuf>,
+    save_anchor: SaveAnchor,
     last: Vec<(PathBuf, bool)>,
     error: bool,
     expanded: bool,
@@ -140,6 +141,7 @@ impl Picker {
                 });
             }),
             shown_folder: None,
+            save_anchor: SaveAnchor::default(),
             last: vec![],
             error: false,
             expanded: false,
@@ -149,6 +151,53 @@ impl Picker {
     }
 }
 impl Workspace {
+    #[cfg(all(test, windows))]
+    pub(crate) fn check_tree_picker(&mut self, win: &mut Window, cx: &mut Context<Self>) {
+        let root = self.active_view().read(cx).current_path().unwrap().to_owned();
+        let nested = root.join("alpha").join("a1.txt");
+        for save in [false, true] {
+            for (activated, edited) in [(false, false), (true, false), (false, true)] {
+                let (mut req, rx) = Request::profile_import();
+                req.id = 42;
+                req.dialog.caller = "file-test".to_string();
+                req.dialog.save = save;
+                req.dialog.types = vec!["Text (*.txt)".to_owned()];
+                self.picker = Some(Picker::new(req, win, cx));
+                let _ = self.picker_bar(cx);
+                let picker = self.picker.as_ref().unwrap();
+                assert_eq!(picker.last, [(nested.clone(), false)]);
+                if edited {
+                    picker.input.update(cx, |input, cx| input.set_text("other.txt".to_string(), cx));
+                }
+                if save && edited {
+                    // Folding the branch also clears the selection.
+                    self.active_view()
+                        .clone()
+                        .update(cx, |v, cx| v.fold_picker_branch_for_test(cx));
+                    let _ = self.picker_bar(cx);
+                    let p = self.picker.as_ref().unwrap();
+                    assert!(p.last.is_empty());
+                    assert_eq!(
+                        p.save_anchor.typed_path(Some(&root), "a1.txt"),
+                        Some(nested.clone())
+                    );
+                }
+                let paths = activated.then(|| vec![nested.clone()]);
+                self.submit_picker(paths, win, cx);
+                let expected = if !edited {
+                    nested.clone()
+                } else if save {
+                    root.join("alpha").join("other.txt")
+                } else {
+                    root.join("other.txt")
+                };
+                assert!(matches!(rx.try_recv(), Ok(Command::Choose(42, path, _))
+                    if PathBuf::from(&path) == expected));
+                self.picker = None;
+            }
+        }
+    }
+
     /// Give Enter a target when the caller already supplied a name or folder.
     /// Only do this on creation, never when the view refreshes after a click.
     pub(crate) fn focus_picker_name(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -220,21 +269,14 @@ impl Workspace {
                 if text.is_empty() {
                     return vec![];
                 }
-                if p.last.len() > 1 && text == names(&p.last) {
-                    return p
-                        .last
-                        .iter()
-                        .filter(|(_, d)| !*d)
-                        .map(|(f, _)| f.clone())
-                        .collect();
+                if let Some(files) = picked_files(&p.last, &text) {
+                    return files;
                 }
                 text = text.trim_matches('"').to_owned();
-                let name = PathBuf::from(&text);
-                if name.is_absolute() {
-                    vec![name]
-                } else {
-                    cwd.as_ref().map(|d| d.join(name)).into_iter().collect()
-                }
+                p.save_anchor
+                    .typed_path(cwd.as_deref(), &text)
+                    .into_iter()
+                    .collect()
             })
         };
         if selected.is_empty() {
@@ -336,7 +378,11 @@ impl Workspace {
         let view = self.active_view().read(cx);
         let targets = view.menu_targets();
         let cwd = (!self.page_shown()).then(|| view.display_path()).flatten();
+        let save_base = view.current_path().map(PathBuf::from);
         let p = self.picker.as_mut()?;
+        if p.req.dialog.save && !p.req.dialog.folders {
+            p.save_anchor.update(save_base.as_deref(), &targets);
+        }
         if p.req.dialog.folders {
             if p.last != targets || p.shown_folder.as_deref() != cwd {
                 p.shown_folder = cwd.map(PathBuf::from);
@@ -426,6 +472,16 @@ impl Workspace {
             types = types.child(list);
         }
         let format = d.types.get(d.index).cloned().unwrap_or_default();
+        let save_folder = if d.save && !d.folders {
+            let cwd = save_base.as_deref();
+            let value = p.input.read(cx).committed_text();
+            p.save_anchor
+                .typed_path(cwd, value.trim().trim_matches('"'))
+                .and_then(|path| path.parent().map(PathBuf::from))
+                .filter(|dir| Some(dir.as_path()) != cwd)
+        } else {
+            None
+        };
         let row = || div().flex().items_center().gap(px(10.));
         let scope = p.scope.clone();
         Some(
@@ -468,6 +524,19 @@ impl Workspace {
                 .border_color(theme::line())
                 .px(px(16.))
                 .py(px(10.))
+                .when_some(save_folder, |bar, dir| {
+                    let path = dir.to_string_lossy().replace('\\', "\\\u{200b}");
+                    bar.child(
+                        row()
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .w(px(118.))
+                                    .child(t!("plugins.picker_folder").to_string()),
+                            )
+                            .child(div().flex_1().min_w_0().child(path)),
+                    )
+                })
                 .child(
                     row()
                         .child(
@@ -598,6 +667,151 @@ fn names(items: &[(PathBuf, bool)]) -> String {
             .collect::<Vec<_>>()
             .join(" ")
     }
+}
+
+// A picker loses its selection when the user folds a branch. Keep the
+// chosen file separately, scoped to the directory in which it was picked.
+#[derive(Default)]
+struct SaveAnchor {
+    file: Option<(Option<PathBuf>, PathBuf)>,
+}
+
+impl SaveAnchor {
+    fn update(&mut self, cwd: Option<&std::path::Path>, items: &[(PathBuf, bool)]) {
+        // Search can return files outside the open folder, even on another
+        // volume or when Home has no current filesystem directory.
+        if let [(path, false)] = items
+            && (path.is_absolute() || cwd.is_some_and(|root| path.starts_with(root)))
+        {
+            if !self
+                .file
+                .as_ref()
+                .is_some_and(|(dir, file)| dir.as_deref() == cwd && file == path)
+            {
+                self.file = Some((cwd.map(PathBuf::from), path.clone()));
+            }
+        } else if !items.is_empty()
+            || self
+                .file
+                .as_ref()
+                .is_some_and(|(dir, _)| dir.as_deref() != cwd)
+        {
+            self.file = None;
+        }
+    }
+
+    // Both the destination label and the command use the same resolution.
+    // Even ".\\file" is an explicit override relative to the open directory.
+    fn typed_path(&self, cwd: Option<&std::path::Path>, text: &str) -> Option<PathBuf> {
+        let name = std::path::Path::new(text);
+        if name.is_absolute() {
+            return Some(name.to_owned());
+        }
+        if let Some((root, file)) = &self.file
+            && cwd == root.as_deref()
+            && (text.is_empty() || name.file_name() == Some(name.as_os_str()))
+        {
+            return Some(if text.is_empty() {
+                file.clone()
+            } else {
+                file.with_file_name(name)
+            });
+        }
+        let cwd = cwd?;
+        (!text.is_empty()).then(|| cwd.join(name))
+    }
+}
+
+// The edit shows leaf names only. Keep the actual selection (including nested
+// and search paths) until the user supplies a different name.
+fn picked_files(items: &[(PathBuf, bool)], text: &str) -> Option<Vec<PathBuf>> {
+    (!text.is_empty() && text == names(items)).then(|| {
+        items
+            .iter()
+            .filter(|(_, dir)| !*dir)
+            .map(|(path, _)| path.clone())
+            .collect()
+    })
+}
+
+#[test]
+#[cfg(windows)]
+fn picker_save_search_results_keep_the_volume_and_folder() {
+    use std::path::Path;
+    let open = Path::new(r"C:\local");
+    let hit = Path::new(r"D:\other\same.txt");
+    let mut anchor = SaveAnchor::default();
+    for base in [Some(open), None] {
+        anchor.update(base, &[(hit.to_owned(), false)]);
+        assert_eq!(anchor.typed_path(base, "same.txt").as_deref(), Some(hit));
+        anchor.update(base, &[]);
+        assert_eq!(
+            anchor.typed_path(base, "renamed.txt"),
+            Some(hit.with_file_name("renamed.txt"))
+        );
+        assert_eq!(
+            anchor.typed_path(base, r"C:\explicit.txt"),
+            Some(PathBuf::from(r"C:\explicit.txt"))
+        );
+        if base.is_some() {
+            assert_eq!(
+                anchor.typed_path(base, r".\here.txt"),
+                Some(open.join("here.txt"))
+            );
+        }
+        let changed = Some(Path::new(r"C:\moved"));
+        anchor.update(changed, &[]);
+        assert_eq!(
+            anchor.typed_path(changed, "same.txt"),
+            Some(PathBuf::from(r"C:\moved\same.txt"))
+        );
+    }
+}
+
+#[test]
+fn picker_preserves_nested_paths_until_edited() {
+    let nested = PathBuf::from("root").join("sub").join("item.txt");
+    let top = PathBuf::from("root").join("item.txt");
+    let mut items = vec![(nested.clone(), false)];
+    assert_eq!(picked_files(&items, "item.txt"), Some(vec![nested.clone()]));
+    assert_eq!(picked_files(&items, "other.txt"), None);
+    let base = top.parent();
+    let mut anchor = SaveAnchor::default();
+    anchor.update(base, &items);
+    anchor.update(base, &[]); // collapse or clear selection
+    assert_eq!(anchor.typed_path(base, "item.txt"), Some(nested.clone()));
+    assert_eq!(
+        anchor.typed_path(base, "new.txt"),
+        Some(nested.with_file_name("new.txt"))
+    );
+    assert_eq!(
+        SaveAnchor::default().typed_path(base, "new.txt"),
+        Some(top.with_file_name("new.txt"))
+    );
+    assert_eq!(
+        anchor.typed_path(base, "./other.txt"),
+        Some(top.with_file_name("other.txt"))
+    );
+    assert_eq!(
+        anchor.typed_path(base, "else/other.txt"),
+        Some(PathBuf::from("root/else/other.txt"))
+    );
+    let elsewhere = std::path::Path::new("elsewhere");
+    assert_eq!(
+        anchor.typed_path(Some(elsewhere), "new.txt"),
+        Some(elsewhere.join("new.txt"))
+    );
+    anchor.update(Some(elsewhere), &[]);
+    anchor.update(base, &[]);
+    assert_eq!(
+        anchor.typed_path(base, "new.txt"),
+        Some(top.with_file_name("new.txt"))
+    );
+    items.push((top.clone(), false));
+    assert_eq!(
+        picked_files(&items, &names(&items)),
+        Some(vec![nested, top])
+    );
 }
 
 fn folder_target(cwd: Option<&std::path::Path>, text: &str) -> Option<PathBuf> {

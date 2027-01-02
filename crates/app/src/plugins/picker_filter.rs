@@ -42,6 +42,14 @@ impl TypeFilter {
             ..Default::default()
         }
     }
+    pub(crate) fn accepts(&self, entry: &arke_core::Entry) -> bool {
+        entry.is_dir_like()
+            || (!self.folders
+                && (self.suffixes.is_empty() || {
+                    let name = entry.name.to_lowercase();
+                    self.suffixes.iter().any(|s| name.ends_with(s))
+                }))
+    }
     pub(crate) fn apply(
         &self,
         source: std::sync::Arc<Vec<arke_core::Entry>>,
@@ -58,13 +66,7 @@ impl TypeFilter {
         let shown: Arc<Vec<_>> = Arc::new(
             source
                 .iter()
-                .filter(|e| {
-                    e.is_dir_like()
-                        || (!self.folders && {
-                            let name = e.name.to_lowercase();
-                            self.suffixes.iter().any(|s| name.ends_with(s))
-                        })
-                })
+                .filter(|e| self.accepts(e))
                 .cloned()
                 .collect(),
         );

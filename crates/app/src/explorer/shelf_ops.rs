@@ -162,19 +162,14 @@ impl Explorer {
         if self.search.mode {
             return self.search_drag_items(ix);
         }
-        let (Some(model), Some(view)) = (self.model.as_ref(), self.view()) else {
-            return Vec::new();
-        };
-        if !view
-            .get(ix)
-            .is_some_and(|e| self.selection.contains(&e.name))
+        if self
+            .view()
+            .is_some_and(|v| v.get(ix).is_some_and(|e| self.selection.contains(&e.name)))
         {
-            return self.path_at(ix).into_iter().collect();
+            self.operation_items()
+        } else {
+            self.path_at(ix).into_iter().collect()
         }
-        view.iter()
-            .filter(|e| self.selection.contains(&e.name))
-            .map(|e| (model.path.join(&*e.name), e.is_dir_like()))
-            .collect()
     }
 
     /// After a file operation: items on the shelf may have moved or been deleted.

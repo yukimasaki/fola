@@ -46,6 +46,7 @@ pub(crate) struct Route {
     pub(crate) verb: &'static str,
     parents: HashSet<String>,
     dest: String,
+    pub(crate) planned: std::sync::Arc<str>,
 }
 
 fn key(path: &Path) -> String {
@@ -189,6 +190,7 @@ impl Route {
             tabs: PopupTabs::default(),
             parents,
             dest: key(dest),
+            planned: crate::explorer::ops::planned_target(sources, dest),
         })
     }
 }

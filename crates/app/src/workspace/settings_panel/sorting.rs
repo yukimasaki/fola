@@ -358,15 +358,6 @@ pub(super) fn size_units(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> AnyEle
     )
 }
 
-pub(super) fn kb_sizes(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> AnyElement {
-    card(
-        Icon::Dimensions,
-        t!("settings.kb_sizes"),
-        Some(t!("settings.kb_sizes_desc")),
-        switch("kb-sizes", p.s.kb_sizes, |st| st.kb_sizes = !st.kb_sizes),
-    )
-}
-
 /// The default grouping's choices (#1748, #1749): those of the toolbar's "Group by" list, which
 /// both take from [`group_picks`], with every column a folder can be sorted by.
 pub(super) fn group_options() -> Vec<(GroupPick, Cow<'static, str>)> {

@@ -221,6 +221,7 @@ pub(crate) struct ItemPicture {
     /// It is the file's own icon (a program's, a shortcut's), which fills a tile as a thumbnail
     /// does (#2315); the icon of a type or of a folder keeps the size of Arke's icons.
     pub(crate) own_icon: bool,
+    pub(crate) folder_insert: bool,
 }
 
 /// File path plus mtime and size: an edited file gets a new key and never a stale thumbnail.
@@ -1490,12 +1491,20 @@ fn box_shrink(src: &[u8], from: (u32, u32), to: (u32, u32)) -> Vec<u8> {
 }
 
 pub(crate) fn to_render_image(t: Thumbnail) -> Option<Arc<RenderImage>> {
+    display_pixels(t).map(render_bgra)
+}
+
+/// Convert once, before caching. GPUI takes ownership of BGRA bytes.
+pub(crate) fn display_pixels(t: Thumbnail) -> Option<image::RgbaImage> {
     let mut bgra = t.rgba;
     for p in bgra.as_chunks_mut::<4>().0 {
         p.swap(0, 2);
     }
-    let buffer = image::RgbaImage::from_raw(t.width, t.height, bgra)?;
-    Some(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])))
+    image::RgbaImage::from_raw(t.width, t.height, bgra)
+}
+
+pub(crate) fn render_bgra(buffer: image::RgbaImage) -> Arc<RenderImage> {
+    Arc::new(RenderImage::new(vec![image::Frame::new(buffer)]))
 }
 
 /// An SVG drawn as vectors to fit within `px`, with the renderer GPUI draws SVG pictures with. Drawn
@@ -2294,6 +2303,14 @@ impl MediaStore {
         self.pins.wanted().len()
     }
 
+    /// A cached picture can remain decoded after a view stops displaying it.
+    #[cfg(test)]
+    pub(crate) fn wants_thumbnail(&self, path: &Path) -> bool {
+        self.pins
+            .pinned()
+            .any(|key| key.path == path && key.kind == MediaKind::Thumbnail)
+    }
+
     /// Decoded bytes held (tests).
     #[cfg(test)]
     pub(crate) const fn decoded_bytes(&self) -> usize {
@@ -2349,6 +2366,7 @@ impl MediaStore {
         Some(ItemPicture {
             image: self.get_or_nearby(key)?,
             own_icon: key.is_own_icon(),
+            folder_insert: key.kind == MediaKind::FolderPictures,
         })
     }
 

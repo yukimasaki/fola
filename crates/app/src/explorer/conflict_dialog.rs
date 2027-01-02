@@ -186,6 +186,8 @@ fn question(ask: &Ask) -> (String, String) {
         _ => String::new(),
     };
     let mut body = match scan.conflicts.as_slice() {
+        conflicts if conflicts.iter().any(|c| c.earlier_source.is_some()) =>
+            t!("conflict.selected", dest = dest),
         [one] => t!("conflict.one", name = one.rel, dest = dest),
         many => t!(
             "conflict.many",
@@ -194,6 +196,12 @@ fn question(ask: &Ask) -> (String, String) {
         ),
     }
     .into_owned();
+    if super::ops::network_destination(&scan.op).is_some()
+        && scan.conflicts.iter().any(|c| c.replaceable && c.earlier_source.is_none())
+    {
+        body.push_str(&t!("confirm.gap"));
+        body.push_str(&t!("conflict.network_replace"));
+    }
     if scan.merges {
         body.push_str(&t!("confirm.gap"));
         body.push_str(&t!("conflict.merged"));
@@ -742,16 +750,22 @@ impl Explorer {
                             )
                         })
                 };
-                let incoming = t!(
-                    "conflict.incoming",
-                    details = details(&conflict.incoming, &time)
-                )
-                .into_owned();
-                let existing = t!(
-                    "conflict.existing",
-                    details = details(&conflict.existing, &time)
-                )
-                .into_owned();
+                let (incoming, existing) = if let Some(other) = &conflict.earlier_source {
+                    // Show the distinguishing parts even when the common path is very long.
+                    let mut common = conflict.source.parent();
+                    while let Some(dir) = common {
+                        if other.starts_with(dir) { break; }
+                        common = dir.parent();
+                    }
+                    let show = |path: &std::path::Path, side: &Side| {
+                        let rel = common.and_then(|d| path.strip_prefix(d).ok()).unwrap_or(path);
+                        format!("{} · {}", rel.display(), details(side, &time))
+                    };
+                    (show(&conflict.source, &conflict.incoming), show(other, &conflict.existing))
+                } else {
+                    (t!("conflict.incoming", details = details(&conflict.incoming, &time)).into_owned(),
+                     t!("conflict.existing", details = details(&conflict.existing, &time)).into_owned())
+                };
                 let label = {
                     let name = conflict.rel.to_string();
                     let (incoming, existing) = (incoming.clone(), existing.clone());

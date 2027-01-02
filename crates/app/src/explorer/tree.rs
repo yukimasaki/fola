@@ -22,7 +22,7 @@
 use crate::a11y::A11yExt as _;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use arke_core::tree::{self as core_tree, Expansion, TreeRow};
@@ -36,13 +36,9 @@ use gpui::{
 use rust_i18n::t;
 
 use super::{AppEvent, Explorer, ToggleTree, ViewMode};
+use super::sort_filter::{SortRevs, sort_entries};
 use crate::assets::Icon;
-use crate::settings::SettingsStore;
 use crate::theme;
-
-/// Expanded folders (and the column view's parent column) with at most this many items resort
-/// inline when the sort changes; larger ones are relisted in the background in the new order.
-pub(super) const INLINE_RESORT_MAX: usize = 2_000;
 
 /// The flattened entries and their rows.
 type FlatList = (Arc<Vec<Entry>>, Arc<Vec<TreeRow>>);
@@ -57,15 +53,20 @@ pub(super) struct ScrollAnchor {
 
 /// One expanded folder.
 struct Node {
+    options: crate::folder_options::RowOptions,
     /// Tells this node's events apart from an earlier node for the same folder.
     id: u64,
     service: DirService,
     model: DirModel,
+    sorted_extras: SortRevs,
+    rescan_pending: bool,
+    rescan_after_listing: bool,
 }
 
 /// The flattened list for one state of the folder shown and the expansions.
 struct FlatCache {
     key: (Gen, u64, usize, u64),
+    unfiltered: usize,
     entries: Arc<Vec<Entry>>,
     rows: Arc<Vec<TreeRow>>,
 }
@@ -77,6 +78,8 @@ struct Restore {
     path: PathBuf,
     /// Their row names (paths relative to `path`), parents before what is inside them.
     names: Vec<Arc<str>>,
+    // A completed rename can arrive just before its watcher notification.
+    wait_until: Option<std::time::Instant>,
 }
 
 /// A tab's tree state.
@@ -86,6 +89,8 @@ pub(super) struct Tree {
     /// Expanded folders by row name (path relative to the folder shown).
     nodes: HashMap<Arc<str>, Node>,
     next_id: u64,
+    refresh_view: Option<(usize,usize)>,
+    sorting: bool,
     /// Bumped whenever a node or its listing changes.
     revision: u64,
     flat: RefCell<Option<FlatCache>>,
@@ -99,14 +104,20 @@ impl Tree {
             enabled,
             nodes: HashMap::new(),
             next_id: 0,
+            refresh_view: None,
+            sorting: false,
             revision: 0,
             flat: RefCell::new(None),
             restore: None,
         }
     }
 
-    const fn changed(&mut self) {
+    fn changed(&mut self) {
         self.revision += 1;
+        if self.nodes.is_empty() {
+            self.refresh_view=None;
+            self.flat.get_mut().take();
+        }
     }
 
     /// Forgets the flattened list (`fresh.rs`); the next draw flattens it again.
@@ -147,6 +158,43 @@ impl Explorer {
         self.tree_active() && !self.tree.nodes.is_empty()
     }
 
+    /// Refresh once per expanded directory, never look up a folder rule for every row.
+    pub(super) fn sync_tree_options(&mut self, s: &crate::settings::Settings) {
+        let mut disabled = HashSet::new();
+        let mut changed = false;
+        for (name, node) in &mut self.tree.nodes {
+            let next = s.options_at(Some(&node.model.path)).rows(s);
+            if node.options.sizes != next.sizes {
+                changed = true;
+                if !next.sizes {
+                    disabled.insert(Arc::clone(name));
+                }
+            }
+            node.options = next;
+        }
+        if changed {
+            self.folder_sizes.update_branches(&disabled);
+        }
+    }
+
+    pub(super) fn row_options(&self, name: &str) -> crate::folder_options::RowOptions {
+        if self.tree_expanding()
+            && let Some(parent) = arke_core::tree::parent(name)
+            && let Some(node) = self.tree.nodes.get(parent)
+        {
+            return node.options;
+        }
+        crate::folder_options::RowOptions {
+            extensions: self.display.show_extensions,
+            thumbnails: self.display.show_thumbnails,
+            sizes: self.display.compute_sizes,
+        }
+    }
+
+    pub(super) fn tree_needs_sizes(&self) -> bool {
+        self.tree_expanding() && self.tree.nodes.values().any(|node| node.options.sizes)
+    }
+
     /// The flattened list, when the tree is on and something is expanded (else the plain listing
     /// is the list). Cached until the listing or an expansion changes.
     pub(super) fn tree_view(&self) -> Option<Arc<Vec<Entry>>> {
@@ -168,21 +216,42 @@ impl Explorer {
             return Some((Arc::clone(&cached.entries), Arc::clone(&cached.rows)));
         }
         let nodes = &self.tree.nodes;
-        let flat = core_tree::flatten(&model.entries, |name| match nodes.get(name) {
+        let mut flat = core_tree::flatten(&model.entries, |name| match nodes.get(name) {
             None => Expansion::Collapsed,
             Some(node) if node.model.entries.is_empty() && !node.model.complete => {
                 Expansion::Loading
             }
             Some(node) => Expansion::Open(&node.model.entries),
         });
+        let unfiltered = flat.entries.len();
+        if let Some(filter) = &self.picker_filter {
+            // Folders are always retained. Keep metadata in exactly the same
+            // order as the displayed entries, including the keyboard targets.
+            let mut kept = 0;
+            for i in 0..flat.entries.len() {
+                if filter.accepts(&flat.entries[i]) {
+                    flat.entries.swap(i, kept);
+                    flat.rows.swap(i, kept);
+                    kept += 1;
+                }
+            }
+            flat.entries.truncate(kept);
+            flat.rows.truncate(kept);
+        }
         let entries = Arc::new(flat.entries);
         let rows = Arc::new(flat.rows);
         *self.tree.flat.borrow_mut() = Some(FlatCache {
+            unfiltered,
             key,
             entries: Arc::clone(&entries),
             rows: Arc::clone(&rows),
         });
         Some((entries, rows))
+    }
+
+    pub(super) fn tree_counts(&self) -> Option<(usize, usize)> {
+        let entries = self.tree_view()?;
+        Some((entries.len(), self.tree.flat.borrow().as_ref()?.unfiltered))
     }
 
     /// Depth and state of list row `ix` (all top level when nothing is expanded).
@@ -229,12 +298,17 @@ impl Explorer {
                 .rounded(theme::r_4())
                 .cursor_pointer()
                 .hover(|s| s.bg(theme::wash_strong()))
+                .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.tree_hover_stop(event.position, cx);
+                }))
                 // Toggles without selecting the row or starting a drag.
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _: &MouseDownEvent, window, cx| {
                         cx.stop_propagation();
                         window.focus(&this.list_focus, cx);
+                        this.tree_hover_stop(window.mouse_position(), cx);
                         this.toggle_expanded(&name, cx);
                     }),
                 )
@@ -350,6 +424,31 @@ impl Explorer {
         self.tree.nodes.get(name).map(|node| &node.model)
     }
 
+    pub(super) fn listed_folder(&self, dir: &Path) -> Option<&DirModel> {
+        let model = self.model.as_ref()?;
+        if dir == model.path { return Some(model); }
+        self.tree_folder(dir.strip_prefix(&model.path).ok()?.to_str()?)
+    }
+
+    /// One expanded parent owns the output. Mixed selections use the pane root.
+    pub(super) fn operation_parent<'a>(&self, mut paths: impl Iterator<Item = &'a Path>) -> Option<&Path> {
+        let root = self.current_path()?;
+        if self.tree_expanding()
+            && let Some(parent) = paths.next().and_then(Path::parent)
+            && paths.all(|path| path.parent() == Some(parent))
+            && let Some(model) = self.listed_folder(parent)
+        {
+            return Some(&model.path);
+        }
+        Some(root)
+    }
+
+    pub(super) fn result_row(&self, parent: &Path, name: &str) -> Option<Arc<str>> {
+        self.listed_folder(parent)?;
+        let rel = parent.strip_prefix(self.current_path()?).ok()?;
+        Some(Arc::from(rel.join(name).to_str()?))
+    }
+
     /// Lists `entry` (a folder row) below itself.
     fn expand(&mut self, entry: &Entry, cx: &mut Context<Self>) {
         if !entry.is_dir_like() || self.tree.nodes.contains_key(&entry.name) {
@@ -378,15 +477,22 @@ impl Explorer {
             service = service.with_probe(probe);
         }
         let generation = service.navigate(path.clone(), self.tree_list_options()(&path));
+        let options = crate::settings::SettingsStore::try_global(cx)
+            .map(|store| {
+                let s = &store.read(cx).settings;
+                s.options_at(Some(&path)).rows(s)
+            })
+            .unwrap_or_else(|| self.row_options(&entry.name));
         let model = DirModel::new(path, generation, self.sort);
         self.tree
             .nodes
-            .insert(Arc::clone(&entry.name), Node { id, service, model });
+            .insert(Arc::clone(&entry.name), Node { id, service, model, options,
+                sorted_extras: SortRevs::default(), rescan_pending: false, rescan_after_listing:false });
         self.tree.changed();
         cx.notify();
     }
 
-    /// Hides everything below the folder row named `name`. A selection inside moves to the folder.
+    /// Collapse drops hidden selections. A pointer click never selects a new operation target.
     /// `follow`: a keyboard collapse, so the cursor (now on the folder) is scrolled into view.
     fn collapse(&mut self, name: &Arc<str>, follow: bool, cx: &mut Context<Self>) {
         let before = self.tree.nodes.len();
@@ -402,7 +508,7 @@ impl Explorer {
             .is_some_and(|c| core_tree::is_within(c, name));
         drop_within(&mut self.selection, |n| core_tree::is_within(n, name));
         if cursor_inside {
-            self.selection.select_name(Arc::clone(name));
+            self.selection.set_cursor_name(Some(Arc::clone(name)));
         }
         self.tree.changed();
         self.resolve_cursor();
@@ -455,10 +561,9 @@ impl Explorer {
         true
     }
 
-    /// Turns the setting on or off for every tab.
+    /// Follow the same scope as the switch in View options.
     pub(super) fn toggle_tree(&mut self, _: &ToggleTree, _: &mut Window, cx: &mut Context<Self>) {
-        let on = !self.tree.enabled;
-        SettingsStore::global(cx).update(cx, |s, cx| s.update(|st| st.details_tree = on, cx));
+        self.flip_view_switch(super::toolbar::ViewSwitch::DetailsTree, cx);
     }
 
     /// The setting changed.
@@ -479,6 +584,13 @@ impl Explorer {
         self.tree.nodes.clear();
         self.tree.changed();
         drop_within(&mut self.selection, |n| core_tree::parent(n).is_some());
+        if self.selection.cursor().is_some_and(|n| core_tree::parent(n).is_some()) {
+            self.selection.set_cursor_name(None);
+        }
+        // During navigation the new model is not installed yet.
+        if self.cursor.is_some() {
+            self.cursor = self.view().and_then(|v| self.selection.cursor_index(&v, None));
+        }
     }
 
     // ───────────────────────── Saved workspaces (#760) ─────────────────────────
@@ -512,7 +624,43 @@ impl Explorer {
             .collect();
         names.sort_by(|a, b| by_depth(a, b));
         names.dedup();
-        self.tree.restore = (!names.is_empty()).then_some(Restore { path, names });
+        self.tree.restore = (!names.is_empty()).then_some(Restore { path, names, wait_until: None });
+    }
+
+    /// After renaming a folder together with its contents, show those contents
+    /// under the final paths. Reuse the workspace expansion mechanism, including
+    /// its parent-before-child ordering. Undo and redo arrive through here too.
+    pub(super) fn restore_renamed_rows(
+        &mut self,
+        targets: &[&Path],
+        cx: &mut Context<Self>,
+    ) -> Option<Vec<Arc<str>>> {
+        if !self.tree_active() || targets.len() < 2 {
+            return None;
+        }
+        let root = self.current_path()?;
+        let rows: Vec<_> = targets.iter().map(|to| {
+            to.strip_prefix(root).ok()?.to_str().map(Arc::<str>::from)
+        }).collect::<Option<_>>()?;
+        let targets: HashSet<&str> = rows.iter().map(AsRef::as_ref).collect();
+        if !rows.iter().any(|row| core_tree::ancestor(row, |p| targets.contains(p)).is_some()) {
+            return None;
+        }
+        let mut dirs = HashSet::new();
+        for row in &rows {
+            let mut at = core_tree::parent(row);
+            while let Some(name) = at {
+                if !dirs.insert(name.to_owned()) { break; }
+                at = core_tree::parent(name);
+            }
+        }
+        let names: Vec<_> = dirs.into_iter().collect();
+        self.restore_expanded(root.to_path_buf(), &names);
+        if let Some(plan) = &mut self.tree.restore {
+            plan.wait_until = Some(std::time::Instant::now() + std::time::Duration::from_secs(5));
+        }
+        self.tree_apply_restore(cx);
+        Some(rows)
     }
 
     /// Expands what [`Self::restore_expanded`] asked for whose folder is listed by now. Runs
@@ -540,7 +688,7 @@ impl Explorer {
         if !self.tree_active() {
             return;
         }
-        let Restore { path, names } = restore;
+        let Restore { path, names, wait_until } = restore;
         let wanted: HashSet<&str> = names.iter().map(|n| &**n).collect();
         let found: HashMap<Arc<str>, Entry> = self
             .view()
@@ -566,13 +714,14 @@ impl Explorer {
                     |node| !node.model.complete,
                 )
             });
-            if parent_listing {
+            if parent_listing || wait_until.is_some_and(|t| std::time::Instant::now() < t) {
                 waiting.push(Arc::clone(name));
             }
         }
         if !waiting.is_empty() {
             self.tree.restore = Some(Restore {
                 path,
+                wait_until,
                 names: waiting,
             });
         }
@@ -594,43 +743,158 @@ impl Explorer {
         }
     }
 
-    /// F5 or hidden items toggled: list every expanded folder again (the old contents stay on
-    /// screen until the new ones arrive).
-    pub(super) fn tree_relist(&mut self) {
-        let opts = self.tree_list_options();
-        for node in self.tree.nodes.values_mut() {
-            node.model.generation = node
-                .service
-                .navigate(node.model.path.clone(), opts(&node.model.path));
+    pub(super) fn recheck_tree(&self) {
+        for node in self.tree.nodes.values() {
+            node.service.recheck();
         }
     }
 
-    /// The sort changed: expanded folders follow.
-    pub(super) fn tree_resort(&mut self) {
-        let spec = self.sort;
-        let opts = self.tree_list_options();
-        let mut changed = false;
-        for node in self.tree.nodes.values_mut() {
-            if node.model.sorted_by == spec {
-                continue;
+    /// F5 or hidden items toggled: list every expanded folder again (the old contents stay on
+    /// screen until the new ones arrive).
+    fn tree_viewport(&self)->(usize,usize) {
+        let height=self.laid_out_row_height();
+        if height<=px(0.){return (0,0);}
+        let handle=self.scroll.0.borrow();
+        let first=(-handle.base_handle.offset().y / height).floor().max(0.) as usize;
+        let count=(handle.base_handle.bounds().size.height / height).ceil().max(1.) as usize + 1;
+        (first,count)
+    }
+
+    fn visible_branches(&self,(first,count):(usize,usize))-> HashSet<Arc<str>> {
+        let mut visible=HashSet::new();
+        if let Some(view)=self.view(){
+            for row in first..first + count {
+                if let Some(entry) = self.item_at_row(row).and_then(|ix| view.get(ix)) {
+                    let mut name = Some(entry.name.as_ref());
+                    while let Some(rel) = name {
+                        if let Some((key, _)) = self.tree.nodes.get_key_value(rel) {
+                            visible.insert(Arc::clone(key));
+                        }
+                        name = core_tree::parent(rel);
+                    }
+                }
             }
-            if node.model.entries.len() <= INLINE_RESORT_MAX {
-                let sorted = service::resort(&node.model.entries, spec);
-                node.model.replace_sorted(Arc::new(sorted), spec);
-                changed = true;
-            } else {
+        }
+        visible
+    }
+
+    // Rendering covers wheel, scrollbar and keyboard scrolling. Once there
+    // are no more queued reads the ordinary render path is one Option check.
+    pub(super) fn prioritize_tree_refresh(&mut self){
+        let Some(old)=self.tree.refresh_view else{return};
+        if !self.tree_active(){self.tree.refresh_view=None;return;}
+        let viewport=self.tree_viewport();
+        if old==viewport{return;}
+        let visible=self.visible_branches(viewport);
+        let queued=DirService::prioritize_refresh(self.tree.nodes.iter().filter(|(_,node)|node.rescan_pending)
+            .map(|(rel,node)|(&node.service,visible.contains(rel))));
+        self.tree.refresh_view=queued.then_some(viewport);
+    }
+
+    pub(super) fn tree_relist(&mut self) {
+        if self.tree.nodes.is_empty() {
+            return;
+        }
+        let opts = self.tree_list_options();
+        let viewport=self.tree_viewport();
+        self.tree.refresh_view=(self.tree.nodes.len()>1).then_some(viewport);
+        let visible=self.visible_branches(viewport);
+        for priority in [true, false] {
+            for (rel, node) in &mut self.tree.nodes {
+                if visible.contains(rel) != priority {
+                    continue;
+                }
+                node.rescan_pending = true;
+                node.rescan_after_listing=false;
                 node.model.generation = node
                     .service
                     .navigate(node.model.path.clone(), opts(&node.model.path));
             }
         }
-        if changed {
-            self.tree.changed();
+    }
+
+    /// Reuse each listing, including its live watch. Slow sorts run in one batch
+    /// off-thread. A newer listing, sort, or expansion supersedes stale results.
+    pub(super) fn tree_resort(&mut self, revs: SortRevs, cx: &mut Context<Self>) {
+        if self.tree.sorting || self.tree.nodes.is_empty() { return; }
+        let spec = self.sort;
+        let mut batch = Vec::new();
+        let mut changed = false;
+        let start = std::time::Instant::now();
+        for (rel, node) in &mut self.tree.nodes {
+            let model = &mut node.model;
+            if !model.complete || (model.sorted_by == spec && node.sorted_extras == revs) { continue; }
+            // A listing with at most one row cannot move. Replacing it would
+            // invalidate the flattened tree every time a sibling size arrives.
+            if model.entries.len() <= 1 {
+                model.sorted_by = spec;
+                node.sorted_extras = revs;
+                continue;
+            }
+            if model.sorted_by == spec && revs.0.is_some() && self.folder_sizes.computing() {
+                continue;
+            }
+            if revs == SortRevs::default() && start.elapsed().as_millis() < 3
+                && let Some(sorted) = service::resort_at_once(&model.entries, spec) {
+                model.replace_sorted(Arc::new(sorted), spec);
+                node.sorted_extras = revs;
+                changed = true;
+            } else {
+                batch.push((Arc::clone(rel), node.id, model.version, Arc::clone(&model.entries)));
+            }
         }
+        if changed { self.tree.changed(); }
+        if batch.is_empty() { return; }
+        self.tree.sorting = true;
+        let extras = self.sort_extras(revs);
+        cx.spawn(async move |this, cx| {
+            let results = cx.background_executor().spawn(async move {
+                let mut children = extras.into_children();
+                batch.into_iter().map(|(rel, id, version, entries)| {
+                    let values = children.remove(&rel).unwrap_or_default();
+                    (rel, id, version, sort_entries(&entries, spec, &values))
+                }).collect::<Vec<_>>()
+            }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.tree.sorting = false;
+                let mut changed = false;
+                if this.sort == spec {
+                    for (rel, id, version, entries) in results {
+                        if let Some(node) = this.tree.nodes.get_mut(&rel)
+                            && node.id == id && node.model.version == version {
+                            node.model.replace_sorted(Arc::new(entries), spec);
+                            node.sorted_extras = revs;
+                            changed = true;
+                        }
+                    }
+                }
+                if changed {
+                    this.tree.changed();
+                    this.ensure_filtered(cx);
+                    this.resolve_cursor();
+                    cx.notify();
+                }
+                this.ensure_sorted(cx);
+            });
+        }).detach();
     }
 
     /// A listing, change or failure for the expanded folder `rel`.
-    pub(super) fn handle_tree_io(
+    pub(super) fn handle_tree_io(&mut self, node: u64, rel: &Arc<str>, event: IoEvent, cx: &mut Context<Self>) {
+        self.handle_tree_batch(std::iter::once((node, Arc::clone(rel), event)), cx);
+    }
+
+    pub(super) fn handle_tree_batch(&mut self, batch: impl Iterator<Item=(u64, Arc<str>, IoEvent)>, cx: &mut Context<Self>) {
+        let revision = self.tree.revision;
+        let anchor = self.scroll_anchor(None);
+        for (node, rel, event) in batch { self.apply_tree_event(node, &rel, event, cx); }
+        if self.tree.revision != revision {
+            self.after_content_change(cx);
+            self.restore_scroll_anchor(anchor);
+        }
+    }
+
+    fn apply_tree_event(
         &mut self,
         node_id: u64,
         rel: &Arc<str>,
@@ -641,23 +905,37 @@ impl Explorer {
         if self.tree.nodes.get(rel).is_none_or(|n| n.id != node_id) {
             return;
         }
-        // Rows of this folder come and go below its own row, possibly above what's on screen.
-        let anchor = self.scroll_anchor(None);
         let Some(node) = self.tree.nodes.get_mut(rel) else {
             return;
         };
         let current = node.service.current_gen();
+        let mut watched = false;
         let relist = match event {
             IoEvent::Listing {
                 generation,
                 entries,
                 sorted_by,
                 complete,
-                ..
+                cached, ..
             } if generation == current => {
-                node.model.set_snapshot(entries, sorted_by, complete) == DeltaOutcome::NeedsRescan
+                let mut again = node.model.set_snapshot(entries, sorted_by, complete) == DeltaOutcome::NeedsRescan;
+                if complete && !cached {
+                    node.rescan_pending = false;
+                    again |= std::mem::take(&mut node.rescan_after_listing);
+                    if !again {
+                        let mut selected: Vec<_> = self.selection.names()
+                            .filter(|name| core_tree::parent(name) == Some(rel.as_ref())).cloned().collect();
+                        if !selected.is_empty() {
+                            let present: HashSet<_> = node.model.entries.iter().map(|e| e.name.as_ref()).collect();
+                            selected.retain(|n| !present.contains(core_tree::leaf(n)));
+                            self.selection.remove_names(&selected);
+                        }
+                    }
+                }
+                again
             }
             IoEvent::Delta { generation, delta } if generation == current => {
+                watched = !delta.is_empty();
                 let removed: Vec<Arc<str>> = delta
                     .removed
                     .iter()
@@ -666,7 +944,13 @@ impl Explorer {
                 self.selection.remove_names(&removed);
                 node.model.apply_delta(delta) == DeltaOutcome::NeedsRescan
             }
-            IoEvent::NeedsRescan { generation } if generation == current => true,
+            IoEvent::NeedsRescan { generation } if generation == current => {
+                watched = true;
+                // A lost SMB watch during an in-flight refresh still needs
+                // a fresh subscription once this listing has landed.
+                node.rescan_after_listing=node.rescan_pending;
+                true
+            },
             IoEvent::ListFailed {
                 generation,
                 path,
@@ -684,31 +968,33 @@ impl Explorer {
                     .into_owned(),
                 );
                 self.collapse(&name, false, cx);
-                self.restore_scroll_anchor(anchor);
                 return;
             }
             // Stale: an earlier listing of this folder.
             _ => return,
         };
-        if relist && let Some(node) = self.tree.nodes.get_mut(rel) {
-            node.model.generation = node
-                .service
-                .navigate(node.model.path.clone(), opts(&node.model.path));
+        node.sorted_extras = SortRevs::default();
+        if relist && !node.rescan_pending {
+            node.rescan_pending = true;
+            node.model.generation = node.service.navigate(node.model.path.clone(), opts(&node.model.path));
         }
-        // A listing requested before the sort last changed arrives in the old order.
-        self.tree_resort();
+        if watched {
+            super::sizes::outdate(std::iter::once(node.model.path.clone()), cx);
+            self.invalidate_tree_sizes(rel, cx);
+            self.watched_change(cx);
+        }
         self.tree.changed();
-        self.after_content_change(cx);
-        self.restore_scroll_anchor(anchor);
     }
 
     // ───────────────────────── Keeping rows in place ─────────────────────────
 
-    /// Where `name` (or, with `None`, the first item at the top of the list) is on screen. Only
-    /// for the Details list with the tree on: the grid lays items out differently.
+    /// Keep the first visible row in place when rows above it shift.
     pub(super) fn scroll_anchor(&self, name: Option<&Arc<str>>) -> Option<ScrollAnchor> {
         // The plain list keeps its usual behavior; only nested rows shift what's on screen.
         if !self.tree_active() || (name.is_none() && !self.tree_expanding()) {
+            return None;
+        }
+        if name.is_none() && self.scroll.0.borrow().base_handle.offset().y >= px(0.) {
             return None;
         }
         let view = self.view()?;
@@ -794,6 +1080,11 @@ impl Explorer {
             gone.iter().any(|g| core_tree::is_within(n, g))
         });
         self.tree.changed();
+    }
+
+    #[cfg(all(test,windows))]
+    pub(crate) fn fold_picker_branch_for_test(&mut self,cx:&mut Context<Self>){
+        self.collapse(&Arc::from("alpha"),false,cx);
     }
 
     /// Full path of the expanded folder row `name` (tests).

@@ -194,7 +194,7 @@ pub(in crate::explorer) fn caption_group(window: &Window, cx: Option<&gpui::App>
                     .text_color(if close && crate::caption::close_edge_hovered() {
                         theme::on_signal()
                     } else {
-                        theme::text_muted()
+                        theme::title_icon(theme::text_muted())
                     })
                     .when(close, |d| {
                         d.group_hover(id, |s| s.text_color(theme::on_signal()))

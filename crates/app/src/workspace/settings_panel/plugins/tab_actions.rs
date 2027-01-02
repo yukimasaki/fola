@@ -93,6 +93,23 @@ pub(in crate::workspace::settings_panel) fn tab_icons(
     )
 }
 
+type Preferences = crate::settings::Settings;
+
+pub(in crate::workspace::settings_panel) fn progress_mode(s: &Preferences) -> u8 {
+    if s.tab_progress { 1 + u8::from(s.tab_flow) } else { 0 }
+}
+
+fn set_progress_mode(s: &mut Preferences, mode: u8) {
+    s.tab_progress = mode != 0;
+    // Preserve the previous animation preference while progress is hidden.
+    if s.tab_progress { s.tab_flow = mode == 2; }
+}
+
+pub(in crate::workspace::settings_panel) fn progress_options()
+-> [(u8, std::borrow::Cow<'static, str>); 3] {
+    [(0, t!("xt.no_progress")), (1, t!("xt.level")), (2, t!("xt.level_motion"))]
+}
+
 pub(in crate::workspace::settings_panel) fn tab_progress(
     p: &Page<'_>,
     _: &mut Context<SettingsPanel>,
@@ -101,19 +118,22 @@ pub(in crate::workspace::settings_panel) fn tab_progress(
         Icon::TabOpen,
         t!("xt.tab_progress"),
         None,
-        switch("tab-progress", p.s.tab_progress, |s| s.tab_progress = !s.tab_progress),
+        super::super::rows::choice(
+            "tab-progress", &progress_options(), progress_mode(p.s), set_progress_mode, p.ui,
+        ),
     )
 }
-pub(in crate::workspace::settings_panel) fn tab_flow(
-    p: &Page<'_>,
-    _: &mut Context<SettingsPanel>,
-) -> AnyElement {
-    card(
-        Icon::TabOpen,
-        t!("xt.tab_flow"),
-        None,
-        switch("tab-flow", p.s.tab_flow, |s| s.tab_flow = !s.tab_flow),
-    )
+
+#[test]
+fn old_progress_flags_and_the_three_choices_agree() {
+    for (enabled, flow, expected) in [(false,false,0),(false,true,0),(true,false,1),(true,true,2)] {
+        let mut s = Preferences { tab_progress: enabled, tab_flow: flow, ..Preferences::default() };
+        assert_eq!(progress_mode(&s), expected);
+        for mode in [0, 1, 2, 0] {
+            set_progress_mode(&mut s, mode);
+            assert_eq!(progress_mode(&s), mode);
+        }
+    }
 }
 pub(in crate::workspace::settings_panel) fn tab_mru(
     p: &Page<'_>,

@@ -1775,7 +1775,7 @@ impl Workspace {
             .items_center()
             .gap(theme::s_2())
             .pr(theme::s_8())
-            .children(Self::page_lead(cx))
+            .children(self.page_lead(cx))
             .child(
                 div()
                     .flex()
@@ -1787,12 +1787,14 @@ impl Workspace {
                         svg()
                             .path(Icon::Bolt.path())
                             .size(theme::icon())
-                            .text_color(theme::text_muted()),
+                            .text_color(self.with_title_tools(false, || theme::title_icon(theme::text_muted()))),
                     )
-                    .child(div().font_weight(theme::FW_STRONG).child(title)),
+                    .child(div().font_weight(theme::FW_STRONG)
+                        .text_color(self.with_title_tools(false, || theme::title_label(theme::text())))
+                        .child(title)),
             )
             .child(super::drag_area("whats-new-drag", cx).flex_1().h_full())
-            .children(Self::page_caption(window, cx));
+            .children(self.page_caption(window, cx));
         Some(
             div()
                 .id("whats-new-page")

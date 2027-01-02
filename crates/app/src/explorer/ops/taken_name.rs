@@ -178,7 +178,7 @@ impl Explorer {
             path: taken.path,
             new_name: taken.name,
         };
-        self.show_op_failure(op.verb(), &taken.error, Some(&op), None, None, cx);
+        self.show_op_failure(op.verb(), &taken.error, Some(&op), None, None, None, cx);
         cx.notify();
     }
 

@@ -44,6 +44,7 @@ pub(super) struct Row {
     pub(super) page: usize,
     pub(super) title: SharedString,
     /// The second line, when it is text.
+    values: Option<SharedString>,
     pub(super) desc: Option<SharedString>,
     /// More words it is found by (`registry.rs`).
     pub(super) keywords: &'static [&'static str],
@@ -63,6 +64,7 @@ struct Flash {
 
 /// The search box and what it found.
 pub(super) struct Search {
+    changed: bool,
     pub(super) input: Entity<TextInput>,
     _input: Subscription,
     /// The hit Enter goes to.
@@ -84,6 +86,7 @@ impl Search {
         Self {
             input,
             _input: subscription,
+            changed:false,
             cursor: 0,
             hits: Rc::default(),
             flash: None,
@@ -97,17 +100,24 @@ impl Search {
         self.input.read(cx).query_text().trim().to_owned()
     }
 
+    pub(super) fn inactive(&self, query:&str)->bool {
+        !self.changed && query.is_empty()
+    }
+
     /// Starts noting rows for this frame: all of them while `query` is typed, and the row to
     /// light while `category` (the page shown) is the one a hit went to.
     pub(super) fn begin(&self, query: &str, category: usize) {
+        CHANGED_ONLY.set(self.changed);
+        MODIFIED.set(false);
+        VALUES.replace(None);
         let target = self
             .flash
             .as_ref()
-            .filter(|f| query.is_empty() && f.page == category)
+            .filter(|f| self.inactive(query) && f.page == category)
             .cloned();
         BUILD.with_borrow_mut(|b| {
             b.page = 0;
-            b.rows = (!query.is_empty()).then(Vec::new);
+            b.rows = (!self.inactive(query)).then(Vec::new);
             b.target = target;
         });
     }
@@ -121,7 +131,8 @@ impl Search {
         if typed {
             self.input.update(cx, |i, cx| i.set_text("", cx));
         }
-        lit || typed
+        let changed=std::mem::take(&mut self.changed);
+        lit || typed || changed
     }
 
     /// The hits for `query` among `rows` (from [`finish`]) and the page names (`pages`, in
@@ -140,6 +151,7 @@ impl Search {
             .map(|(page, (title, _))| Row {
                 page,
                 title: title.clone(),
+                values:None,
                 desc: None,
                 keywords: &[],
                 whole_page: true,
@@ -150,7 +162,10 @@ impl Search {
         // Page by page, each page's name before its rows (the sort keeps the order they were
         // made in).
         all.sort_by_key(|r| (r.page, !r.whole_page));
-        let hits = matches(&all, query, &english);
+        if self.changed { all.retain(|r|!r.whole_page); }
+        let hits = if self.changed && query.trim().is_empty() {
+            all.into_iter().filter(|row| !row.whole_page).collect()
+        } else { matches(&all, query, &english) };
         let cursor = self.cursor.min(hits.len().saturating_sub(1));
         let list = results_list(&hits, pages, focused.then_some(cursor), cx);
         *self.hits.borrow_mut() = hits;
@@ -160,6 +175,9 @@ impl Search {
 
 thread_local! {
     /// Rows noted while the pages are built this frame (see the module docs).
+    static CHANGED_ONLY: Cell<bool> = const { Cell::new(false) };
+    static VALUES: RefCell<Option<String>> = const {RefCell::new(None)};
+    static MODIFIED: Cell<bool> = const { Cell::new(false) };
     static BUILD: RefCell<Build> = const {
         RefCell::new(Build { section:(0,false),
             page: 0,
@@ -206,15 +224,21 @@ pub(super) fn keywords(words: &'static [&'static str]) {
 
 /// A row was made (title and second line). Returns the serial to light it with when it is the row
 /// a hit went to.
+pub(super) fn modified(flag: bool, values:impl FnOnce()->Option<String>) {
+    MODIFIED.set(flag);
+    VALUES.replace(if flag && CHANGED_ONLY.get() {values()} else {None});
+}
+
 pub(super) fn note(title: &str, desc: Option<&str>) -> Option<usize> {
     BUILD.with_borrow_mut(|b| {
         let page = b.page;
         let keywords = b.keywords;
-        if let Some(rows) = &mut b.rows {
+        if let Some(rows) = &mut b.rows && (!CHANGED_ONLY.get() || MODIFIED.get()) {
             rows.push(Row {
                 page,
                 title: SharedString::from(title.to_owned()),
-                desc: desc.map(|d| SharedString::from(d.to_owned())),
+                values:VALUES.with_borrow(|v|v.clone().map(SharedString::from)),
+                desc:desc.map(|d| SharedString::from(d.to_owned())),
                 keywords,
                 whole_page: false,
                 section: b.section,
@@ -323,10 +347,16 @@ fn matches(rows: &[Row], query: &str, english: &dyn Fn(&str) -> Vec<String>) -> 
             all.push('\n');
             all.push_str(&texts(desc));
         }
+        if let Some(values)=&row.values {
+            all.push(' ');
+            all.push_str(&values.to_lowercase());
+        }
         for word in row.keywords {
             all.push('\n');
             // A locale key: its words in the UI language, and in English (#1118).
-            if word.starts_with("settings.") || word.starts_with("plugins.") {
+            if word.starts_with("settings.") || word.starts_with("plugins.")
+                || word.starts_with("xt.") || word.starts_with("hover.")
+            {
                 all.push_str(&rust_i18n::t!(*word).to_lowercase());
                 all.push('\n');
                 all.push_str(&rust_i18n::t!(*word, locale = "en").to_lowercase());
@@ -453,7 +483,8 @@ fn hit_row(
         .when(on, |d| d.bg(theme::list_selection(true)))
         .when(!on, |d| d.hover(|s| s.bg(theme::wash())))
         .child(super::row_icon(icon, theme::text_muted()))
-        .child(div().flex_1().min_w_0().truncate().child(title))
+        .child(div().flex_1().min_w_0().flex().flex_col().child(div().truncate().child(title))
+            .when(CHANGED_ONLY.get(),|d|d.children(hit.values.clone().map(|s|div().text_size(theme::fs_12()).text_color(theme::text_muted()).child(s)))))
         .when(!hit.whole_page, |d| {
             d.child(
                 div()
@@ -505,7 +536,10 @@ pub(super) fn search_box(
 ) -> AnyElement {
     let focused = search.input.focus_handle(cx).is_focused(window);
     let typed = !search.input.read(cx).text().is_empty();
+    let colored = crate::workspace::Workspace::colored_page_search(window, cx);
+    let backdrop = crate::plugins::title::search_backdrop(&search.input, colored, focused, cx);
     crate::components::search_frame(focused, typed)
+        .when_some(backdrop, |d, fill| d.bg(fill))
         .debug_selector(|| "settings-search".to_owned())
         // In the window's title row (the tabs not in the title bar), dragging the box moves the
         // window, as a folder's does there. Whether it was being typed in is read before the
@@ -535,7 +569,7 @@ pub(super) fn search_box(
                 .path(Icon::Search.path())
                 .size(theme::icon())
                 .flex_none()
-                .text_color(if typed {
+                .text_color(if typed || backdrop.is_some() {
                     theme::text_muted()
                 } else {
                     theme::text_subtle()
@@ -548,6 +582,17 @@ pub(super) fn search_box(
                 .overflow_hidden()
                 .child(search.input.clone()),
         )
+        .map(|d| d.child(div().id("settings-changed-only").cursor_pointer()
+            .rounded(theme::r_4()).px(theme::s_6()).py(theme::s_2()).max_w(gpui::relative(0.5)).truncate()
+            .bg(theme::wash_strong()).text_size(theme::fs_12()).when(search.changed,|d|d.text_color(theme::link_arrow())).child(if search.changed {format!("× {}",t!("prefs.changed_only"))}else{t!("prefs.changed_only").into_owned()})
+            .on_click(cx.listener(|this,_,window,cx|{
+                cx.stop_propagation();
+                let input = this.search.input.clone();
+                this.search.cursor = 0;
+                this.search.changed=!this.search.changed;
+                window.focus(&input.focus_handle(cx),cx);
+                cx.notify();
+            }))))
         .when(typed, |d| d.child(clear_button(cx)))
         .into_any_element()
 }
@@ -594,7 +639,9 @@ impl SettingsPanel {
             }
             InputEvent::Cancel => {
                 self.search.cursor = 0;
-                if input.read(cx).text().is_empty() {
+                if input.read(cx).text().is_empty() && self.search.changed {
+                    self.search.changed=false;
+                } else if input.read(cx).text().is_empty() {
                     window.focus(&self.focus, cx);
                 } else {
                     input.update(cx, |i, cx| i.set_text("", cx));
@@ -636,7 +683,7 @@ impl SettingsPanel {
         cx: &mut Context<Self>,
     ) -> bool {
         if !self.search.input.focus_handle(cx).is_focused(window)
-            || self.search.query(cx).is_empty()
+            || self.search.inactive(&self.search.query(cx))
         {
             return false;
         }
@@ -690,6 +737,7 @@ impl SettingsPanel {
         });
         REVEAL.set(self.search.flash.is_some());
         self.search.cursor = 0;
+        self.search.changed=false;
         self.search.hits.borrow_mut().clear();
         let input = self.search.input.clone();
         let focus = self.focus.clone();
@@ -716,6 +764,7 @@ mod tests {
         Row {
             page,
             title: SharedString::from(title.to_owned()),
+            values:None,
             desc: desc.map(|d| SharedString::from(d.to_owned())),
             keywords: &[],
             whole_page: false,
@@ -806,6 +855,19 @@ mod tests {
             ["Dark mode for code", "Theme"]
         );
         assert!(matches(&rows, "quicklook", &none).is_empty());
+    }
+
+    #[test]
+    fn progress_choices_and_legacy_label_find_the_same_row() {
+        let rows = [Row {
+            keywords: &["xt.tab_flow", "xt.level", "xt.level_motion"],
+            ..row(0, "Progress", None)
+        }];
+        for key in ["xt.tab_flow", "xt.level", "xt.level_motion"] {
+            let query = rust_i18n::t!(key, locale = "en");
+            assert_ne!(query, key);
+            assert_eq!(titles(&matches(&rows, &query, &|_| vec![])), ["Progress"]);
+        }
     }
 
     #[test]

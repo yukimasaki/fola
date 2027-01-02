@@ -1,4 +1,20 @@
 _version: 2
+hover.pin_limit:
+  en: "Pin limit reached. Close a pinned preview first."
+  zh-TW: "已達上限，請先關閉一個固定預覽。"
+  zh-CN: "已达上限，请先关闭一个固定预览。"
+  de: "Limit erreicht. Schließen Sie eine angeheftete Vorschau."
+  es: "Límite alcanzado. Cierra una vista previa fijada."
+  pt-BR: "Limite atingido. Feche uma prévia fixada."
+  ja: "固定できる上限に達しました。固定中のプレビューを閉じてください。"
+  ru: "Достигнут лимит. Закройте закреплённый просмотр."
+  fr: "Limite atteinte. Fermez un aperçu épinglé."
+  ko: "한도에 도달했습니다. 고정한 미리 보기를 닫으세요."
+  th: "ถึงขีดจำกัดแล้ว โปรดปิดตัวอย่างที่ปักหมุดไว้"
+  vi: "Đã đạt giới hạn. Hãy đóng một bản xem trước đã ghim."
+  it: "Limite raggiunto. Chiudi un’anteprima fissata."
+  pl: "Osiągnięto limit. Zamknij przypięty podgląd."
+  uk: "Досягнуто ліміту. Закрийте закріплений перегляд."
 plugins.hover:
   en: "Hover preview and video controls"
   zh-TW: "停留預覽和影片控制"

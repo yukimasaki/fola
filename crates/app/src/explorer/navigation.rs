@@ -20,6 +20,54 @@ use super::{
 };
 use crate::settings::SettingsStore;
 
+// Only automatic retries share a round. Manual opens and refreshes always go
+// straight to the server. Never hold the registry lock across DNS or TCP I/O.
+type ProbeRound = Arc<std::sync::OnceLock<bool>>;
+
+fn shared_retry(server: &str, probe: impl FnOnce() -> bool) -> bool {
+    use std::sync::Mutex;
+    use std::time::Instant;
+    static ROUNDS: Mutex<Vec<(String, Instant, ProbeRound)>> = Mutex::new(Vec::new());
+    let round = {
+        let mut rounds = ROUNDS.lock().unwrap_or_else(|err| err.into_inner());
+        rounds.retain(|(_, start, round)| {
+            round.get().is_none() || start.elapsed() < Duration::from_secs(1)
+        });
+        if let Some((_, _, round)) = rounds.iter().find(|(s, _, _)| s.eq_ignore_ascii_case(server)) {
+            Arc::clone(round)
+        } else {
+            let round = ProbeRound::default();
+            if rounds.len() < 128 {
+                rounds.push((server.to_owned(), Instant::now(), Arc::clone(&round)));
+            }
+            round
+        }
+    };
+    *round.get_or_init(probe)
+}
+
+#[test]
+fn auto_retry_shares_only_one_server_and_one_round() {
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|threads| {
+        for i in 0..32 {
+            let name = if i % 2 == 0 { "test-a" } else { "TEST-A" };
+            let calls = &calls;
+            threads.spawn(move || {
+                assert!(!shared_retry(name, || {
+                    calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    std::thread::sleep(Duration::from_millis(20));
+                    false
+                }));
+            });
+        }
+    });
+    assert_eq!(calls.into_inner(), 1);
+    assert!(shared_retry("test-b", || true));
+    std::thread::sleep(Duration::from_millis(1020));
+    assert!(shared_retry("test-a", || true));
+}
+
 /// Delay before showing "loading" for a pending listing, so fast folders don't flash blank.
 const LOADING_DELAY: Duration = Duration::from_millis(150);
 
@@ -529,6 +577,7 @@ impl Explorer {
             | ErrorAction::BrokenDrive(path)
             | ErrorAction::UnlistedDisc(path) => self.retry(path, cx),
             ErrorAction::RetryOp(op) => self.retry_op(*op, cx),
+            ErrorAction::RetryTransfer(id) => self.retry_job(id, cx),
             ErrorAction::OpenDefault(path) => self.open_file(path, cx),
             ErrorAction::ArchivePassword(path) => self.give_password(path),
             ErrorAction::Login(path) => {
@@ -612,6 +661,9 @@ impl Explorer {
             let mut delay = Duration::from_secs(5);
             while started.elapsed() < Duration::from_mins(10) {
                 cx.background_executor().timer(delay).await;
+                if started.elapsed() >= Duration::from_mins(10) {
+                    return;
+                }
                 delay = (delay * 2).min(Duration::from_secs(30));
                 let waiting = this
                     .update(cx, |this, _| {
@@ -632,7 +684,7 @@ impl Explorer {
                         .is_some_and(|server| {
                             // A server the probe misjudged (#1161) is tried again as it is.
                             !arke_core::net::probe_trusted(&server)
-                                || probe.reach(&server) == arke_core::net::Reach::Up
+                                || shared_retry(&server, || probe.reach(&server) == arke_core::net::Reach::Up)
                         });
                     let _ = tx.send(up);
                 });
@@ -656,6 +708,7 @@ impl Explorer {
     /// missed. No-op for local folders.
     pub(crate) fn recheck_network(&self) {
         self.dir_service.recheck();
+        self.recheck_tree();
     }
 
     /// Whether the path is inside a cloud-synced folder such as OneDrive: a sync root listed in the
@@ -1088,17 +1141,14 @@ impl Explorer {
     }
 
     /// The "Show or hide file name extensions" command (#880): flips the setting the view
-    /// options' "File name extensions" switch flips, for all tabs.
+    /// options' "File name extensions" switch flips, including a folder override.
     pub(super) fn toggle_extensions(
         &mut self,
         _: &ToggleExtensions,
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let show = !self.display.show_extensions;
-        SettingsStore::global(cx).update(cx, |s, cx| {
-            s.update(|st| st.show_extensions = show, cx);
-        });
+        self.flip_view_switch(super::toolbar::ViewSwitch::ShowExtensions, cx);
     }
 }
 

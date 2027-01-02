@@ -177,7 +177,8 @@ fn in_this_pc(path: &Path) -> Option<std::ffi::OsString> {
 /// ([`long_path::shell_form`]): on a share the shell can't parse it otherwise (#645). One in a
 /// drive's root is taken from This PC ([`in_this_pc`]).
 fn shell_item(path: &Path) -> Result<IShellItem, PlatformError> {
-    let form = long_path::shell_form(path);
+    let native = arke_core::site::windows_separators(path);
+    let form = long_path::shell_form(&native);
     let parse = |name: &std::ffi::OsStr| {
         let w = wide(name);
         // SAFETY: w is a NUL-terminated wide string that outlives the call.

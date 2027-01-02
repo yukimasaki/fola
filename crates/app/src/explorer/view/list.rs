@@ -816,7 +816,6 @@ impl Explorer {
             return Vec::new();
         };
         // Elsewhere (network shares) only type icons: they read no file.
-        let allowed = self.media_ok(&dir, cx);
         let visuals = crate::media::FileVisuals::get(cx);
         let threshold = if thumbnails {
             self.icons.size.thumbnail_stage()
@@ -825,22 +824,13 @@ impl Explorer {
         } else {
             0
         };
-        let thumb_px = (visuals.start <= threshold && self.display.show_thumbnails).then(|| {
+        let thumb_px = (visuals.start <= threshold && (self.display.show_thumbnails || self.tree_expanding())).then(|| {
             if thumbnails {
                 self.thumbnail_px()
             } else {
                 arke_core::thumbs::source_size(f32::from(theme::icon()), self.measured.ui_scale)
             }
         });
-        // A folder shows the pictures it holds (#324) in the icons view from medium icons up, with
-        // thumbnails on, and only on local disks: it reads the folder, which a network share or a
-        // cloud folder must not be made to do for every subfolder shown.
-        let folder_px = thumb_px
-            .filter(|_| visuals.folders)
-            .filter(|_| self.media_is_local(&dir, cx));
-        // Known folders (Desktop, Downloads...) show their own icon instead (#915). Those found by
-        // their desktop.ini are marked folders, which show none anyway.
-        let known = folder_px.map(|_| KnownHere::new(&dir, &self.known));
         // System icons come at the size they are drawn at, so they map 1:1 onto screen pixels: a
         // program's or a shortcut's own as big as a thumbnail (#2315).
         let (icon, own) = if thumbnails {
@@ -856,28 +846,11 @@ impl Explorer {
         // the items wanted are looked at, and the files read only where thumbnails are.
         let wanted_span =
             range.start.saturating_sub(range.len())..(range.end + range.len()).min(entries.len());
-        let shortcuts = if allowed {
-            self.shortcut_keys(&dir, entries, wanted_span.map(|ix| (ix, thumb_px)), cx)
-        } else {
-            std::collections::HashMap::new()
-        };
-        let key = |ix: usize| {
-            entries.get(ix).and_then(|e| {
-                let thumb_px = thumb_px.filter(|_| visuals.permits(e));
-                let key = if let Some(leads_to) = shortcuts.get(&ix) {
-                    leads_to.clone()
-                } else if allowed {
-                    folder_px
-                        .filter(|_| known.as_ref().is_none_or(|here| here.of(e).is_none()))
-                        .and_then(|px| MediaKey::folder_pictures(&dir, e, px))
-                        .or_else(|| MediaKey::sized(&dir, e, thumb_px))
-                } else {
-                    MediaKey::unread(&dir, e, thumb_px.is_some())
-                };
-                visuals.key(e, key, icon_px).map(|k|k.with_icon_sizes(icon_px,own_px))
-            })
-        };
-        let keys: Vec<Option<MediaKey>> = range.clone().map(key).collect();
+        let key = self.listing_keys(
+            &dir, entries, wanted_span, visuals, (thumb_px, icon_px, own_px),
+            |e| self.row_options(&e.name).thumbnails, cx,
+        );
+        let keys: Vec<Option<MediaKey>> = range.clone().map(&key).collect();
         // A page ahead, then a page back (scrolling back finds them still decoded).
         let prefetch_end = (range.end + range.len()).min(entries.len());
         let prefetch_start = range.start.saturating_sub(range.len());
@@ -885,8 +858,8 @@ impl Explorer {
             .iter()
             .flatten()
             .cloned()
-            .chain((range.end..prefetch_end).filter_map(key))
-            .chain((prefetch_start..range.start).rev().filter_map(key))
+            .chain((range.end..prefetch_end).filter_map(&key))
+            .chain((prefetch_start..range.start).rev().filter_map(&key))
             .collect();
         let view = cx.entity_id();
         self.media.update(cx, |m, cx| m.want(view, wanted, cx));
@@ -897,6 +870,55 @@ impl Explorer {
             .collect()
     }
 
+    /// Keep the same per-type preferences and cache keys in lists and popups.
+    /// Only the caller knows how far ahead, if at all, to probe shortcuts.
+    pub(in crate::explorer) fn listing_keys<'a>(
+        &self,
+        dir: &'a Path,
+        entries: &'a [Entry],
+        wanted_span: Range<usize>,
+        visuals: crate::media::FileVisuals,
+        (thumb_px, icon_px, own_px): (Option<u32>, u32, u32),
+        show: impl Fn(&Entry) -> bool + 'a,
+        cx: &mut Context<Self>,
+    ) -> impl Fn(usize) -> Option<MediaKey> + 'a {
+        let allowed = self.media_ok(dir, cx);
+        // A folder shows the pictures it holds (#324) in the icons view from medium icons up, with
+        // thumbnails on, and only on local disks: it reads the folder, which a network share or a
+        // cloud folder must not be made to do for every subfolder shown.
+        let folder_px = thumb_px
+            .filter(|_| visuals.folders)
+            .filter(|_| self.media_is_local(dir, cx));
+        // Known folders (Desktop, Downloads...) show their own icon instead (#915). Those found by
+        // their desktop.ini are marked folders, which show none anyway.
+        let known = folder_px.map(|_| KnownHere::new(dir, &self.known));
+        let shortcuts = if allowed {
+            self.shortcut_keys(dir, entries, wanted_span.map(|ix| {
+                (ix, thumb_px.filter(|_| entries.get(ix).is_some_and(&show)))
+            }), cx)
+        } else {
+            std::collections::HashMap::new()
+        };
+        move |ix: usize| {
+            entries.get(ix).and_then(|e| {
+                let enabled = thumb_px.is_some() && show(e);
+                let thumb_px = thumb_px.filter(|_| enabled && visuals.permits(e));
+                let key = if let Some(leads_to) = shortcuts.get(&ix) {
+                    leads_to.clone()
+                } else if allowed {
+                    folder_px
+                        .filter(|_| enabled)
+                        .filter(|_| known.as_ref().is_none_or(|here| here.of(e).is_none()))
+                        .and_then(|px| MediaKey::folder_pictures(dir, e, px))
+                        .or_else(|| MediaKey::sized(dir, e, thumb_px))
+                } else {
+                    MediaKey::unread(dir, e, thumb_px.is_some())
+                };
+                visuals.key(e, key, icon_px).map(|k| k.with_icon_sizes(icon_px, own_px))
+            })
+        }
+    }
+
     /// What the shortcuts and symbolic links among the `wanted` items of `entries` show for what
     /// they lead to, by item: a shortcut its target's thumbnail instead of its icon (#1660), a link
     /// to a file its target's thumbnail or icon (#1854), `None` for one that shows Arke's icon for
@@ -904,7 +926,7 @@ impl Explorer {
     /// folders whose files may be read. The media cache reads each once, in the background, and has
     /// nothing until then. Only the wanted items' kinds and extensions are looked at.
     pub(super) fn shortcut_keys(
-        &mut self,
+        &self,
         dir: &Path,
         entries: &[Entry],
         wanted: impl Iterator<Item = (usize, Option<u32>)>,
@@ -1575,7 +1597,7 @@ impl Explorer {
             } else if unlock {
                 t!("toast.unlock")
             } else {
-                t!("toast.retry")
+                t!("toast.reload_folder")
             },
             cx.listener(|this, _: &ClickEvent, window, cx| {
                 this.press_failed(0, window, cx);
@@ -1670,7 +1692,7 @@ impl Explorer {
             .child(outline_button(
                 "failed-reload",
                 Some(&self.failed_keys[3]),
-                t!("toast.retry"),
+                t!("toast.reload_folder"),
                 cx.listener(|this, _: &ClickEvent, w, cx| this.press_failed(3, w, cx)),
                 cx,
             ));

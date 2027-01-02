@@ -25,6 +25,7 @@ use std::{
 enum Kind {
     Warning,
     Confirm,
+    Review,
     Secret,
     Name,
     Hello,
@@ -39,6 +40,33 @@ struct Options {
     targets: Vec<String>,
     target: String,
     remap: String,
+    dest: usize,
+    #[serde(rename = "move")]
+    move_to_pc: bool,
+    backup: Vec<bool>,
+    migration: Vec<bool>,
+    detail: String,
+    drives: Vec<String>,
+}
+
+impl Options {
+    // Swap the two selections so going back also restores any manual tweaks.
+    fn choose(&mut self, moving: bool) {
+        if moving != self.move_to_pc {
+            let current = if self.move_to_pc {
+                &mut self.migration
+            } else {
+                &mut self.backup
+            };
+            *current = std::mem::take(&mut self.selected);
+            self.selected = if moving {
+                std::mem::take(&mut self.migration)
+            } else {
+                std::mem::take(&mut self.backup)
+            };
+            self.move_to_pc = moving;
+        }
+    }
 }
 #[derive(Deserialize)]
 struct Request {
@@ -98,8 +126,9 @@ pub(crate) fn run() -> ExitCode {
             theme::set_scale(look.ui_scale);
             theme::set_text_size(look.text_size);
             let (width, height): (f32, f32) = match req.kind {
-                Kind::Import => (500., 600.),
-                Kind::Export => (460., 510.),
+                Kind::Import => (550., 660.),
+                Kind::Export => (500., 600.),
+                Kind::Review => (560., 420.),
                 Kind::Hello => (350., 145.),
                 Kind::Warning | Kind::Confirm
                     if req.message.chars().count() > 78 || req.message.lines().count() > 2 =>
@@ -216,19 +245,26 @@ struct Panel {
 }
 impl Panel {
     fn new(req: Request, w: &mut Window, cx: &mut Context<Self>) -> Self {
+        let target = req.choices.as_ref().map_or(0, |o| o.dest);
         let mut s = Self {
             req,
             scope: cx.focus_handle(),
             default: cx.focus_handle(),
             inputs: vec![],
-            target: 0,
+            target,
             events: vec![],
             sent: false,
             scroll: Default::default(),
             drag: Default::default(),
         };
-        if matches!(s.req.kind, Kind::Name | Kind::Secret | Kind::Import) {
-            s.add(w, cx);
+        if s.req.kind == Kind::Import {
+            let rules = std::mem::take(&mut s.req.value);
+            for rule in rules.split('\n') {
+                s.add(rule.into(), w, cx);
+            }
+        } else if matches!(s.req.kind, Kind::Name | Kind::Secret) {
+            let value = std::mem::take(&mut s.req.value);
+            s.add(value, w, cx);
         }
         if let Some(input) = s.inputs.first().filter(|_| s.req.kind != Kind::Import) {
             w.focus(&input.focus_handle(cx), cx);
@@ -237,7 +273,7 @@ impl Panel {
         }
         s
     }
-    fn add(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    fn add(&mut self, value: String, w: &mut Window, cx: &mut Context<Self>) {
         let input = cx.new(|cx| {
             let mut t = TextInput::new(
                 if self.req.kind == Kind::Import {
@@ -252,14 +288,14 @@ impl Panel {
             if self.req.kind != Kind::Import {
                 t.set_max_len(256);
             }
-            t.set_text(self.req.value.clone(), cx);
+            t.set_text(value, cx);
             t.select_all_text(cx);
             t
         });
         self.events.push(
             cx.subscribe_in(&input, w, |s, _, event, w, cx| match event {
                 InputEvent::Cancel => cx.quit(),
-                InputEvent::Confirm if s.req.kind == Kind::Import => s.add(w, cx),
+                InputEvent::Confirm if s.req.kind == Kind::Import => s.add(String::new(), w, cx),
                 InputEvent::Confirm => s.accept(cx),
                 _ => {}
             }),
@@ -282,7 +318,11 @@ impl Panel {
             .map(|i| i.read(cx).text())
             .collect::<Vec<_>>()
             .join("\n");
-        let reply = serde_json::json!({"text":text,"target":self.target,"selected":self.req.choices.as_ref().map(|c|&c.selected)});
+        let reply = serde_json::json!({
+            "text": text, "target": self.target,
+            "selected": self.req.choices.as_ref().map(|c| &c.selected),
+            "move": self.req.choices.as_ref().is_some_and(|c| c.move_to_pc),
+        });
         let mut out = std::io::stdout().lock();
         let _ = writeln!(out, "{reply}");
         let _ = out.flush();
@@ -303,6 +343,36 @@ impl Render for Panel {
             .gap(theme::s_8())
             .p(theme::s_16());
         if let Some(o) = &self.req.choices {
+            let mut modes = div().flex_none().flex().flex_wrap().gap(theme::s_8());
+            for (moving, name) in [
+                (false, rust_i18n::t!("profile.restore_mode")),
+                (true, rust_i18n::t!("profile.move_mode")),
+            ] {
+                modes = modes.child(
+                    Button::new(("purpose", usize::from(moving)), name.into_owned())
+                        .key_stop()
+                        .variant(if moving == o.move_to_pc {
+                            ButtonVariant::Primary
+                        } else {
+                            ButtonVariant::Standard
+                        })
+                        .on_click(cx.listener(move |s, _: &ClickEvent, _, cx| {
+                            if let Some(options) = s.req.choices.as_mut() {
+                                options.choose(moving);
+                                cx.notify();
+                            }
+                        })),
+                );
+            }
+            body = body.child(modes);
+            if self.req.kind == Kind::Import && o.move_to_pc {
+                body = body.child(
+                    div()
+                        .flex_none()
+                        .text_size(theme::fs_12())
+                        .child(rust_i18n::t!("profile.map_hint").into_owned()),
+                );
+            }
             for (i, name) in o.labels.iter().enumerate() {
                 let disabled = o.available.as_ref().is_some_and(|a| !a[i]);
                 let panel = cx.entity().downgrade();
@@ -334,6 +404,38 @@ impl Render for Panel {
                                 }),
                         ),
                 );
+                if i == 8 && !o.detail.is_empty() {
+                    body = body.child(
+                        div()
+                            .flex_none()
+                            .text_size(theme::fs_12())
+                            .when(!o.selected[i], |d| d.text_color(theme::text_muted()))
+                            .child(o.detail.clone()),
+                    );
+                }
+            }
+            if self.req.kind == Kind::Export {
+                let names = [2, 3, 4, 7, 8, 9, 10, 11, 12, 13]
+                    .into_iter()
+                    .filter(|&i| o.selected[i])
+                    .map(|i| o.labels[i].as_str())
+                    .collect::<Vec<_>>();
+                if !names.is_empty() {
+                    body = body.child(
+                        div()
+                            .flex_none()
+                            .rounded(theme::r_8())
+                            .bg(theme::card())
+                            .p(theme::s_12())
+                            .text_size(theme::fs_12())
+                            .child(
+                                div()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .child(rust_i18n::t!("profile.path_data").into_owned()),
+                            )
+                            .child(div().child(names.join(" · "))),
+                    );
+                }
             }
             if self.req.kind == Kind::Import {
                 body = body.child(div().flex_none().child(o.target.clone()));
@@ -355,10 +457,40 @@ impl Render for Panel {
                     );
                 }
                 body = body.child(div().flex_none().child(o.remap.clone()));
+                if o.move_to_pc && !o.drives.is_empty() {
+                    body = body.child(
+                        div()
+                            .flex_none()
+                            .text_size(theme::fs_12())
+                            .child(rust_i18n::t!("profile.drive_hint").into_owned()),
+                    );
+                    for (i, rule) in o.drives.iter().enumerate() {
+                        let rule = rule.clone();
+                        body = body.child(div().flex_none().child(
+                            Button::new(("drive", i), rule.clone()).key_stop().on_click(
+                                cx.listener(move |s, _: &ClickEvent, w, cx| {
+                                    if s.inputs.iter().any(|v| v.read(cx).text() == rule) {
+                                        return;
+                                    }
+                                    if let Some(empty) =
+                                        s.inputs.iter().find(|v| v.read(cx).text().is_empty())
+                                    {
+                                        empty.update(cx, |v, cx| v.set_text(rule.clone(), cx));
+                                    } else {
+                                        s.add(rule.clone(), w, cx);
+                                    }
+                                    cx.notify();
+                                }),
+                            ),
+                        ));
+                    }
+                }
             }
         }
         if self.req.choices.is_none() {
-            body = body.child(div().flex_none().child(self.req.message.clone()));
+            let msg =
+                masking::masked(&self.req.message, cx).unwrap_or_else(|| self.req.message.clone());
+            body = body.child(div().flex_none().child(msg));
         }
         for i in &self.inputs {
             body = body.child(field(i, w, cx).flex_none());
@@ -368,7 +500,9 @@ impl Render for Panel {
                 div().flex_none().child(
                     Button::new("more", self.req.add.clone())
                         .key_stop()
-                        .on_click(cx.listener(|s, _: &ClickEvent, w, cx| s.add(w, cx))),
+                        .on_click(
+                            cx.listener(|s, _: &ClickEvent, w, cx| s.add(String::new(), w, cx)),
+                        ),
                 ),
             );
         }
@@ -511,5 +645,31 @@ impl Render for Panel {
                         .child(buttons),
                 )
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changing_transfer_purpose_restores_each_manual_selection() {
+        let mut options: Options = serde_json::from_value(serde_json::json!({
+            "labels": ["A","B","C"], "selected": [true, false, false],
+            "move": true, "available": [true, true, false],
+            "backup": [true, true, false], "migration": [true, false, false],
+            "detail": "", "drives": [], "targets": ["new"], "dest": 0, "target": "", "remap":""
+        }))
+        .unwrap();
+        options.selected[0] = false;
+        options.choose(true);
+        assert_eq!(options.selected, [false, false, false]);
+        options.choose(false);
+        assert_eq!(options.selected, [true, true, false]);
+        options.selected[1] = false;
+        options.choose(true);
+        assert_eq!(options.selected, [false, false, false]);
+        options.choose(false);
+        assert_eq!(options.selected, [true, false, false]);
     }
 }

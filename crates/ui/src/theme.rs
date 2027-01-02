@@ -1285,6 +1285,89 @@ fn contrast(fg: Rgba, bg: Rgba) -> f32 {
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
+thread_local! {
+    static TITLE_BACKDROP: std::cell::Cell<Option<Rgba>> = const { std::cell::Cell::new(None) };
+}
+
+/// Limit the contrast adjustment to synchronous construction of title controls.
+/// Never leave a window's tint on other rows or on the next window.
+pub fn with_title_icons<T>(background: Option<Rgba>, build: impl FnOnce() -> T) -> T {
+    struct Restore(Option<Rgba>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            TITLE_BACKDROP.set(self.0);
+        }
+    }
+    let _restore = Restore(TITLE_BACKDROP.replace(background));
+    build()
+}
+
+/// Keep a legible icon's original color, otherwise match the main controls first.
+pub fn title_icon(normal: Rgba) -> Rgba {
+    title_ink(normal, 3.8)
+}
+
+/// A multicolor glyph already has light highlights. Strengthen its dark edge
+/// only if it would otherwise disappear against a tinted title bar.
+pub fn title_needs_outline(edge: Rgba, stronger: Rgba) -> bool {
+    TITLE_BACKDROP.get().is_some_and(|bg| {
+        contrast(edge, bg) < 3.8 && contrast(stronger, bg) >= 3.8
+    })
+}
+
+/// Correct only a faint underline. Preserve hue and saturation, including for
+/// custom accents. The caller passes the selected tab's composited surface.
+pub fn title_tab_underline(normal: Rgba, surface: Option<Rgba>) -> Rgba {
+    let Some(bg) = surface else { return normal };
+    // At the lower edge the pane shadow dims the stroke more than the
+    // neighbouring tab surface. Estimate the rendered colours, without
+    // sampling the desktop. These are the observed factors at 2px.
+    let near_edge = |c: Rgba, light: f32| luminance(mix(hex(0), c, light)) + 0.05;
+    let base = near_edge(bg, 0.97);
+    let ratio = |ink: Rgba| {
+        let level = near_edge(mix(bg, ink, ink.a), 0.94);
+        level.max(base) / level.min(base)
+    };
+    if ratio(normal) >= 3.0 {
+        return normal;
+    }
+
+    // Search only towards the more legible endpoint. Leave some headroom
+    // for the gradient at the edge and the compositor's antialiasing.
+    let mut hsl = Hsla::from(normal);
+    let mut near = hsl.l;
+    let mut far = if base > 0.22 { 0. } else { 1. };
+    for _ in 0..5 {
+        hsl.l = (near + far) * 0.5;
+        if ratio(hsl.into()) >= 3.7 {
+            far = hsl.l;
+        } else {
+            near = hsl.l;
+        }
+    }
+    hsl.l = far;
+    hsl.into()
+}
+
+/// Apply a stricter contrast threshold to title text than to icons.
+pub fn title_label(normal: Rgba) -> Rgba {
+    title_ink(normal, 4.5)
+}
+
+fn title_ink(normal: Rgba, minimum: f32) -> Rgba {
+    let Some(bg) = TITLE_BACKDROP.get() else { return normal };
+    if contrast(normal, bg) >= minimum {
+        return normal;
+    }
+    // Secondary buttons must not become brighter than the primary controls
+    // when a window loses focus.
+    if normal == text_subtle() && contrast(text_muted(), bg) >= minimum {
+        return text_muted();
+    }
+    let (dark, light) = (hex(0x080b10), hex(0xffffff));
+    if contrast(dark, bg) > contrast(light, bg) { dark } else { light }
+}
+
 /// Whether Mica is available (Windows 11 and not disabled by environment variable). Set once at startup.
 static MICA_AVAILABLE: AtomicBool = AtomicBool::new(false);
 
@@ -2652,6 +2735,65 @@ pub(crate) fn to_oklch(color: Rgba) -> (f32, f32, f32) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn title_tab_underline_keeps_the_original_when_it_is_readable_or_out_of_scope() {
+        use super::{hex, title_tab_underline};
+        let ink = hex(0x85bfed);
+        assert_eq!(title_tab_underline(ink, None), ink);
+        assert_eq!(title_tab_underline(ink, Some(hex(0x3d4041))), ink);
+        // The two 8-bit greys on opposite sides of 3:1 after shadowing.
+        let just_enough = hex(0x5f5f5f);
+        let too_faint = hex(0x5e5e5e);
+        assert_eq!(title_tab_underline(just_enough, Some(hex(0))), just_enough);
+        assert_ne!(title_tab_underline(too_faint, Some(hex(0))), too_faint);
+        // A light-blue stroke on an inactive red window used to pass before
+        // compositing, even though the displayed contrast fell below 3:1.
+        assert_ne!(title_tab_underline(ink, Some(hex(0x755c60))), ink);
+    }
+
+    #[test]
+    fn title_tab_underline_corrects_both_directions_without_recolouring_the_accent() {
+        use super::{Hsla, contrast, hex, mix, title_tab_underline};
+        let at_edge = |line, surface| {
+            contrast(mix(hex(0), line, 0.94), mix(hex(0), surface, 0.97))
+        };
+        for ink in [hex(0x85bfed), hex(0xc27c0e), hex(0x848484), hex(0xff347b)] {
+            for bg in [hex(0xa9965c), hex(0x706952), hex(0xb07179), hex(0x6387a5), hex(0x414141)] {
+                let line = title_tab_underline(ink, Some(bg));
+                if at_edge(ink, bg) >= 3. {
+                    assert_eq!(line, ink);
+                } else {
+                    assert!(at_edge(line, bg) >= 3.69);
+                    let before = Hsla::from(ink);
+                    let after = Hsla::from(line);
+                    assert!((before.h - after.h).abs() < 0.0001);
+                    assert!((before.s - after.s).abs() < 0.0001);
+                    assert_eq!(line.a, ink.a);
+                    assert_eq!(title_tab_underline(line, Some(bg)), line);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn title_ink_stays_local_and_keeps_legible_colors() {
+        use super::{contrast, hex, title_icon, with_title_icons};
+        let normal = hex(0xd7d7d7);
+        let yellow = hex(0xa98d35);
+        let outline = || super::title_needs_outline(hex(0x41627e), hex(0x173650));
+        assert!(!outline());
+        with_title_icons(Some(hex(0xd49196)), || assert!(outline()));
+        with_title_icons(Some(hex(0x383640)), || assert!(!outline()));
+        with_title_icons(Some(yellow), || {
+            let dark = title_icon(normal);
+            assert!(contrast(dark, yellow) >= 3.8);
+            assert_eq!(title_icon(dark), dark);
+            with_title_icons(Some(hex(0x222222)), || assert_eq!(title_icon(normal), normal));
+            assert_eq!(title_icon(normal), dark);
+        });
+        assert_eq!(title_icon(normal), normal);
+    }
+
     use super::*;
 
     /// Inner corners follow the outer ones: a menu's rows, inset from its sides, round off with

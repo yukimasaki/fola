@@ -1122,8 +1122,14 @@ fn reachable(root: &std::path::Path) -> bool {
         return true;
     };
     // A server the probe misjudged (#1161) is searched as Windows reaches it.
-    !arke_core::net::probe_trusted(&server)
-        || !matches!(probe.reach(&server), Reach::Down | Reach::NoSuchHost)
+    if !arke_core::net::probe_trusted(&server) {
+        return true;
+    }
+    let reach = probe.reach(&server);
+    if reach == Reach::Up {
+        arke_core::service::server_reconnected(&server);
+    }
+    !matches!(reach, Reach::Down | Reach::NoSuchHost)
 }
 
 /// Cache file name of a network location's index. A mapped drive's name also covers the share it

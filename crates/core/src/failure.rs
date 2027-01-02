@@ -59,6 +59,8 @@ pub enum FailReason {
     /// so this reads "try again in a moment" rather than "no permission" ([`in_recycle_bin`]).
     /// Also a folder to rename that Arke itself is still copying into.
     StillBusy,
+    /// The destination could not be verified. Never remove the affected source.
+    Verification,
     /// Anything else; the system message explains it.
     Other,
 }

@@ -82,7 +82,14 @@ fn walk(
         if !copy.is_dir() {
             return out.push(mismatch(Problem::Missing));
         }
-        for entry in entries.flatten() {
+        for entry in entries {
+            if cancel.load(Ordering::Relaxed) {
+                return;
+            }
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(e) => return out.push(mismatch(Problem::Unreadable(e.to_string()))),
+            };
             let name = entry.file_name();
             walk(
                 &entry.path(),
@@ -133,17 +140,32 @@ fn compare_files(
         (Ok(a), Ok(b)) => (a, b),
         (Err(e), _) | (_, Err(e)) => return unreadable(e),
     };
+    compare_open(&mut a, &mut b, len, cancel, on_bytes)
+}
+
+/// Compares two files opened at their start. A move keeps these same handles
+/// open through its decision to remove the source, without reopening by path.
+/// As with compare, the caller checks cancellation before accepting a match.
+pub fn compare_open(
+    a: &mut File,
+    b: &mut File,
+    expected: u64,
+    cancel: &AtomicBool,
+    on_bytes: &mut dyn FnMut(u64),
+) -> Option<Problem> {
+    let unreadable = |e: io::Error| Some(Problem::Unreadable(e.to_string()));
+    let mut compared = 0u64;
     let mut left = vec![0u8; CHUNK];
     let mut right = vec![0u8; CHUNK];
     loop {
         if cancel.load(Ordering::Relaxed) {
             return None;
         }
-        let n = match fill(&mut a, &mut left) {
+        let n = match fill(a, &mut left) {
             Ok(n) => n,
             Err(e) => return unreadable(e),
         };
-        let m = match fill(&mut b, &mut right) {
+        let m = match fill(b, &mut right) {
             Ok(m) => m,
             Err(e) => return unreadable(e),
         };
@@ -151,8 +173,9 @@ fn compare_files(
             return Some(Problem::Content);
         }
         if n == 0 {
-            return None;
+            return (compared != expected).then_some(Problem::Size);
         }
+        compared += n as u64;
         on_bytes(n as u64);
     }
 }
@@ -174,6 +197,17 @@ fn fill(file: &mut File, buf: &mut [u8]) -> io::Result<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn equal_short_reads_do_not_confirm_the_expected_length() {
+        let mut a = tempfile::tempfile().unwrap();
+        let mut b = tempfile::tempfile().unwrap();
+        let cancel = AtomicBool::new(false);
+        assert_eq!(
+            compare_open(&mut a, &mut b, 1, &cancel, &mut |_| {}),
+            Some(Problem::Size)
+        );
+    }
 
     struct Temp(
         PathBuf,

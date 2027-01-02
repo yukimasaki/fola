@@ -77,8 +77,21 @@ pub(super) struct VideoView {
     target: gpui::AnyWindowHandle,
     started: Instant,
     pub(super) path: PathBuf,
-    /// `None` once it failed (the host was told to close it).
+    /// Closed on failure or while a pinned video is frozen.
     session: Option<VideoSession>,
+    #[cfg(windows)]
+    freeze_timer: Option<gpui::Task<()>>,
+    #[cfg(windows)]
+    auto_paused: bool,
+    #[cfg(windows)]
+    resume_cover: Option<crate::video_host::HeldFrame>,
+    // Own exactly one immutable texture until fresh playback is ready.
+    #[cfg(windows)]
+    still: Option<crate::video_host::HeldFrame>,
+    #[cfg(windows)]
+    preroll: bool,
+    #[cfg(windows)]
+    output_limit: (u32, u32),
     status: Status,
     /// Takes the session's reports to the UI thread; dropped with the view.
     _reports: Option<gpui::Task<()>>,
@@ -241,6 +254,13 @@ fn ring(handles: Vec<u64>, width: u32, height: u32) -> crate::platform::SharedTe
     }
 }
 
+#[cfg(windows)]
+fn freeze_frame(session: &VideoSession, texture: &crate::platform::SharedTexture) -> Option<crate::video_host::HeldFrame> {
+    let handle = *texture.handles.get(texture.current.load(Ordering::Acquire))?;
+    // Use a distinct ring id so the renderer drops the old three-frame view.
+    session.hold_frame(&ring(vec![handle], texture.width, texture.height))
+}
+
 /// The frame `texture` holds, as GPUI draws it, over the whole stage.
 fn picture(texture: &crate::platform::SharedTexture) -> AnyElement {
     #[cfg(windows)]
@@ -272,7 +292,65 @@ fn picture(texture: &crate::platform::SharedTexture) -> AnyElement {
     }
 }
 
+#[cfg(windows)]
+#[derive(Default)]
+struct ActivePreviews(Vec<(gpui::WindowId, gpui::WeakEntity<PreviewPane>)>);
+#[cfg(windows)]
+impl gpui::Global for ActivePreviews {}
+
 impl PreviewPane {
+    #[cfg(windows)]
+    fn reserve_playback(target: gpui::AnyWindowHandle, automatic: bool, cx: &mut Context<Self>) -> bool {
+        let current = cx.weak_entity();
+        let parent = super::floating::parent_of(current.entity_id(), cx).unwrap_or(target.window_id());
+        let mut active = std::mem::take(&mut cx.default_global::<ActivePreviews>().0);
+        active.retain(|(id, pane)| {
+            if pane.entity_id() == current.entity_id() { return false; }
+            let Some(other) = pane.upgrade() else { return false };
+            *id != parent || other.read(cx).previewer.video.as_ref().is_some_and(|v|
+                v.session.is_some() && !v.auto_paused && matches!(&v.status,
+                    Status::Opening | Status::Ready(Playback { state: PlayState::Playing, .. })))
+        });
+        if automatic && active.iter().filter(|(id,_)| *id == parent).count() >= 2 {
+            cx.default_global::<ActivePreviews>().0 = active;
+            return false;
+        }
+        if automatic {
+            cx.default_global::<ActivePreviews>().0 = active;
+            return true;
+        }
+        active.push((parent, current));
+        let evict = if active.iter().filter(|(id,_)| *id == parent).count() > 2 {
+            active.iter().position(|(id,_)| *id == parent).map(|i| active.remove(i).1)
+        } else { None };
+        cx.default_global::<ActivePreviews>().0 = active;
+        if let Some(previous) = evict {
+            let _ = previous.update(cx, |pane, cx| pane.pause_from_list(cx));
+        }
+        true
+    }
+
+    #[cfg(windows)]
+    fn claim_playback(target: gpui::AnyWindowHandle, cx: &mut Context<Self>) {
+        Self::reserve_playback(target, false, cx);
+    }
+
+    #[cfg(windows)]
+    pub(super) fn pause_from_list(&mut self, cx: &mut Context<Self>) {
+            let pane = self;
+            if let Some(v) = &mut pane.previewer.video
+                && let Some(session) = &v.session {
+                if let Status::Ready(play) = &mut v.status {
+                    if play.state != PlayState::Playing { return; }
+                    play.state = PlayState::Paused;
+                }
+                v.auto_paused = true;
+                v.preroll = false;
+                session.send(Command::Pause);
+                cx.notify();
+            }
+    }
+
     /// Called on every render: starts the video Quick Look shows, or closes the one it no longer
     /// shows, and makes the window's fullscreen follow the player's. Compares two paths when
     /// nothing changed.
@@ -280,7 +358,7 @@ impl PreviewPane {
         let wanted = self
             .preview
             .as_ref()
-            .filter(|_| self.props.look_open)
+            .filter(|p| self.props.look_open || self.previewer.pane_movie.as_ref() == Some(&p.path))
             .filter(|p| plays(&p.path, &p.entry) && self.on_disk(&p.path).is_some())
             .map(|p| p.path.as_path());
         let current = self.previewer.video.as_ref().map(|v| v.path.as_path());
@@ -302,6 +380,11 @@ impl PreviewPane {
             self.previewer.video = None;
             self.previewer.full.wanted = false;
             if let Some(path) = wanted {
+                #[cfg(windows)]
+                if self.props.hover_at.is_some() && !Self::reserve_playback(window.window_handle(),true,cx) {
+                    self.previewer.held_frame = None;
+                    return;
+                }
                 self.start_video(path, window, cx);
             }
         }
@@ -326,6 +409,8 @@ impl PreviewPane {
         if let Some(view) = self.previewer.video.as_mut() {
             view.target = window.window_handle();
         }
+        #[cfg(windows)]
+        self.schedule_freeze(cx);
         self.sync_fullscreen(window);
         #[cfg(all(feature = "labs", windows, not(test)))]
         if self
@@ -415,6 +500,18 @@ impl PreviewPane {
             started: now,
             path: path.clone(),
             session,
+            #[cfg(windows)]
+            freeze_timer: None,
+            #[cfg(windows)]
+            auto_paused: false,
+            #[cfg(windows)]
+            resume_cover: None,
+            #[cfg(windows)]
+            still: None,
+            #[cfg(windows)]
+            preroll: false,
+            #[cfg(windows)]
+            output_limit: max,
             status,
             _reports: reports,
             _watchdog: watchdog,
@@ -467,7 +564,21 @@ impl PreviewPane {
         if sound.muted {
             session.send(Command::Mute { muted: true });
         }
+        #[cfg(windows)]
+        Self::claim_playback(target, cx);
         session.send(Command::Play);
+        let (reports, watchdog) = Self::watch_session(&session, cx);
+        self.detect_player(path.clone(), cx);
+        self.previewer.video = Some(view(
+            Status::Opening,
+            Some(session),
+            Some(reports),
+            Some(watchdog),
+        ));
+        self.video_activity(cx);
+    }
+
+    fn watch_session(session: &VideoSession, cx: &mut Context<Self>) -> (gpui::Task<()>, gpui::Task<()>) {
         let (id, reports) = (session.id, session.reports.clone());
         // A window-bound task would keep presenting to the original window after
         // detaching. Resolve the live destination for each batch instead.
@@ -496,14 +607,84 @@ impl PreviewPane {
                 }
             }
         });
-        self.detect_player(path.clone(), cx);
-        self.previewer.video = Some(view(
-            Status::Opening,
-            Some(session),
-            Some(reports),
-            Some(watchdog),
-        ));
+        (reports, watchdog)
+    }
+
+    #[cfg(windows)]
+    pub(super) fn schedule_freeze(&mut self, cx: &mut Context<Self>) {
+        let Some(view) = self.previewer.video.as_mut() else { return };
+        if (self.props.floating.is_none() && self.previewer.pane_movie.is_none()) || view.session.is_none() || view.still.is_some()
+            || !matches!(&view.status, Status::Ready(p) if p.shown && !p.audio_only && p.state == PlayState::Paused)
+            || view.seek.dragging.get()
+        {
+            view.freeze_timer = None;
+            return;
+        }
+        if view.freeze_timer.is_some() { return; }
+        let delay = Duration::from_secs(if view.auto_paused { 3 } else { 10 });
+        view.freeze_timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            let _ = this.update(cx, |pane, cx| {
+                let Some(view) = pane.previewer.video.as_mut() else { return };
+                view.freeze_timer = None;
+                let Status::Ready(play) = &mut view.status else { return };
+                if (pane.props.floating.is_none() && pane.previewer.pane_movie.is_none()) || play.state != PlayState::Paused
+                    || view.seek.dragging.get() || view.still.is_some() { return; }
+                let Some(session) = &view.session else { return };
+                let Some(still) = freeze_frame(session, &play.texture) else { return };
+                play.texture = still.texture.clone();
+                play.next_ring = None;
+                view.still = Some(still);
+                view._reports = None;
+                view._watchdog = None;
+                view.session = None;
+                cx.notify();
+            });
+        }));
+    }
+
+    // Reopen only on playback or explicit navigation. Keep the controls and
+    // frozen frame in Ready while the asynchronous open and seek complete.
+    #[cfg(windows)]
+    fn thaw_video(&mut self, play_now: bool, cx: &mut Context<Self>) -> bool {
+        let Some(view) = self.previewer.video.as_ref() else { return false };
+        if view.still.is_none() || view.session.is_some() { return false; }
+        let file = self.on_disk(&view.path).unwrap_or(&view.path);
+        let Some(session) = self.services.shell.open_video(file, view.output_limit) else { return false };
+        if play_now { Self::claim_playback(view.target, cx); }
+        let sound = self.previewer.sound;
+        let Some(view) = self.previewer.video.as_mut() else { return false };
+        let Status::Ready(play) = &mut view.status else { return false };
+        let (reports, watchdog) = Self::watch_session(&session, cx);
+        session.send(Command::Volume { level: sound.volume });
+        session.send(Command::Mute { muted: sound.muted });
+        if view.rate != 2 { session.send(Command::Rate { speed: RATES[view.rate] }); }
+        session.send(Command::Seek { seconds: play.position });
+        view.auto_paused = false;
+        view.started = cx.background_executor().now();
+        let opening = session.id;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(200)).await;
+            let _ = this.update(cx, |pane, cx| {
+                if let Some(v) = &pane.previewer.video
+                    && v.still.is_some() && v.session.as_ref().is_some_and(|s| s.id == opening)
+                {
+                    cx.notify();
+                }
+            });
+        }).detach();
+        view.preroll = play_now;
+        if play_now {
+            session.send(Command::Play);
+            play.state = PlayState::Playing;
+        }
+        play.progress_at = cx.background_executor().now();
+        view._reports = Some(reports);
+        view._watchdog = Some(watchdog);
+        view.session = Some(session);
         self.video_activity(cx);
+        cx.notify();
+        true
     }
 
     /// Reports from session `id`, in order. Renders the pane only for what it shows; returns
@@ -522,7 +703,7 @@ impl PreviewPane {
         else {
             return false;
         };
-        let visible = view.controls.shown || (self.props.hover_at.is_some() && !view.theater && !self.previewer.full.active);
+        let visible = self.previewer.pane_movie.is_some() || view.controls.shown || (self.props.hover_at.is_some() && !view.theater && !self.previewer.full.active);
         let (mut notify, mut present, mut failed, mut unavailable) = (false, false, false, false);
         for report in reports {
             match (report, &mut view.status) {
@@ -552,11 +733,15 @@ impl PreviewPane {
                         duration,
                         has_audio,
                         audio_only,
-                        // Asked to play as it opened.
-                        state: PlayState::Playing,
+                        state: if view.auto_paused { PlayState::Paused } else { PlayState::Playing },
                         progress_at: now,
                     });
                     notify = true;
+                }
+                #[cfg(windows)]
+                (Report::Opened { handles, width, height, .. }, Status::Ready(play)) if view.still.is_some() => {
+                    if let Some(session) = &view.session { session.keep_handles(&handles); }
+                    play.next_ring = Some(ring(handles, width, height));
                 }
                 (Report::Opened { handles, .. }, _)
                 | (
@@ -592,9 +777,44 @@ impl PreviewPane {
                     },
                     Status::Ready(play),
                 ) => {
+                    #[cfg(windows)]
+                    if view.still.is_some() {
+                        if play.next_ring.is_none() || position + 0.12 < play.position {
+                            continue;
+                        }
+                        // A decoder may present a blank initialization frame on seek.
+                        // Keep the still until playback advances. Paused seeking and
+                        // the last frame may only produce a single tick.
+                        if std::mem::take(&mut view.preroll)
+                            && play.state == PlayState::Playing
+                            && play.duration.is_none_or(|end| end - position > 0.25)
+                        {
+                            continue;
+                        }
+                    }
                     if let Some(next) = play.next_ring.take() {
                         let old = std::mem::replace(&mut play.texture, next);
-                        if let Some(session) = &view.session {
+                        // HeldFrame closes its own handle. It does not belong to the new session.
+                        #[cfg(windows)]
+                        let from_session = if let Some(frame) = view.still.take() {
+                            // Keep the old handle alive across the first presents of the new ring.
+                            view.resume_cover = Some(frame);
+                            cx.spawn(async move |this, cx| {
+                                cx.background_executor().timer(Duration::from_millis(65)).await;
+                                let _ = this.update(cx, |pane, cx| {
+                                    if let Some(v) = &mut pane.previewer.video
+                                        && v.session.as_ref().is_none_or(|s| s.id == id)
+                                    {
+                                        v.resume_cover = None;
+                                        cx.notify();
+                                    }
+                                });
+                            }).detach();
+                            false
+                        } else { true };
+                        #[cfg(not(windows))]
+                        let from_session = true;
+                        if from_session && let Some(session) = &view.session {
                             session.release_handles(&old.handles);
                         }
                         notify = true;
@@ -610,6 +830,8 @@ impl PreviewPane {
                     }
                 }
                 (Report::Position { position, .. }, Status::Ready(play)) => {
+                    #[cfg(windows)]
+                    if view.still.is_some() { continue; }
                     if (position - play.position).abs() > 1e-3 {
                         play.progress_at = now;
                     }
@@ -647,6 +869,16 @@ impl PreviewPane {
                 }
                 _ => {}
             }
+        }
+        #[cfg(windows)]
+        if (failed || unavailable) && view.still.is_some() {
+            view.session = None;
+            if let Status::Ready(play) = &mut view.status {
+                play.state = PlayState::Paused;
+                play.next_ring = None;
+            }
+            cx.notify();
+            return false;
         }
         if unavailable {
             view.status = Status::Unavailable;
@@ -701,6 +933,16 @@ impl PreviewPane {
         let Status::Ready(play) = &view.status else {
             return true;
         };
+        #[cfg(windows)]
+        if view.still.is_some() && now.saturating_duration_since(play.progress_at) >= STALL {
+            if let Some(session) = view.session.take() { session.abandon(); }
+            if let Status::Ready(play) = &mut view.status {
+                play.state = PlayState::Paused;
+                play.next_ring = None;
+            }
+            cx.notify();
+            return false;
+        }
         if play.state != PlayState::Playing
             || now.saturating_duration_since(play.progress_at) < STALL
         {
@@ -731,7 +973,7 @@ impl PreviewPane {
 
     /// The video Quick Look plays, when it is ready.
     fn playing_video(&mut self) -> Option<(&VideoSession, &mut Playback)> {
-        if !self.props.look_open {
+        if !self.props.look_open && self.previewer.pane_movie.is_none() {
             return None;
         }
         let view = self.previewer.video.as_mut()?;
@@ -782,6 +1024,10 @@ impl PreviewPane {
             || view.volume.dragging.get()
             || view.sound_hover;
         let quiet = now.saturating_duration_since(view.controls.active_at);
+        if self.previewer.pane_movie.is_some() {
+            view.controls.hide_pending = false;
+            return None;
+        }
         // The bar of an audio file is all there is to see: it stays.
         if matches!(&view.status, Status::Ready(p) if p.audio_only) {
             view.controls.hide_pending = false;
@@ -827,6 +1073,14 @@ impl PreviewPane {
     /// K, the play button and a click on the picture: plays or pauses (from the start again
     /// after the end). Returns whether there was a video to do it to.
     pub(in crate::explorer) fn video_toggle_play(&mut self, cx: &mut Context<Self>) -> bool {
+        #[cfg(windows)]
+        if self.thaw_video(true, cx) { return true; }
+        #[cfg(windows)]
+        if let Some(v) = &mut self.previewer.video {
+            v.auto_paused = false;
+            v.freeze_timer = None;
+            v.preroll = false;
+        }
         let now = cx.background_executor().now();
         let Some((session, play)) = self.playing_video() else {
             return false;
@@ -835,6 +1089,11 @@ impl PreviewPane {
             session.send(Command::Pause);
             play.state = PlayState::Paused;
         } else {
+            #[cfg(windows)]
+            if let Some(v) = self.previewer.video.as_ref() {
+                Self::claim_playback(v.target, cx);
+            }
+            let Some((session, play)) = self.playing_video() else { return false; };
             session.send(Command::Play);
             play.state = PlayState::Playing;
             play.progress_at = now;
@@ -850,17 +1109,30 @@ impl PreviewPane {
         seconds: f64,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some((_, play)) = self.playing_video() else {
-            return false;
-        };
-        let to = play.position + seconds;
+        let Some(to) = self.video_playback().map(|p| p.position + seconds) else { return false };
         self.video_seek_to(to, cx);
         self.video_activity(cx);
         true
     }
 
+    fn video_playback(&self) -> Option<&Playback> {
+        if !self.props.look_open && self.previewer.pane_movie.is_none() { return None; }
+        match &self.previewer.video.as_ref()?.status {
+            Status::Ready(p) => Some(p),
+            _ => None,
+        }
+    }
+
     /// Goes to `seconds` from the start, within the video.
     fn video_seek_to(&mut self, seconds: f64, cx: &mut Context<Self>) {
+        #[cfg(windows)]
+        {
+            self.thaw_video(false, cx);
+            if let Some(v) = self.previewer.video.as_mut() {
+                v.freeze_timer = None;
+                v.auto_paused = false;
+            }
+        }
         let now = cx.background_executor().now();
         let Some((session, play)) = self.playing_video() else {
             return;
@@ -939,12 +1211,18 @@ impl PreviewPane {
         if !self.props.look_open || !self.video_ready() || !crate::plugins::HOVER.active(cx) {
             return false;
         }
+        #[cfg(windows)]
+        if matches!(key, "," | ".") {
+            self.thaw_video(false, cx);
+            if let Some(v) = self.previewer.video.as_mut() {
+                v.freeze_timer = None;
+                v.auto_paused = false;
+            }
+        }
         let Some(view) = self.previewer.video.as_mut() else {
             return false;
         };
-        let Some(session) = view.session.as_ref() else {
-            return false;
-        };
+        let session = view.session.as_ref();
         let Status::Ready(play) = &mut view.status else {
             return false;
         };
@@ -955,9 +1233,7 @@ impl PreviewPane {
             "t" if !play.audio_only => view.theater = !view.theater,
             "cycle" if cfg!(windows) => {
                 view.rate = (view.rate + 1) % RATES.len();
-                session.send(Command::Rate {
-                    speed: RATES[view.rate],
-                });
+                if let Some(session) = session { session.send(Command::Rate { speed: RATES[view.rate] }); }
             }
             "[" | "]" if cfg!(windows) => {
                 view.rate = if key == "[" {
@@ -965,11 +1241,10 @@ impl PreviewPane {
                 } else {
                     (view.rate + 1).min(RATES.len() - 1)
                 };
-                session.send(Command::Rate {
-                    speed: RATES[view.rate],
-                });
+                if let Some(session) = session { session.send(Command::Rate { speed: RATES[view.rate] }); }
             }
             "," | "." if !play.audio_only && cfg!(windows) => {
+                let Some(session) = session else { return false };
                 session.send(Command::Frame {
                     forward: key == ".",
                 });
@@ -985,12 +1260,10 @@ impl PreviewPane {
     fn video_set_volume(&mut self, level: f64, cx: &mut Context<Self>) {
         let level = level.clamp(0., 1.);
         let unmute = self.previewer.sound.muted && level > 0.;
-        let Some((session, _)) = self.playing_video() else {
-            return;
-        };
-        session.send(Command::Volume { level });
-        if unmute {
-            session.send(Command::Mute { muted: false });
+        if self.video_playback().is_none() { return; }
+        if let Some((session, _)) = self.playing_video() {
+            session.send(Command::Volume { level });
+            if unmute { session.send(Command::Mute { muted: false }); }
         }
         self.previewer.sound.volume = level;
         if unmute {
@@ -1026,10 +1299,8 @@ impl PreviewPane {
 
     fn video_toggle_mute(&mut self, cx: &mut Context<Self>) {
         let muted = !self.previewer.sound.muted;
-        let Some((session, _)) = self.playing_video() else {
-            return;
-        };
-        session.send(Command::Mute { muted });
+        if self.video_playback().is_none() { return; }
+        if let Some((session, _)) = self.playing_video() { session.send(Command::Mute { muted }); }
         self.previewer.sound.muted = muted;
         self.save_sound(cx);
         cx.notify();
@@ -1111,6 +1382,20 @@ impl PreviewPane {
     }
 
     pub(super) fn docked_controls(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.dock_video() && self.previewer.video.is_none() {
+            let path = self.preview.as_ref()?.path.clone();
+            self.on_disk(&path)?;
+            return Some(div().id("hover-manual-play").size_full().cursor_pointer().flex().items_center().justify_center()
+                .child(gpui::svg().path(crate::assets::Icon::PlayBadge.path()).size(px(26.)).text_color(gpui::white()))
+                .tooltip(crate::workspace::tooltip(t!("preview.video_play")))
+                .on_click(cx.listener(move |this,_,w,cx| {
+                    cx.stop_propagation();
+                    if this.previewer.video.is_none() && this.preview.as_ref().is_some_and(|p| p.path==path) {
+                        this.start_video(path.clone(),w,cx);
+                        cx.notify();
+                    }
+                })).into_any_element());
+        }
         let (view, play) = self.ready_video(self.preview.as_ref()?)?;
         Some(self.video_controls(view, play, cx).into_any_element())
     }
@@ -1147,10 +1432,13 @@ impl PreviewPane {
                 .into_any_element()}
         } else {
             let scale=self.movie_scale;
-            div().absolute().left(gpui::relative((1.-scale)*0.5)).top(gpui::relative((1.-scale)*0.5))
-                .w(gpui::relative(scale)).h(gpui::relative(scale)).child(picture(&play.texture)).into_any_element()
+            let stage = div().absolute().left(gpui::relative((1.-scale)*0.5)).top(gpui::relative((1.-scale)*0.5))
+                .w(gpui::relative(scale)).h(gpui::relative(scale)).child(picture(&play.texture));
+            #[cfg(windows)]
+            let stage = stage.children(view.resume_cover.as_ref().map(|frame| picture(&frame.texture)));
+            stage.into_any_element()
         };
-        let controls = (!self.dock_video() && (view.controls.shown || view.controls.fading))
+        let controls = (self.props.look_open && !self.dock_video() && (view.controls.shown || view.controls.fading))
             .then(|| self.video_controls(view, play, cx))
             .map(|bar| {
                 if view.controls.shown {
@@ -1159,6 +1447,11 @@ impl PreviewPane {
                     crate::motion::leave(bar, "ql-video-controls-leave", 0., 0.)
                 }
             });
+        #[cfg(windows)]
+        let loading = view.still.is_some() && view.session.is_some() && play.state == PlayState::Playing
+            && cx.background_executor().now().saturating_duration_since(view.started) >= Duration::from_millis(200);
+        #[cfg(not(windows))]
+        let loading = false;
         Some(
             div()
                 .id("ql-video")
@@ -1182,6 +1475,10 @@ impl PreviewPane {
                 .overflow_hidden()
                 .bg(theme::video_stage())
                 .child(picture)
+                .when(loading, |stage| stage.child(div().absolute().top(theme::s_8()).right(theme::s_8())
+                    .px(theme::s_8()).py(theme::s_2()).rounded(theme::r_4()).bg(theme::video_tip())
+                    .text_size(theme::fs_12()).text_color(theme::video_ink())
+                    .child(t!("info.loading").into_owned())))
                 .on_mouse_move(cx.listener(|this, _: &MouseMoveEvent, _, cx| {
                     this.video_activity(cx);
                 }))
@@ -1199,7 +1496,7 @@ impl PreviewPane {
                         }
                     }
                     this.video_toggle_play(cx);
-                    if e.click_count() == 2 {
+                    if this.props.look_open && e.click_count() == 2 {
                         this.video_toggle_fullscreen(cx);
                     }
                 }))
@@ -1216,7 +1513,7 @@ impl PreviewPane {
         play: &Playback,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let docked = self.dock_video();
+        let docked = !self.props.look_open || self.dock_video();
         let playing = play.state == PlayState::Playing;
         let (icon, tip) = if playing {
             (Icon::Pause, t!("preview.video_pause"))
@@ -1258,7 +1555,7 @@ impl PreviewPane {
                     .child(time),
             )
             .child(div().flex_1())
-            .when(crate::plugins::HOVER.active(cx), |d| {
+            .when(self.props.look_open && crate::plugins::HOVER.active(cx), |d| {
                 let control = |id: &'static str,
                                label: String,
                                tip: SharedString,
@@ -1311,7 +1608,7 @@ impl PreviewPane {
                     cx.listener(|this, _: &ClickEvent, _, cx| this.launch_hover(cx)),
                 )
             }))
-            .children((!play.audio_only).then(|| {
+            .children((self.props.look_open && !play.audio_only).then(|| {
                 player_button(
                     "ql-video-fullscreen",
                     full_icon,
@@ -1504,8 +1801,8 @@ fn video_seek_row(
     let fraction = duration.map_or(0., |d| (play.position / d) as f32);
     let seek = track(&view.seek, fraction, this, |this, fraction, cx| {
         let duration = this
-            .playing_video()
-            .and_then(|(_, play)| play.duration)
+            .video_playback()
+            .and_then(|play| play.duration)
             .unwrap_or(0.);
         this.video_seek_to(f64::from(fraction) * duration, cx);
     });
@@ -1697,6 +1994,25 @@ fn track(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn frozen_frame_only_owns_the_displayed_slot() {
+        static CLOSED: std::sync::Mutex<Vec<u64>> = std::sync::Mutex::new(Vec::new());
+        let (tx, rx) = flume::unbounded();
+        let session = VideoSession::new(1, tx, flume::unbounded().1, |h| CLOSED.lock().unwrap().push(h));
+        let live = ring(vec![41, 42, 43], 3840, 2160);
+        session.keep_handles(&live.handles);
+        live.current.store(1, Ordering::Release);
+        let still = freeze_frame(&session, &live).unwrap();
+        assert_ne!(still.texture.id, live.id);
+        assert_eq!(still.texture.handles.as_ref(), &[42]);
+        drop(session);
+        assert!(matches!(rx.try_recv(), Ok(Command::Close)));
+        assert_eq!(*CLOSED.lock().unwrap(), [41, 43]);
+        drop(still);
+        assert_eq!(*CLOSED.lock().unwrap(), [41, 43, 42]);
+    }
 
     /// Times read like the details' lengths.
     #[test]

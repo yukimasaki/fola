@@ -221,12 +221,263 @@ impl BatchRename {
 
     /// The items in the list once they have `names`: each stays in its folder.
     pub(super) fn rows(&self, names: &[String]) -> Vec<Arc<str>> {
-        self.items
-            .iter()
-            .zip(names)
-            .map(|(item, name)| tree::join(tree::parent(&item.row), name))
-            .collect()
+        let mut rows: Vec<_> = self.items.iter().zip(names)
+            .map(|(item, name)| (PathBuf::from(&*item.row), PathBuf::from(&*item.row).with_file_name(name)))
+            .collect();
+        resolve_parents(&mut rows);
+        rows.into_iter().map(|(_, p)| Arc::from(p.to_string_lossy().as_ref())).collect()
     }
+}
+
+/// Indices grouped by the number of ancestors that are also renamed. Keep
+/// numbering/UI order within each pass. Flat batches need no extra shell call.
+pub(super) fn levels(paths: &[&Path]) -> Option<Vec<Vec<usize>>> {
+    let first = paths.first()?.parent();
+    if paths.iter().all(|p| p.parent() == first) {
+        return None;
+    }
+    let all: HashSet<_> = paths.iter().copied().collect();
+    let mut levels = vec![Vec::new()];
+    for (ix, path) in paths.iter().enumerate() {
+        let depth = path.ancestors().skip(1).filter(|p| all.contains(p)).count();
+        levels.resize_with(levels.len().max(depth + 1), Vec::new);
+        levels[depth].push(ix);
+    }
+    (levels.len() > 1).then_some(levels)
+}
+
+/// Identity of the source at its original name. This never reads contents.
+/// Only a batch that has to be undone in passes needs this state.
+#[derive(Clone, Default)]
+pub(super) struct RenameGuard(HashMap<PathBuf,crate::shell::FileId>);
+
+impl RenameGuard {
+    pub(super) fn capture(op:&crate::shell::FileOp,individual:Option<&HashSet<PathBuf>>,folder_ids:impl Fn(&Path)->Option<bool>,read:impl Fn(&Path)->Option<crate::shell::FileId>) -> Option<Box<Self>> {
+        let crate::shell::FileOp::RenameMany{items}=op else {return None};
+        levels(&items.iter().map(|(path,_)|path.as_path()).collect::<Vec<_>>())?;
+        // Only an explicit negative on the exact parent can suppress a lookup.
+        // Search hits, reparse points and directories are never inferred from siblings.
+        // Unknown identities stay unknown, including on subsequent retries.
+        let mut supported = HashMap::new();
+        let ids = items
+            .iter()
+            .filter_map(|(path, _)| {
+                if individual.is_some_and(|paths| !paths.contains(path))
+                    && let Some(parent) = path.parent()
+                    && *supported
+                        .entry(parent)
+                        .or_insert_with(|| folder_ids(parent))
+                        == Some(false)
+                {
+                    return None;
+                }
+                read(path).map(|id| (path.clone(), id))
+            })
+            .collect();
+        Some(Box::new(Self(ids)))
+    }
+
+    /// Compare against the original operation, never against a fresh capture of a replacement.
+    pub(super) fn verify<'a>(
+        &self,
+        paths: impl IntoIterator<Item = &'a Path>,
+        mut read: impl FnMut(&Path) -> Option<crate::shell::FileId>,
+    ) -> Result<bool, &'a Path> {
+        let mut known = true;
+        for path in paths {
+            let Some(&expected) = self.0.get(path) else {
+                known = false;
+                continue;
+            };
+            match read(path) {
+                Some(actual) if expected != actual => return Err(path),
+                None => known = false,
+                _ => {}
+            }
+        }
+        Ok(known)
+    }
+
+    /// Unknown IDs never count as a match, nor as proof of replacement.
+    pub(super) fn matches(&self, item:&crate::shell::PutBack, at_home:bool,read:impl FnOnce(&Path)->Option<crate::shell::FileId>)-> Option<bool> {
+        let home=item.parent.join(&item.name);
+        let expected=self.0.get(&home)?;
+        let path=if at_home {home.as_path()}else{Path::new(&item.now)};
+        Some(*expected==read(path)?)
+    }
+}
+
+#[test]
+fn unsupported_folder_never_weakens_other_paths_or_new_operations() {
+    use crate::shell::{FileId, FileOp};
+    use std::cell::Cell;
+    let paths = ["a", "a/x", "a/y", "a/link", "other/ok", "unknown/file"].map(PathBuf::from);
+    let op = FileOp::RenameMany {
+        items: paths
+            .iter()
+            .cloned()
+            .map(|p| (p, "new".to_string()))
+            .collect(),
+    };
+    let individual = HashSet::from([paths[0].clone(), paths[3].clone()]);
+    let probes = Cell::new(0);
+    let id = FileId { volume: 7, item: 2 };
+    let guard = RenameGuard::capture(
+        &op,
+        Some(&individual),
+        |p| {
+            probes.set(probes.get() + 1);
+            match p.to_str() {
+                Some("a") => Some(false),
+                Some("other") => Some(true),
+                _ => None,
+            }
+        },
+        |_| Some(id),
+    )
+    .unwrap();
+    assert_eq!(probes.get(), 3);
+    assert_eq!(guard.0.len(), 4);
+    assert_eq!(
+        guard.verify([paths[1].as_path()], |_| panic!("unverified")),
+        Ok(false)
+    );
+    let again = RenameGuard::capture(&op, Some(&individual), |_| None, |_| Some(id)).unwrap();
+    assert_eq!(again.0.len(), 6);
+}
+
+#[test]
+fn retry_compares_both_volume_and_item_only_for_nested_batches(){
+    use crate::shell::{FileOp,FileId,PutBack};
+    let id=FileId{volume:7,item:13};
+    let path=PathBuf::from("folder");
+    let child=path.join("a");
+    let back=PutBack{parent:path.clone(),name:"a".into(),now:path.join("renamed").to_string_lossy().into_owned()};
+    let mut op=FileOp::RenameMany{items:vec![(child.clone(),"renamed".into())]};
+    assert!(RenameGuard::capture(&op,None,|_|None,|_|panic!("flat")).is_none());
+    if let FileOp::RenameMany{items}=&mut op{items.push((path.clone(),"new".into()));}
+    let guard=RenameGuard::capture(&op,None,|_|None,|_|Some(id)).unwrap();
+    assert_eq!(guard.verify([path.as_path()],|_|Some(id)),Ok(true));
+    assert_eq!(guard.verify([path.as_path()],|_|None),Ok(false));
+    assert_eq!(guard.verify([path.as_path(),child.as_path()],|p| (p==child).then_some(FileId{volume:8,item:13})),Err(child.as_path()));
+    assert_eq!(guard.matches(&back,false,|_|Some(id)),Some(true));
+    assert_eq!(guard.matches(&back,false,|_|None),None);
+    assert_eq!(guard.matches(&back,true,|_|Some(FileId{item:14,..id})),Some(false));
+    assert_eq!(guard.matches(&back,false,|_|Some(FileId{volume:8,..id})),Some(false));
+}
+
+/// Order the remaining paths themselves. The original redo list identifies
+/// retries containing only one unfinished level, including a single child.
+pub(super) fn undo_levels(
+    undo: &crate::shell::Undo,
+    redo: Option<&crate::shell::FileOp>,
+) -> Option<Vec<Vec<usize>>> {
+    let crate::shell::Undo::PutBack(items) = undo else {
+        return None;
+    };
+    let Some(crate::shell::FileOp::RenameMany { items: original }) = redo else {
+        return None;
+    };
+    let paths: Vec<_> = items
+        .iter()
+        .map(|item| item.parent.join(&item.name))
+        .collect();
+    levels(&paths.iter().map(PathBuf::as_path).collect::<Vec<_>>()).or_else(|| {
+        if original.len() <= items.len() {
+            return None;
+        }
+        levels(
+            &original
+                .iter()
+                .map(|(path, _)| path.as_path())
+                .collect::<Vec<_>>(),
+        )?;
+        Some(vec![(0..items.len()).collect()])
+    })
+}
+
+/// Only used after a failed/cancelled pass on the file-operation thread.
+/// A name collision (both paths exist) is not a completed restore.
+pub(super) fn restored(fs: &dyn Fs, item: &crate::shell::PutBack) -> bool {
+    let source = Path::new(&item.now);
+    let home = item.parent.join(&item.name);
+    if fs.stat(&home).is_err() {
+        return false;
+    }
+    if fs
+        .stat(source)
+        .is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound)
+    {
+        return true;
+    }
+    super::super::same_folder(source, &home)
+        && fs.listed_name(source).is_some_and(|s| s == item.name)
+}
+
+pub(super) fn remove_restored(undo: &mut crate::shell::Undo, restored: &[crate::shell::PutBack]) {
+    let finished: HashSet<_> = restored.iter().map(|i| (&i.parent, &i.name)).collect();
+    if let crate::shell::Undo::PutBack(items) = undo {
+        items.retain(|i| !finished.contains(&(&i.parent, &i.name)));
+    }
+}
+
+#[test]
+fn partial_undo_keeps_conflicts_and_unattempted_items() {
+    use crate::shell::{PutBack, Undo};
+    let fs = arke_core::fake::FakeFs::new();
+    let dir = Path::new("folder");
+    let item = |name: &str, now: &str| PutBack {
+        parent: dir.into(),
+        name: name.into(),
+        now: dir.join(now).to_string_lossy().into_owned(),
+    };
+    let done = item("old", "new");
+    let conflict = item("taken", "other");
+    let pending = item("later", "later2");
+    for name in ["old", "taken", "other", "later2"] {
+        fs.add_file(dir, name, 1)
+    }
+    assert!(restored(&*fs, &done));
+    assert!(!restored(&*fs, &conflict));
+    assert!(!restored(&*fs, &pending));
+    let mut undo = Undo::PutBack(vec![done.clone(), conflict.clone(), pending.clone()]);
+    remove_restored(&mut undo, &[done]);
+    assert_eq!(undo, Undo::PutBack(vec![conflict, pending]));
+}
+
+/// Convert the shell's intermediate destinations to the final visible paths.
+pub(super) fn resolve_parents(pairs: &mut [(PathBuf, PathBuf)]) {
+    let Some(levels) = levels(&pairs.iter().map(|(p, _)| p.as_path()).collect::<Vec<_>>()) else {
+        return;
+    };
+    let mut moved = HashMap::new();
+    for level in levels {
+        for i in level {
+            let (from, to) = &mut pairs[i];
+            if let Some((old, new)) = from.ancestors().skip(1)
+                .find_map(|p| moved.get(p).map(|n: &PathBuf| (p, n)))
+                && let Ok(rest) = to.strip_prefix(old)
+            {
+                *to = new.join(rest);
+            }
+            moved.insert(from.clone(), to.clone());
+        }
+    }
+}
+
+#[test]
+fn nested_renames_preserve_numbering_and_rebase_all_ancestors() {
+    let mut pairs = vec![
+        (PathBuf::from("a"), PathBuf::from("x")),
+        (PathBuf::from("a/b/c"), PathBuf::from("a/b/z")),
+        (PathBuf::from("a/b"), PathBuf::from("a/y")),
+        (PathBuf::from("aa/b"), PathBuf::from("aa/j")),
+    ];
+    let order = levels(&pairs.iter().map(|(p, _)| p.as_path()).collect::<Vec<_>>()).unwrap();
+    assert_eq!(order, [vec![0, 3], vec![2], vec![1]]);
+    resolve_parents(&mut pairs);
+    assert_eq!(pairs[1].1, Path::new("x/y/z"));
+    assert_eq!(pairs[3].1, Path::new("aa/j"));
 }
 
 #[cfg(test)]

@@ -2779,6 +2779,11 @@ impl Shell for WinShell {
         }
     }
 
+    fn folder_file_ids(&self, folder: &Path) -> Option<bool> {
+        debug_assert!(!arke_core::fs::is_ui_thread());
+        arke_platform::windows::tag_mark::folder_file_ids(folder)
+    }
+
     fn file_id(&self, path: &Path) -> Option<crate::shell::FileId> {
         debug_assert!(!arke_core::fs::is_ui_thread());
         arke_platform::windows::tag_mark::file_id(path)

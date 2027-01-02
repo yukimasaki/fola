@@ -212,7 +212,7 @@ fn the_preview_frame_hugs_a_wide_picture(cx: &mut TestAppContext) {
         "a tall picture keeps the full frame: {tall_frame:?}"
     );
 
-    // Dragging the boundary far down stops at the picture's height; the share is still saved.
+    // A manual height takes priority until the user returns to automatic sizing.
     cx.simulate_keystrokes("up");
     wait_until_app(cx, &view, "wide svg again", |v, cx| {
         image_size(v, cx) == Some((1600, 800))
@@ -236,12 +236,16 @@ fn the_preview_frame_hugs_a_wide_picture(cx: &mut TestAppContext) {
         Modifiers::none(),
     );
     cx.run_until_parked();
-    let (dragged, _) = frame_and_handle(cx);
+    let (dragged, handle) = frame_and_handle(cx);
     assert!(
-        (dragged.size.height - frame.size.height).abs() < px(2.),
-        "no taller than the picture: {dragged:?}"
+        (dragged.size.height - frame.size.height - px(200.)).abs() < px(2.),
+        "the frame follows the drag: {dragged:?}"
     );
     assert!(saved_split(cx).is_some(), "the dragged share is saved");
+    reset_boundary(cx, handle.center());
+    assert_eq!(saved_split(cx), None);
+    let (automatic, _) = frame_and_handle(cx);
+    assert!((automatic.size.height - frame.size.height).abs() < px(2.));
 }
 
 /// A gzip file with one stored (uncompressed) deflate block: valid, and built by hand so the
@@ -439,6 +443,16 @@ fn the_preview_boundary_can_be_dragged(cx: &mut TestAppContext) {
 
     // Double click: automatic again, and saved so.
     let at = handle(cx).center();
+    reset_boundary(cx, at);
+    assert_eq!(crate::prefs::preview_split(), None);
+    assert_eq!(saved_split(cx), None);
+    assert!(
+        (handle(cx).bottom() - before).abs() < px(2.),
+        "back to the first height"
+    );
+}
+
+fn reset_boundary(cx: &mut VisualTestContext, at: gpui::Point<gpui::Pixels>) {
     cx.simulate_click(at, Modifiers::none());
     cx.simulate_event(gpui::MouseDownEvent {
         button: MouseButton::Left,
@@ -454,12 +468,6 @@ fn the_preview_boundary_can_be_dragged(cx: &mut TestAppContext) {
         click_count: 2,
     });
     cx.run_until_parked();
-    assert_eq!(crate::prefs::preview_split(), None);
-    assert_eq!(saved_split(cx), None);
-    assert!(
-        (handle(cx).bottom() - before).abs() < px(2.),
-        "back to the first height"
-    );
 }
 
 /// Moving on from a previewed picture frees its copy in the window's GPU atlas. Dropped while the
@@ -492,6 +500,32 @@ fn the_previous_picture_leaves_the_gpu_atlas(cx: &mut TestAppContext) {
         cx.update(|window, _| window.has_image_atlas_entry(&first)),
         "drawn, so in the atlas"
     );
+
+    // Replacement, return to zero, and navigation must all evict the rotated
+    // texture without evicting the original while it can still be reused.
+    let mut previous: Option<Arc<gpui::RenderImage>> = None;
+    for i in 1..=5 {
+        view.update(cx, |v, cx| {
+            v.preview.update(cx, |pane, cx| pane.rotate_for_test(cx));
+        });
+        wait_until_app(cx, &view, "rotation applied", |v, cx| {
+            let current = v.preview.read(cx).rotated_for_test();
+            if i == 4 {
+                current.is_none()
+            } else {
+                current.is_some_and(|img| previous.as_ref().is_none_or(|p| !Arc::ptr_eq(p, img)))
+            }
+        });
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        if let Some(old) = previous.take() {
+            assert!(!cx.update(|window, _| window.has_image_atlas_entry(&old)));
+        }
+        previous = view.update(cx, |v, cx| v.preview.read(cx).rotated_for_test().cloned());
+        let current = previous.as_ref().unwrap_or(&first);
+        assert!(cx.update(|window, _| window.has_image_atlas_entry(current)));
+    }
+    let last_turn = previous.expect("fifth turn");
     cx.simulate_keystrokes("down");
     wait_until_app(cx, &view, "b.svg", |v, cx| {
         image_size(v, cx) == Some((800, 1600))
@@ -502,6 +536,7 @@ fn the_previous_picture_leaves_the_gpu_atlas(cx: &mut TestAppContext) {
         !cx.update(|window, _| window.has_image_atlas_entry(&first)),
         "the picture before is gone from the atlas"
     );
+    assert!(!cx.update(|window, _| window.has_image_atlas_entry(&last_turn)));
 }
 
 /// A video lists its frame size, length, bitrate (#574) and frame rate under its frame, read off

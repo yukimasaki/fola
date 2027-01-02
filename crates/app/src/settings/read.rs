@@ -135,21 +135,25 @@ fn own_commands(file: &mut File, key: &str, slot: &mut Vec<CustomCommand>) {
 
 /// [`plain`] for a setting a later version may add values to ([`lenient_field`]).
 #[inline(never)]
-fn lenient<T: DeserializeOwned + Default>(file: &mut File, key: &str, slot: &mut T) {
-    if let Some(value) = file.keys.remove(key) {
+fn lenient<T: DeserializeOwned + Default>(
+    file: &mut File, key: &str, slot: &mut T, importing: bool,
+) {
+    if importing {
+        plain(file, key, slot);
+    } else if let Some(value) = file.keys.remove(key) {
         file.put(key, slot, lenient_field(value, key));
     }
 }
 
 impl<'de> Deserialize<'de> for Settings {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Ok(from_keys(Map::deserialize(deserializer)?).0)
+        Ok(from_keys(Map::deserialize(deserializer)?, false).0)
     }
 }
 
 /// The settings in `json`, and the keys of the ones that can't be read.
 pub(super) fn from_slice(json: &[u8]) -> serde_json::Result<(Settings, Vec<String>)> {
-    serde_json::from_slice(json).map(from_keys)
+    serde_json::from_slice(json).map(|keys| from_keys(keys, false))
 }
 
 #[test]
@@ -164,6 +168,41 @@ fn hover_zone_migration() {
 
 /// Defines `from_keys`. Taking [`Settings`] apart names every field, so one left out of the lists
 /// below doesn't compile.
+// Merge all three legacy maps before dropping empty records. An ancestor might
+// share only hidden items or the explicit zero marker mode.
+fn legacy_options(file: &mut File) -> crate::folder_options::Rules {
+    use crate::folder_options::{FolderOptions, Rules};
+    let mut all = BTreeMap::<String, FolderOptions>::new();
+    let mut hidden = BTreeMap::<String, bool>::new();
+    let mut markers = BTreeMap::<String, u8>::new();
+    plain(file, "folder_options", &mut all);
+    plain(file, "folder_hidden", &mut hidden);
+    plain(file, "marker_modes", &mut markers);
+    for (key, v) in hidden {
+        all.entry(key).or_default().hidden = Some(v);
+    }
+    for (key, v) in markers {
+        all.entry(key).or_default().markers = Some(v);
+    }
+    let mut normalized = BTreeMap::<String, FolderOptions>::new();
+    for (key, mut rule) in all {
+        let path = crate::folder_views::folder_key(std::path::Path::new(&key));
+        if !crate::folder_views::valid_folder_path(std::path::Path::new(&path)) {
+            file.unread.push("folder_options".to_owned());
+            continue;
+        }
+        let old = normalized.entry(path).or_default();
+        rule.merge(*old);
+        rule.descendants |= old.descendants;
+        *old = rule;
+    }
+    let mut rules = Rules::default();
+    for (k, v) in normalized {
+        rules.set(k, v);
+    }
+    rules
+}
+
 macro_rules! settings {
     (
         plain: $($plain:ident)*;
@@ -175,7 +214,7 @@ macro_rules! settings {
     ) => {
         /// The settings in `keys`: the defaults, with what the file holds on top. Also the keys
         /// whose value can't be read.
-        fn from_keys(keys: Map<String, Value>) -> (Settings, Vec<String>) {
+        pub(super) fn from_keys(keys: Map<String, Value>, importing: bool) -> (Settings, Vec<String>) {
             let mut file = File { keys, unread: Vec::new(), kept: BTreeMap::new() };
             let mut settings = Settings::default();
             // Pre-zone profiles used the entire icon tile. Fresh installs start on names.
@@ -185,7 +224,7 @@ macro_rules! settings {
             let Settings {
                 version,
                 other,
-                show_rating, rating_auto, kept,
+                show_rating, rating_auto, kept, folder_options,
                 $($plain,)* $($lenient,)* $($list,)* $($unset_or_list,)* $($sections,)*
                 $($commands,)*
             } = &mut settings;
@@ -195,16 +234,22 @@ macro_rules! settings {
                 *version = 0;
             }
             plain(&mut file, "version", version);
-            lenient(&mut file, "show_rating", show_rating);
-            lenient(&mut file, "rating_auto", rating_auto);
+            // An explicit import must not silently replace an unreadable value with a
+            // default. Normal startup still tolerates enum values from newer versions.
+            lenient(&mut file, "show_rating", show_rating, importing);
+            lenient(&mut file, "rating_auto", rating_auto, importing);
             $(plain(&mut file, stringify!($plain), $plain);)*
-            $(lenient(&mut file, stringify!($lenient), $lenient);)*
+            $(lenient(&mut file, stringify!($lenient), $lenient, importing);)*
             $(list(&mut file, stringify!($list), $list);)*
             $(unset_or_list(&mut file, stringify!($unset_or_list), $unset_or_list);)*
             $(sections(&mut file, stringify!($sections), $sections);)*
             $(own_commands(&mut file, stringify!($commands), $commands);)*
+            *folder_options = legacy_options(&mut file);
             let File { mut keys, unread, kept: left } = file;
             *kept = left;
+            // The legacy material stays "mica" for older versions. Use the original
+            // map before removing compatibility keys, without parsing it a second time.
+            let acrylic=keys.get(super::BACKDROP_KEY).and_then(Value::as_str)==Some(super::BACKDROP_ACRYLIC);
             // What is left has no setting here. `HANDLED_KEYS`: migrations read those from the
             // raw file, or this version writes them itself, so keeping them would write them
             // twice or bring an old switch back. `OLD_KEYS`: the session an older version kept
@@ -215,6 +260,7 @@ macro_rules! settings {
                 !HANDLED_KEYS.contains(&key.as_str()) && !OLD_KEYS.contains(&key.as_str())
             });
             *other = keys;
+            if acrylic {settings.material=super::Material::Acrylic;}
             crate::plugins::migrate_display_switches(&mut settings);
             (settings, unread)
         }
@@ -234,7 +280,7 @@ settings! {
         layout_tip_seen font font_fallback font_weight text_size background_image background_opacity ui_scale sidebar_width
         sidebar_split show_hidden show_extensions show_thumbnails network_thumbnails status_marks
         tags_on tag_names masking
-        history_files history_file_times menu_letters folder_hidden child_sorts history_tabs history_policy history_limit group_children group_duplicates desktop_sessions multi_row_tabs top_tab_width tab_design picker_exclude picker_places disabled_plugins rating_plugin confirm_organize hover_disabled_types hover_enabled hover_name_only hover_list hover_icons hover_photos image_rtl archive_rtl hover_pin_button hover_archive_pair hover_folders hover_tabs tab_hover_delay_ms hover_delay_ms folder_close_delay_ms hover_inactive marker_modes scroll_markers scroll_ends hover_grid tile_size_px tile_frame tile_art tool_art tile_names tile_images tile_fixed hover_sidebar hover_order hover_reverse hover_placement pane_grid pane_order pane_reverse pane_placement tab_minimum file_style thumb_start thumb_images thumb_video thumb_zip thumb_pdf thumb_folders jump_explorer folder_menu_width folder_menu_fit folder_menu_max_width hover_media_width fit_tab_titles tab_parents tab_parent_width tab_parent_scale tab_parent_smart tab_parent_grow top_ui tab_rows tab_icons tab_progress tab_flow tab_mru tab_insert tab_after tab_force tab_close_delay tab_undo show_top_pin remember_top glass_style frosted_glass glass_opacity glass_strength glass_angle middle_click_foreground scrollbar_opacity background_scale background_transparent background_tolerance background_edges zip_cover
+        history_files history_file_times menu_letters child_sorts history_tabs history_policy history_limit group_children group_duplicates desktop_sessions multi_row_tabs top_tab_width tab_design picker_exclude picker_places disabled_plugins rating_plugin confirm_organize hover_disabled_types hover_enabled hover_name_only hover_list hover_icons hover_photos image_rtl archive_rtl hover_pin_button hover_archive_pair hover_folders hover_tabs tab_hover_delay_ms hover_delay_ms folder_close_delay_ms hover_inactive scroll_markers scroll_ends hover_grid tile_size_px tile_frame tile_art tool_art tile_names tile_images tile_fixed hover_sidebar hover_order hover_reverse hover_placement pane_grid pane_order pane_reverse pane_placement tab_minimum file_style thumb_start thumb_images thumb_video thumb_zip thumb_pdf thumb_folders jump_explorer folder_menu_width folder_menu_fit folder_menu_max_width hover_media_width fit_tab_titles tab_parents tab_parent_width tab_parent_scale tab_parent_smart tab_parent_grow top_ui tab_rows tab_icons tab_progress tab_flow tab_mru tab_insert tab_after tab_force tab_close_delay tab_undo show_top_pin remember_top glass_style frosted_glass glass_opacity glass_strength glass_angle middle_click_foreground scrollbar_opacity background_scale background_transparent background_tolerance background_edges zip_cover
         sort_descending default_icon_size remember_folder_views keep_running open_folders_in_arke
         win_e_opens_arke autoplay_drives autoplay_phones autoplay_tabs single_window swipe_nav fast_recycle fast_copy transfer_toast drag_choices confirm_recycle
         warn_extension_change queue_same_drive verify_copies external_copy image_editor video_editor double_click_up

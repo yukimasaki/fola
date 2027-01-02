@@ -20,7 +20,7 @@
 use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::io;
-use std::os::windows::fs::OpenOptionsExt as _;
+use std::os::windows::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -28,7 +28,9 @@ use std::sync::atomic::Ordering;
 use arke_core::failure::FailReason;
 use arke_core::path::{key, key_within, unverbatim, verbatim};
 use windows::Win32::Foundation::ERROR_NOT_SAME_DEVICE;
-use windows::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+use windows::Win32::Storage::FileSystem::{
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ,
+};
 
 use super::engine::EngineUndo;
 use super::perform::put_back;
@@ -352,6 +354,9 @@ pub(super) fn remove_confirmed(
         }
     }
     for (folder, readonly) in folders.iter().rev() {
+        if cancelled(progress) {
+            return out;
+        }
         match remove_writable(folder, *readonly, |p| fs::remove_dir(p)) {
             Ok(()) => out.any = true,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -379,9 +384,10 @@ pub(super) fn remove_copied(
     progress: &OpProgress,
 ) -> Result<(), ItemFailure> {
     let keep = |reason| ItemFailure::new(unverbatim(from), reason, String::new());
-    let held = match fs::OpenOptions::new()
+    let mut held = match fs::OpenOptions::new()
         .read(true)
-        .share_mode((FILE_SHARE_READ | FILE_SHARE_WRITE).0)
+        .share_mode(FILE_SHARE_READ.0)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
         .open(to)
     {
         Ok(held) => held,
@@ -393,13 +399,67 @@ pub(super) fn remove_copied(
         .metadata()
         .map_err(|e| ItemFailure::io(unverbatim(from), &e))?;
     let same_time = matches!((meta.modified(), there.modified()), (Ok(a), Ok(b)) if a == b);
-    let whole = there.is_file()
-        && there.len() == meta.len()
-        && (same_time
-            || (arke_core::verify::compare(from, to, &progress.cancel, &mut |_| {}).is_empty()
-                && !cancelled(progress)));
-    if !whole {
-        return Err(keep(FailReason::NameTaken));
+    let verify = progress.verify_move.load(Ordering::Relaxed);
+    // An unverified long-path retry may have found an unrelated name.
+    let mismatch = if verify {
+        FailReason::Verification
+    } else {
+        FailReason::NameTaken
+    };
+    if !there.is_file()
+        || there.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
+        || there.len() != meta.len()
+    {
+        return Err(keep(mismatch));
+    }
+    // Keep writers out of both ends while comparing. A timestamp match is only
+    // a shortcut when the user did not ask for a byte comparison.
+    let _source = if verify || !same_time {
+        let mut source = fs::OpenOptions::new()
+            .read(true)
+            .share_mode((FILE_SHARE_READ | FILE_SHARE_DELETE).0)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+            .open(from)
+            .map_err(|e| ItemFailure::io(unverbatim(from), &e))?;
+        if verify && !progress.verifying.load(Ordering::Relaxed) {
+            progress.begin_verification();
+        }
+        let difference = arke_core::verify::compare_open(
+            &mut source,
+            &mut held,
+            meta.len(),
+            &progress.cancel,
+            &mut |n| {
+                if verify {
+                    progress.compared(n);
+                } else {
+                    progress.wait_if_paused();
+                }
+            },
+        );
+        if let Some(problem) = difference {
+            log::warn!("move verification failed: {problem:?}");
+            return Err(keep(mismatch));
+        }
+        Some(source)
+    } else {
+        None
+    };
+    // compare also returns an empty list when cancelled. Recheck immediately
+    // before removal, including when the timestamps matched.
+    progress.wait_if_paused();
+    let now = fs::symlink_metadata(from).map_err(|e| ItemFailure::io(unverbatim(from), &e))?;
+    if cancelled(progress)
+        || !now.is_file()
+        || now.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
+        || now.creation_time() != meta.creation_time()
+        || now.last_write_time() != meta.last_write_time()
+        || now.len() != meta.len()
+    {
+        return Err(keep(FailReason::Verification));
+    }
+    if verify {
+        log::info!("verified move before source removal: {} bytes", now.len());
     }
     remove_writable(from, meta.permissions().readonly(), |p| fs::remove_file(p))
         .map_err(|e| ItemFailure::io(unverbatim(from), &e))

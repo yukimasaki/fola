@@ -132,6 +132,7 @@ flate2.workspace = true
 rust-i18n-support = { version = "4", features = ["codegen"] }
 
 [dev-dependencies]
+parking_lot = { workspace = true, features = ["arc_lock"] }
 rust-i18n-support = { version = "4", features = ["codegen"] }
 tempfile.workspace = true
 # Node ids for accessibility actions in tests; the version gpui uses.

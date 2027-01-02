@@ -51,7 +51,7 @@ impl Explorer {
     /// shows only its magnifier until clicked (or Ctrl+F). Its conditions are tokens before the
     /// text, counted in one when the box is too narrow for them (`search_tokens.rs`).
     ///
-    /// `in_path`: drawn in the pane's path box (tabs in the title bar), which it fills: the scope
+    /// Without a title layout, drawn in the pane's path box (tabs in the title bar), which it fills: the scope
     /// chip ("Downloads ▾") starts it and a × ends it that clears the search and brings the path
     /// back; it has no magnifier and doesn't move the window when dragged.
     #[expect(
@@ -62,11 +62,15 @@ impl Explorer {
         &mut self,
         state: layout::SearchBox,
         width: Pixels,
-        in_path: bool,
+        title: Option<&super::super::top_bar::TitleLayout>,
         window: &Window,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> impl IntoElement + use<> {
+        let in_path = title.is_none();
         let focused = state == layout::SearchBox::Typing;
+        let backdrop = crate::plugins::title::search_backdrop(
+            &self.filter_input, title.is_some_and(|t| t.tint.is_some()), focused, cx,
+        );
         let active = !self.query.is_empty() || self.searching() || self.search.waiting.is_some();
         let collapsed = !in_path && width <= theme::h_ctl();
         // Not in use but holding text: it shows from its start and ends in "…"; the tooltip has
@@ -135,7 +139,7 @@ impl Explorer {
             .border_1()
             .map(|d| {
                 let (fill, line) = crate::components::search_field(focused, active);
-                d.bg(fill).border_color(line)
+                d.bg(backdrop.unwrap_or(fill)).border_color(line)
             })
             .children(lead_chip)
             .when(!in_path, |d| {
@@ -144,7 +148,7 @@ impl Explorer {
                         .path(Icon::Search.path())
                         .size(theme::icon())
                         .flex_none()
-                        .text_color(if active {
+                        .text_color(if active || backdrop.is_some() {
                             theme::text_muted()
                         } else {
                             theme::text_subtle()
@@ -1088,12 +1092,24 @@ impl Explorer {
         }
         // Once the list says "Loading", the old folder's counts would read as the new one's.
         if let Some(model) = self.model.as_ref().filter(|_| !self.show_loading) {
-            let total = format_count(model.entries.len());
+            let direct = model.entries.len();
+            let tree = self.tree_counts();
             parts.push(if self.is_filtering() || self.picker_filter.is_some() {
-                let shown = self.view().map_or(0, |v| v.len());
-                t!("info.filtered", shown = format_count(shown), total = total).into_owned()
+                let (shown, total) =
+                    tree.unwrap_or_else(|| (self.view().map_or(0, |v| v.len()), direct));
+                t!(
+                    "info.filtered",
+                    shown = format_count(shown),
+                    total = format_count(total)
+                )
+                .into_owned()
             } else {
-                tn!("info.items", model.entries.len()).into_owned()
+                let count = tree.map_or(direct, |(n, _)| n);
+                let mut label = tn!("info.items", count).into_owned();
+                if count > direct && self.measured.pane_width >= theme::width_for_text(540.) {
+                    label.push_str(&t!("info.tree_direct", count = format_count(direct)));
+                }
+                label
             });
             if self.is_filtering() {
                 parts.extend(self.content_info());

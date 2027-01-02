@@ -167,6 +167,28 @@ fn follow(before: &[(PathBuf, u32)], now: &[(PathBuf, u32)], told: bool, cx: &mu
         "the drives changed (notice: {told}): {} now, gone: {gone:?}",
         now.len()
     );
+    // A previously unavailable mapped drive has a root again. Resolve
+    // the UNC server off the UI thread; local disk changes do not wake NASes.
+    #[cfg(windows)]
+    {
+        let back: Vec<_> = now
+            .iter()
+            .filter(|(root, kind)| *kind == 4 && !before.iter().any(|(p, k)| p == root && *k == 4))
+            .map(|(p, _)| p.clone())
+            .collect();
+        if !back.is_empty() {
+            crate::explorer::spawn_thread("drive-reconnected", move || {
+                for root in back {
+                    if let Some(host) = crate::global_search::network_target(&root)
+                        .as_deref()
+                        .and_then(arke_core::net::server_of)
+                    {
+                        arke_core::service::server_reconnected(&host);
+                    }
+                }
+            });
+        }
+    }
     for root in gone {
         // A drive that gets this letter later is watched as any other.
         arke_core::watches::forget_volume(root);

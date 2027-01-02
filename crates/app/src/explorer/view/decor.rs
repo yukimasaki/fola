@@ -331,7 +331,7 @@ impl Explorer {
             _ if marks.shares => ItemIcon::Share,
             // A plain folder only gets an image for its pictures: a custom icon makes it another
             // kind of folder, and a known folder shows its own icon.
-            (Some(pictures), None) if MediaKey::shows_pictures(entry) => {
+            (Some(pictures), None) if pictures.folder_insert => {
                 ItemIcon::Pictures(pictures.image)
             }
             (Some(own), _) if own.own_icon => ItemIcon::OwnIcon(own.image),

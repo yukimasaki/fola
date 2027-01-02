@@ -855,7 +855,7 @@ impl Workspace {
             return None;
         }
         let search = self.home_here()?.view.read(cx).search_box();
-        let middle = Self::page_title_middle(
+        let middle = self.with_title_tools(false, || Self::page_title_middle(
             t!("home.title").into_owned(),
             Icon::KfHome,
             search.map(IntoElement::into_any_element),
@@ -863,7 +863,7 @@ impl Workspace {
             &cx.entity().downgrade(),
             window,
             cx,
-        );
+        ));
         Some(
             div()
                 .h(theme::h_bar())
@@ -872,9 +872,9 @@ impl Workspace {
                 .items_center()
                 .gap(theme::s_2())
                 .pr(theme::s_8())
-                .children(Self::page_lead(cx))
+                .children(self.page_lead(cx))
                 .children(middle)
-                .children(Self::page_caption(window, cx))
+                .children(self.page_caption(window, cx))
                 .into_any_element(),
         )
     }

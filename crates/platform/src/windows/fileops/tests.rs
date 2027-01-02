@@ -103,12 +103,15 @@ fn a_cancel_stops_in_the_middle_of_a_big_file() {
         let progress = Arc::new(crate::types::OpProgress::default());
         let (stop, target) = (Arc::clone(&progress), dest.clone());
         let cancel = std::thread::spawn(move || {
-            // Each destination starts empty. An SMB transfer uses a temporary
-            // sibling until the copy completes, so the final name is too late.
+            // The destination starts empty. Check the first name we see, not
+            // just what remains after cancelling the in-flight write.
             let start = std::time::Instant::now();
-            while fs::read_dir(&target).unwrap().next().is_none()
-                && start.elapsed() < Duration::from_secs(20)
-            {
+            loop {
+                if let Some(entry) = fs::read_dir(&target).unwrap().next() {
+                    assert_eq!(entry.unwrap().file_name(), "big.bin");
+                    break;
+                }
+                assert!(start.elapsed() < Duration::from_secs(20));
                 std::thread::sleep(Duration::from_millis(5));
             }
             std::thread::sleep(Duration::from_millis(200));

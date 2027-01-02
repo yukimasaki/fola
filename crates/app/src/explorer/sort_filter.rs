@@ -31,20 +31,43 @@ const INLINE_SORT_MAX: usize = 1_000;
 /// counts (by name) for a Dimensions sort, lengths in milliseconds (by name) for a Length sort and
 /// bitrates (by name) for a Bitrate sort.
 #[derive(Default)]
-struct SortExtras {
+pub(super) struct SortExtras {
     dir_sizes: Option<Arc<std::collections::HashMap<Arc<str>, u64>>>,
     pixels: Option<std::collections::HashMap<Arc<str>, u64>>,
     lengths: Option<std::collections::HashMap<Arc<str>, u64>>,
     bitrates: Option<std::collections::HashMap<Arc<str>, u64>>,
 }
 
+impl SortExtras {
+    /// Readers use pane-relative names. Each nested DirModel compares leaf names.
+    pub(super) fn into_children(self) -> std::collections::HashMap<Arc<str>, Self> {
+        use arke_core::tree::{leaf, parent};
+        let mut children = std::collections::HashMap::<Arc<str>, Self>::new();
+        type Values = std::collections::HashMap<Arc<str>, u64>;
+        let mut add = |source: Option<&Values>, column: fn(&mut Self) -> &mut Values| {
+            let Some(source) = source else { return };
+            for (name, &value) in source {
+                let Some(dir) = parent(name) else { continue };
+                if !children.contains_key(dir) { children.insert(Arc::from(dir), Self::default()); }
+                let child = children.get_mut(dir).unwrap();
+                column(child).insert(Arc::from(leaf(name)), value);
+            }
+        };
+        add(self.dir_sizes.as_deref(), |c| Arc::make_mut(c.dir_sizes.get_or_insert_default()));
+        add(self.pixels.as_ref(), |c| c.pixels.get_or_insert_default());
+        add(self.lengths.as_ref(), |c| c.lengths.get_or_insert_default());
+        add(self.bitrates.as_ref(), |c| c.bitrates.get_or_insert_default());
+        children
+    }
+}
+
 /// The versions of what a sort used: folder sizes, system type names, picture sizes, media details
 /// (`None` where unused).
-type SortRevs = (Option<u64>, Option<u32>, Option<u64>, Option<u64>);
+pub(super) type SortRevs = (Option<u64>, Option<u32>, Option<u64>, Option<u64>);
 
 /// Returns a sorted copy. When sorting by size, `extras` supplies folder sizes; by Dimensions,
 /// pixel counts; by Length, lengths; by Bitrate, bitrates.
-fn sort_entries(entries: &[Entry], spec: SortSpec, extras: &SortExtras) -> Vec<Entry> {
+pub(super) fn sort_entries(entries: &[Entry], spec: SortSpec, extras: &SortExtras) -> Vec<Entry> {
     if extras.dir_sizes.is_none()
         && extras.pixels.is_none()
         && extras.lengths.is_none()
@@ -59,6 +82,27 @@ fn sort_entries(entries: &[Entry], spec: SortSpec, extras: &SortExtras) -> Vec<E
         extras.lengths.as_ref(),
         extras.bitrates.as_ref(),
     )
+}
+
+#[test]
+fn child_sorts_use_only_metadata_for_their_own_folder() {
+    use arke_core::{EntryKind, tree::join};
+    let values = std::collections::HashMap::from([
+        (join(Some("parent"), "a"), 50), (join(Some("parent"), "b"), 10),
+        (join(Some("other"), "a"), 1), (join(Some("other"), "b"), 2),
+        (Arc::from("a"), 4),
+    ]);
+    let child = SortExtras {
+        dir_sizes: Some(Arc::new(values.clone())),
+        pixels: Some(values.clone()), lengths: Some(values.clone()), bitrates: Some(values),
+    }.into_children();
+    for column in [SortColumn::Size, SortColumn::Dimensions, SortColumn::Length, SortColumn::Bitrate] {
+        let kind = if column == SortColumn::Size { EntryKind::Dir } else { EntryKind::File };
+        let entries = ["a", "b"].map(|name| Entry::new(name, kind, 0, None, 0));
+        let sort = SortSpec::by(column, true, false);
+        assert_eq!(&*sort_entries(&entries, sort, &child["parent"])[0].name, "b");
+        assert_eq!(&*sort_entries(&entries, sort, &child["other"])[0].name, "a");
+    }
 }
 
 /// [`Explorer::list_sort`] for a list sorted by `sort` and grouped by `grouping` in `view_mode`.
@@ -146,10 +190,18 @@ impl Explorer {
     pub(super) fn apply_sort(&mut self, sort: SortSpec, cx: &mut Context<Self>) {
         {self.labs_order=Default::default();}
         self.sort = sort;
-        self.tree_resort();
         self.levels_resort();
         self.ensure_sorted(cx);
         cx.notify();
+    }
+
+    pub(super) fn sort_extras(&self, (want, _, pixels, media): SortRevs) -> SortExtras {
+        SortExtras {
+            dir_sizes: want.map(|_| self.folder_sizes.snapshot()),
+            pixels: pixels.map(|_| self.reads.pixel_counts()),
+            lengths: media.filter(|_| self.sort.uses(SortColumn::Length)).map(|_| self.reads.millis()),
+            bitrates: media.filter(|_| self.sort.uses(SortColumn::Bitrate)).map(|_| self.reads.bitrates()),
+        }
     }
 
     /// Resorts on the background executor if the list order doesn't match the chosen sort
@@ -190,6 +242,11 @@ impl Explorer {
             .then(|| self.reads.sort_revision(model.generation, model.version))
             .flatten();
         let have_media = sorted_by(self.resort.media);
+        self.tree_resort((want, want_type, want_pixels, want_media), cx);
+        // A size known only inside an expanded branch cannot reorder the root.
+        let want = want.filter(|_| self.display.compute_sizes);
+        let revs = (want, want_type, want_pixels, want_media);
+        let Some(model) = &self.model else { return };
         let list_sort = self.list_sort();
         let key = (
             model.generation,
@@ -230,17 +287,7 @@ impl Explorer {
             return;
         }
         let spec = list_sort;
-        let extras = SortExtras {
-            dir_sizes: want.map(|_| self.folder_sizes.snapshot()),
-            pixels: want_pixels.map(|_| self.reads.pixel_counts()),
-            lengths: want_media
-                .filter(|_| by_length)
-                .map(|_| self.reads.millis()),
-            bitrates: want_media
-                .filter(|_| by_bitrate)
-                .map(|_| self.reads.bitrates()),
-        };
-        let revs = (want, want_type, want_pixels, want_media);
+        let extras = self.sort_extras(revs);
         let (generation, version) = (model.generation, model.version);
         if only_sizes && model.entries.len() <= INLINE_SORT_MAX {
             // Small lists sort inline (under 1 ms) so a refresh doesn't briefly show name order.
@@ -337,6 +384,7 @@ impl Explorer {
     /// The displayed list: filter results when there's a query, otherwise the whole folder.
     pub(crate) fn set_picker_filter(&mut self,label:&str,cx:&mut Context<Self>){
         self.picker_filter=Some(crate::plugins::picker_filter::TypeFilter::new(label));
+        self.tree.forget_flat();
         self.selection.clear();
         self.resolve_cursor();
         cx.notify();
@@ -366,7 +414,11 @@ impl Explorer {
         } else {
             list
         };
-        Some(if let Some(filter)=&self.picker_filter{filter.apply(list)}else{list})
+        // Expanded trees have already filtered their entries and corresponding rows.
+        Some(match &self.picker_filter {
+            Some(filter) if !self.tree_expanding() => filter.apply(list),
+            _ => list,
+        })
     }
     fn unrestricted_view(&self) -> Option<Arc<Vec<Entry>>> {
         let model = self.model.as_ref()?;

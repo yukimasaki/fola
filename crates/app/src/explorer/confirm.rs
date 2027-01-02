@@ -260,6 +260,7 @@ fn confirm_key_up<T: 'static>(
 
 /// Operation to run on confirm.
 pub(crate) enum ConfirmAction {
+    Safety(Box<SafetyAsk>),
     RevealRename(std::sync::Arc<str>, bool),
     RevealAddress,
     /// File operation (delete, rename); `follow` decides the selection afterwards
@@ -317,6 +318,7 @@ impl ConfirmAction {
     fn cancel_label(&self) -> SharedString {
         match self {
             Self::DropProperties(_) => t!("conflict.skip"),
+            Self::Safety(_) => t!("confirm.cancel"),
             Self::Organize(_) | Self::Op(..)
             | Self::NoBin { .. }
             | Self::Elevate(_)
@@ -349,6 +351,23 @@ pub(crate) struct Confirm {
     keys: ConfirmKeys,
 }
 
+pub(crate) struct SafetyAsk {
+    pub(super) title: String,
+    pub(super) body: String,
+    pub(super) ok: String,
+    pub(super) progress: std::sync::Arc<crate::shell::OpProgress>,
+    pub(super) reply: flume::Sender<bool>,
+}
+
+impl SafetyAsk {
+    fn cancelled(&self) -> bool {
+        self.progress
+            .cancel
+            .load(std::sync::atomic::Ordering::Relaxed)
+            || self.reply.is_disconnected()
+    }
+}
+
 /// The confirmation dialog's own state: the one open and a cancelled one fading out. Only this
 /// module changes it; tests see the fading one.
 pub(crate) struct ConfirmDialog {
@@ -360,6 +379,7 @@ pub(crate) struct ConfirmDialog {
     pub(super) conflicts: super::conflict_dialog::Asks,
     /// Deletes waiting to ask about items that don't fit the Recycle Bin.
     bin_asks: VecDeque<Box<bin_ask::Ask>>,
+    safety: VecDeque<Box<SafetyAsk>>,
 }
 
 impl ConfirmDialog {
@@ -369,6 +389,7 @@ impl ConfirmDialog {
             closing: None,
             conflicts: super::conflict_dialog::Asks::new(),
             bin_asks: VecDeque::new(),
+            safety: VecDeque::new(),
         }
     }
 
@@ -405,7 +426,11 @@ impl Explorer {
 
     /// Always ask before a permanent delete (replaces the Windows prompt).
     fn delete_label(&self, path: &std::path::Path, cx: &App) -> String {
-        let name = item_name(path);
+        let name = self
+            .current_path()
+            .and_then(|root| path.strip_prefix(root).ok())
+            .filter(|rel| rel.components().count() > 1)
+            .map_or_else(|| item_name(path), |rel| rel.to_string_lossy().into_owned());
         if crate::masking::active(cx)
             && let Some(model) = &self.model
             && path.parent() == Some(model.path.as_path())
@@ -480,6 +505,12 @@ impl Explorer {
         );
     }
 
+    pub(super) fn handle_safety_ask(&mut self, ask: Box<SafetyAsk>, cx: &mut Context<Self>) {
+        self.confirm_dialog.safety.push_back(ask);
+        cx.emit(super::ExplorerEvent::ConflictAsked);
+        cx.notify();
+    }
+
     /// A delete asks about items that don't fit the Recycle Bin: the dialog opens on the next frame
     /// ([`Self::poll_bin_ask`]), after any open before it.
     pub(super) fn handle_bin_ask(&mut self, ask: Box<bin_ask::Ask>, cx: &mut Context<Self>) {
@@ -495,13 +526,35 @@ impl Explorer {
     /// render, since the dialog takes focus.
     pub(super) fn poll_bin_ask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(confirm) = &self.confirm_dialog.open
-            && let ConfirmAction::Bin(ask) = &confirm.action
-            && ask.cancelled()
+            && match &confirm.action {
+                ConfirmAction::Bin(ask) => ask.cancelled(),
+                ConfirmAction::Safety(ask) => ask.cancelled(),
+                _ => false,
+            }
         {
             self.confirm_cancel(&ConfirmCancel, window, cx);
             return;
         }
         if self.confirm_dialog.is_open() {
+            return;
+        }
+        while let Some(mut ask) = self.confirm_dialog.safety.pop_front() {
+            if ask.cancelled() {
+                continue;
+            }
+            self.ask(
+                std::mem::take(&mut ask.title),
+                std::mem::take(&mut ask.body),
+                std::mem::take(&mut ask.ok),
+                true,
+                ConfirmAction::Safety(ask),
+                window,
+                cx,
+            );
+            if let Some(confirm) = &mut self.confirm_dialog.open {
+                confirm.keys.default = ConfirmButton::Cancel;
+                window.focus(&confirm.keys.cancel, cx);
+            }
             return;
         }
         while let Some(ask) = self.confirm_dialog.bin_asks.pop_front() {
@@ -797,6 +850,7 @@ impl Explorer {
         };
         window.focus(&self.list_focus, cx);
         match confirm.action {
+            ConfirmAction::Safety(ask) => { if !ask.cancelled() { let _=ask.reply.send(true); } }
             ConfirmAction::RevealRename(name,fresh) => self.rename_revealed(name,fresh,window,cx),
             ConfirmAction::RevealAddress => self.edit_address(true,window,cx),
             ConfirmAction::Op(op, follow) => self.run_op(op, follow, cx),
@@ -877,6 +931,10 @@ impl Explorer {
         }
         if let Some(mut confirm) = self.confirm_dialog.open.take() {
             let skipped = match &mut confirm.action {
+                ConfirmAction::Safety(ask) => {
+                    let _ = ask.reply.send(false);
+                    None
+                }
                 ConfirmAction::DropProperties(ask) => Some(std::mem::take(&mut ask.failed)),
                 ConfirmAction::Bin(ask) => {
                     ask.answer(BinAnswer::Cancel);

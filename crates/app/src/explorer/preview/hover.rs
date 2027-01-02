@@ -64,6 +64,7 @@ const PANE_ROW: usize = usize::MAX - 1;
 
 #[derive(Default)]
 pub(in crate::explorer) struct Hover {
+    pub(in crate::explorer) tree_stop: Option<Point<Pixels>>,
     aim: aim::Aim,
     pub(super) pages: Option<folders::Pages>,
     pub(in crate::explorer) enlarged: bool,
@@ -171,6 +172,10 @@ impl Explorer {
             h.grab = None;
             self.hover_exit(cx);
         } else if let Some(target) = self.preview_target() {
+            #[cfg(windows)]
+            if !self.can_pin(window, &target.0, cx) {
+                return;
+            }
             // Detach from the cascade without closing the existing decoder or changing selection.
             self.quick_look.folders = None;
             self.cancel_hover_timer();
@@ -425,6 +430,18 @@ impl Explorer {
         self.quick_look.hover.dismissed=Some((ix,at,cx.background_executor().now()+Duration::from_millis(150)));
     }
 
+    pub(in crate::explorer) fn tree_hover_stop(&mut self, at: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
+        self.cancel_hover_timer();
+        self.quick_look.hover_candidate = None;
+        if self.quick_look.hover.visible.is_some() && !self.hover_pinned() {
+            self.close_quick_look(cx);
+        }
+        if self.quick_look.folders.is_some() && !self.hover_pinned() {
+            self.dismiss_folders(cx);
+        }
+        self.quick_look.hover.tree_stop = Some(at);
+    }
+
     pub(in crate::explorer) fn cancel_hover_timer(&mut self) {
         self.quick_look.hover.crumb = None;
         self.quick_look.hover.pending = None;
@@ -447,6 +464,9 @@ impl Explorer {
     pub(super) fn hover_item(&self, ix: usize) -> Option<(PathBuf, arke_core::Entry)> {
         if ix == usize::MAX || (ix == PANE_ROW && self.quick_look.side_folder.is_some()) {
             return self.quick_look.hover.history.clone();
+        }
+        if self.tree_active() && self.tree_row(ix).expanded {
+            return None;
         }
         let (path, entry) = if self.search.mode {
             let hit = self.search_hit(Some(ix))?;
@@ -505,6 +525,13 @@ impl Explorer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.tree_active() {
+            if self.quick_look.hover.tree_stop == Some(event.position) || self.tree_row(ix).expanded {
+                self.cancel_hover_timer();
+                return;
+            }
+            self.quick_look.hover.tree_stop = None;
+        }
         self.quick_look.hover_candidate = Some((ix, event.position));
         let m = event.modifiers;
         if self.folder_scroll_busy() || event.pressed_button.is_some()
@@ -744,6 +771,10 @@ impl Explorer {
         }));
     }
     pub(super) fn validate_hover(&mut self, cx: &mut Context<Self>) {
+        #[cfg(windows)]
+        if !self.pins.is_empty() && (!HOVER.active(cx) || !SettingsStore::global(cx).read(cx).settings.hover_enabled) {
+            self.pins.clear();
+        }
         if self.hover_pinned() {
             if !HOVER.active(cx) || !SettingsStore::global(cx).read(cx).settings.hover_enabled {
                 self.close_quick_look(cx);

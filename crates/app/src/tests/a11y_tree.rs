@@ -2150,6 +2150,27 @@ fn the_sort_flyout_scrolls_in_a_low_window(cx: &mut TestAppContext) {
 /// Tab at the last choice of the View options flyout goes round to the first, and Shift+Tab at
 /// the first to the last, instead of stopping at the ends (#795).
 #[gpui::test]
+fn folder_options_keyboard_and_escape(cx: &mut TestAppContext) {
+    let (ws,cx)=window(cx);
+    let view=ws.update(cx, |ws,_|ws.active_view().clone());
+    row_to(cx,&t!("view.options"));
+    press(cx,"space");
+    cx.simulate_keystrokes("end right right");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("vo-local-extensions-0").is_some());
+    cx.simulate_keystrokes("end");
+    press(cx,"enter");
+    assert!(!view.update(cx,|v,_|v.display.show_extensions));
+    assert!(settings_now(cx).show_extensions);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("vo-folder").is_some());
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(!view.update(cx,|v,_|v.view_options.is_open()));
+}
+
+#[gpui::test]
 fn tab_goes_round_the_view_options_flyout(cx: &mut TestAppContext) {
     let (_ws, cx) = window(cx);
     row_to(cx, &t!("view.options"));
@@ -2974,7 +2995,7 @@ fn the_page_of_a_folder_that_cant_be_opened_has_the_keyboard(cx: &mut TestAppCon
     let view = ws.update(cx, |ws, _| ws.active_view().clone());
     wait_until(cx, &view, "the failure", |v| v.failed.is_some());
     cx.simulate_a11y_activation();
-    let retry = t!("toast.retry").into_owned();
+    let retry = t!("toast.reload_folder").into_owned();
     let (up, edit) = cx.update(|_, cx| {
         (
             crate::commands::with_key(t!("nav.up"), "go_up", cx),

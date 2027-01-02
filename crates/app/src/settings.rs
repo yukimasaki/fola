@@ -27,6 +27,7 @@ use crate::session_state::SessionKeeper;
 
 mod groups;
 mod read;
+mod save_notice;
 pub(crate) mod share;
 
 pub(crate) use groups::FavoriteGroup;
@@ -489,12 +490,23 @@ pub(crate) enum CopyPathStyle {
 }
 
 impl CopyPathStyle {
-    /// `path` as this style writes it.
-    pub(crate) fn format(self, path: &str) -> String {
+    /// Append a displayed path without building a separate string for each row.
+    pub(crate) fn append_to(self, out: &mut String, path: &str) {
         match self {
-            Self::Quoted => format!("\"{path}\""),
-            Self::Plain => path.to_owned(),
-            Self::Slash => path.replace('\\', "/"),
+            Self::Quoted => {
+                out.push('"');
+                out.push_str(path);
+                out.push('"');
+            }
+            Self::Plain => out.push_str(path),
+            Self::Slash => {
+                for (i, part) in path.split('\\').enumerate() {
+                    if i != 0 {
+                        out.push('/');
+                    }
+                    out.push_str(part);
+                }
+            }
         }
     }
 }
@@ -902,6 +914,7 @@ fn keep_unknown_keys(
                 | "isark_group_pins"
                 | "isark_desktop"
                 | "isark_top"
+                | "flutto_window_color"
                 | "isark_locked"
         ) {
             continue;
@@ -1563,11 +1576,10 @@ pub(crate) struct Settings {
     /// Show hidden items (Ctrl+H, applies to all tabs).
     pub(crate) show_hidden: bool,
     /// Presence pins the folder even when its value matches the global default.
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub(crate) marker_modes: std::collections::BTreeMap<String, u8>,
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub(crate) folder_hidden: std::collections::BTreeMap<String, bool>,
-    /// Normalized parent path -> direct children's default sort (column, ascending).
+    // Runtime snapshot shared with FolderViewStore. Standalone legacy reads must
+    // still round-trip before the profile has been migrated.
+    #[serde(skip_serializing_if = "crate::folder_options::Rules::is_empty")]
+    pub(crate) folder_options: crate::folder_options::Rules,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub(crate) child_sorts: std::collections::BTreeMap<String, (SortBy, bool)>,
     pub(crate) start_location: StartLocation,
@@ -2028,8 +2040,7 @@ impl Default for Settings {
             sidebar_width: 0.,
             sidebar_split: 0.,
             show_hidden: false,
-            marker_modes: Default::default(),
-            folder_hidden: Default::default(),
+            folder_options: Default::default(),
             child_sorts: Default::default(),
             start_location: StartLocation::default(),
             start_folder: None,
@@ -2763,6 +2774,7 @@ pub(crate) struct SettingsStore {
     /// The file couldn't be read for some time, so no change is saved: the windows say so until it
     /// is read or the note is closed (`workspace/welcome.rs`).
     pub(crate) unsaved_note: bool,
+    pub(crate) save_notices: save_notice::SaveNotices,
     save_task: Option<Task<()>>,
     /// Changes made so far; each write says which change it holds (see [`save_change`]).
     changes: u64,
@@ -2776,6 +2788,8 @@ pub(crate) struct SettingsStore {
 /// What writing the settings has to know of the file.
 #[derive(Default)]
 struct Written {
+    report: Option<flume::Sender<bool>>,
+    failed: bool,
     /// The newest change in it.
     change: u64,
     /// See [`json_store::Loaded::uncopied`].
@@ -2784,6 +2798,9 @@ struct Written {
 
 /// What the settings-load thread hands over.
 struct LoadedFiles {
+    settings_blocked: bool,
+    previous_failures: Vec<PathBuf>,
+    views: Option<json_store::Loaded<crate::folder_views::FolderViews>>,
     settings: Settings,
     /// There was no settings file: a first run.
     first_run: bool,
@@ -2793,7 +2810,7 @@ struct LoadedFiles {
 }
 
 /// Initial product choices, separate from the serialized settings / share-code defaults.
-fn fresh_profile_settings() -> Settings {
+pub(crate) fn fresh_profile_settings() -> Settings {
     Settings {
         file_icons: FileIcons::Flutto,
         tab_layout: TabLayout::Horizontal,
@@ -2813,17 +2830,29 @@ fn fresh_profile_settings() -> Settings {
 /// `json_store.rs`: an error is a file that can't be read now, to be tried again. The settings
 /// don't wait for the session's for `long`. A settings file that still held the session state (an
 /// older version's) is written again without it once the session file has it.
+#[cfg(test)]
 fn read_files_at_start(path: &Path, long: bool) -> std::io::Result<LoadedFiles> {
+    read_profile(path, long, None)
+}
+
+fn read_profile(
+    path: &Path,
+    long: bool,
+    views_path: Option<&Path>,
+) -> std::io::Result<LoadedFiles> {
     let bytes = json_store::bytes(path)?;
     let session_path = crate::session_state::path_beside(path);
     let session = match json_store::bytes(&session_path) {
         Err(err) if !long => return Err(err),
         session => session,
     };
-    let mut read = json_store::understood(path, bytes.as_deref(), |bytes| {
-        parse_noting(bytes, path).map(|(settings, unread)| Parsed {
-            value: settings,
-            whole: unread.is_empty(),
+    let mut unread_legacy = false;
+    let mut read = json_store::profile_document(path, bytes.as_deref(), |bytes| {
+        parse_noting(bytes, path).map(|(settings, unread)| {
+            unread_legacy = unread.iter().any(|key| matches!(
+                key.as_str(), "folder_options" | "folder_hidden" | "marker_modes"
+            ));
+            Parsed { value: settings, whole: unread.is_empty() }
         })
     });
     // Seed only a genuinely new profile. Existing (even sparse) JSON and
@@ -2832,14 +2861,43 @@ fn read_files_at_start(path: &Path, long: bool) -> std::io::Result<LoadedFiles> 
         read.value = fresh_profile_settings();
     }
     let state = crate::session_state::from_contents(&session_path, session, bytes.as_deref());
+    let views = if let Some(vp) = views_path {
+        let legacy = std::mem::take(&mut read.value.folder_options);
+        let pending = !legacy.is_empty() || unread_legacy;
+        let views = crate::folder_views::read_profile_views(
+            vp, path, &legacy, bytes.as_deref(), !pending || read.complete,
+        )?;
+        if pending {
+            // A later global_snapshot omits the old keys too. Keep BOTH documents
+            // read-only until a complete migration can be verified.
+            read.complete &= views.complete;
+            if read.complete {
+                save(path, &read.value)?;
+            }
+        }
+        Some(views)
+    } else {
+        None
+    };
+    if let Some(v) = &views {
+        read.value.folder_options = v.value.options.clone();
+    }
     if state.moved_out_of_settings
-        && !read.uncopied
-        && let Err(err) = save(path, &read.value)
+        && read.complete
+        && let Err(err) = save(path, &read.value.global_snapshot())
     {
         // The settings file keeps it: the next start finds it there and moves it again.
         log::warn!("failed to write settings {}: {err}", path.display());
     }
+    let previous_failures = std::iter::once(path)
+        .chain(views_path)
+        .filter(|p| json_store::has_failed_exit(p))
+        .map(Path::to_path_buf)
+        .collect();
     Ok(LoadedFiles {
+        settings_blocked: !read.complete,
+        previous_failures,
+        views,
         settings: read.value,
         first_run: read.first,
         uncopied: read.uncopied,
@@ -2854,6 +2912,14 @@ impl Global for GlobalSettings {}
 impl SettingsStore {
     /// Creates the global settings and reads the file in the background. With `path` `None` it is memory only (tests).
     pub(crate) fn init(path: Option<PathBuf>, cx: &mut App) -> Entity<Self> {
+        Self::init_profile(path, None, cx)
+    }
+
+    pub(crate) fn init_profile(
+        path: Option<PathBuf>,
+        views: Option<PathBuf>,
+        cx: &mut App,
+    ) -> Entity<Self> {
         let store = Self::unread(path.clone(), cx);
         // Tests compare whole menus: the one-time line in More options is left to its own test.
         #[cfg(test)]
@@ -2861,10 +2927,19 @@ impl SettingsStore {
         if let Some(path) = path {
             // No file (first run) still has to report "loaded" with defaults, otherwise nothing is
             // saved until the next launch.
+            let report = save_notice::watch(&store, false, cx);
+            store.update(cx, |s, _| s.written.lock().report = Some(report));
+            let vp = views.clone();
             let reading = json_store::read_on_thread("settings-load", move |long| {
-                read_files_at_start(&path, long)
+                read_profile(&path, long, vp.as_deref())
             });
             let again = reading.again();
+            if let Some(views) = views {
+                let view_store = crate::folder_views::FolderViewStore::init(None, cx);
+                json_store::register(&view_store, views, again.clone(), cx);
+                let report = save_notice::watch(&store, true, cx);
+                json_store::report_writes(&view_store, report, cx);
+            }
             store.update(cx, |store, _| store.again = Some(again));
             // Waits for the first window's devices (`startup_wait.rs`), no longer: if the file
             // arrives in time the first window opens with the saved size, tabs and language;
@@ -2921,6 +2996,7 @@ impl SettingsStore {
             checking_visibility: false,
             again: None,
             unsaved_note: false,
+            save_notices: Default::default(),
             save_task: None,
             changes: 0,
             written: Arc::default(),
@@ -2962,11 +3038,23 @@ impl SettingsStore {
     /// them.
     fn merge_loaded(&mut self, files: LoadedFiles, cx: &mut Context<Self>) {
         let LoadedFiles {
+            settings_blocked,
+            previous_failures,
+            views,
             settings: mut loaded,
             first_run,
             uncopied,
             state,
         } = files;
+        self.save_notices.loaded(
+            settings_blocked,
+            views.as_ref().is_some_and(|v| !v.complete),
+            previous_failures,
+        );
+        if let Some(views) = views {
+            crate::folder_views::FolderViewStore::global(cx)
+                .update(cx, |store, cx| json_store::deliver(store, views, cx));
+        }
         self.loaded = true;
         self.first_run = first_run;
         self.again = None;
@@ -2976,11 +3064,11 @@ impl SettingsStore {
         self.state.set_loaded(state, loaded.remember_folders);
         self.state
             .change_if(|st| st.tidy_shares(&loaded.net_places_removed));
-        let file = loaded.clone();
+        let old_policy = loaded.redirection_guard_by_policy;
         // What this start found out about RedirectionGuard, written like any change.
         loaded.redirection_guard_by_policy =
             crate::platform::sys::remembered_redirection_policy(loaded.redirection_guard_by_policy);
-        let merged = loaded != file;
+        let merged = loaded.redirection_guard_by_policy != old_policy;
         self.settings = loaded;
         crate::masking::install(&self.settings.masking, cx);
         self.settings.zip_cover.activate();
@@ -2988,6 +3076,12 @@ impl SettingsStore {
         if merged {
             self.schedule_save(cx);
         }
+    }
+
+    /// A JSON import and a share code both change global settings. The independent
+    /// folder file can be protected without preventing either operation.
+    pub(crate) fn import_blocked(&self) -> bool {
+        self.save_notices.settings_blocked || (self.path.is_some() && !self.loaded)
     }
 
     /// Whether the file was read; until then the settings are the defaults.
@@ -3046,9 +3140,9 @@ impl SettingsStore {
                             return;
                         }
                         // Ignore stale approvals if the user changed visibility during the prompt.
+                        let before = store.settings.clone();
                         if apply_visibility(&mut store.settings, &original, desired) {
-                            cx.notify();
-                            store.schedule_save(cx);
+                            store.publish_change(before, cx);
                         }
                     });
                 })
@@ -3094,12 +3188,26 @@ impl SettingsStore {
         if self.settings.zip_cover != before.zip_cover {
             self.settings.zip_cover.activate();
         }
-        if self.settings == before {
+        self.publish_change(before, cx);
+    }
+
+    fn publish_change(&mut self, mut before: Settings, cx: &mut Context<Self>) {
+        let changed = self.settings.folder_options != before.folder_options;
+        if changed {
+            before.folder_options = self.settings.folder_options.clone();
+            let options = before.folder_options.clone();
+            crate::folder_views::FolderViewStore::global(cx)
+                .update(cx, |store, cx| store.replace_options(options, cx));
+        }
+        let global = self.settings != before;
+        if !changed && !global {
             return;
         }
         cx.notify();
         if self.loaded {
-            self.schedule_save(cx);
+            if global {
+                self.schedule_save(cx);
+            }
         } else {
             self.read_again();
         }
@@ -3131,6 +3239,9 @@ impl SettingsStore {
 
     /// Writes the settings shortly, as one write with any change that follows.
     fn schedule_save(&mut self, cx: &mut Context<Self>) {
+        if self.save_notices.settings_blocked {
+            return;
+        }
         let Some(path) = self.path.clone() else {
             return;
         };
@@ -3139,7 +3250,7 @@ impl SettingsStore {
         let task = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SAVE_DELAY).await;
             let Ok((snapshot, change)) =
-                this.read_with(cx, |store, _| (store.settings.clone(), store.changes))
+                this.read_with(cx, |store, _| (store.settings.global_snapshot(), store.changes))
             else {
                 return;
             };
@@ -3159,16 +3270,24 @@ impl SettingsStore {
         let pending = self
             .path
             .clone()
-            .filter(|_| self.loaded && self.save_task.take().is_some())
-            .map(|path| (path, self.settings.clone(), self.changes));
+            .filter(|_| self.loaded && !self.save_notices.settings_blocked && self.save_task.take().is_some())
+            .map(|path| (path, self.settings.global_snapshot(), self.changes));
         let written = Arc::clone(&self.written);
         let background = cx.background_executor().clone();
         let state = self.state.clone();
+        let clearing = json_store::clearing_flags(cx);
         async move {
             let session = background.spawn(async move { state.save_blocking() });
             if let Some((path, settings, change)) = pending {
                 background
-                    .spawn(async move { save_change(&path, &settings, change, &written) })
+                    .spawn(async move {
+                        if !save_change(&path, &settings, change, &written) {
+                            if let Some(wait) = clearing {
+                                let _ = wait.recv_async().await;
+                            }
+                            json_store::mark_failed_exit(&path);
+                        }
+                    })
                     .await;
             }
             session.await;
@@ -3180,21 +3299,37 @@ impl SettingsStore {
 /// (`written`): a write of an older one that finishes later is skipped, so the write at quit is
 /// never overwritten by one that started before it. One that fails is written with the next change,
 /// or at quit.
+impl Settings {
+    fn global_snapshot(&self) -> Self {
+        let mut snapshot = self.clone();
+        snapshot.folder_options = Default::default();
+        snapshot
+    }
+}
+
 fn save_change(
     path: &Path,
     settings: &Settings,
     change: u64,
     written: &parking_lot::Mutex<Written>,
-) {
+) -> bool {
     let mut written = written.lock();
     if change <= written.change {
-        return;
+        return true;
     }
     let saved = json_store::copy_first(path, &mut written.uncopied);
-    match saved.and_then(|()| save(path, settings)) {
+    let result = saved.and_then(|()| save(path, settings));
+    if written.failed != result.is_err() {
+        written.failed = result.is_err();
+        if let Some(sender) = &written.report {
+            let _ = sender.send(written.failed);
+        }
+    }
+    match result {
         Ok(()) => written.change = change,
         Err(err) => log::warn!("failed to write settings {}: {err}", path.display()),
     }
+    !written.failed
 }
 
 /// `%APPDATA%\Arke\settings.json` (string handling only).
@@ -3210,23 +3345,41 @@ pub(crate) fn turn_off_takeover(path: &Path) -> bool {
         Ok(None) => return true,
         Err(_) => return false,
     };
-    let Some((mut settings, unread)) = parse_noting(&bytes, path) else {
+    // Leave unrelated values (including unknown fields and unreadable settings)
+    // in the document. A full Settings round trip would silently supply defaults.
+    let raw = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
+    let Ok(serde_json::Value::Object(mut keys)) = serde_json::from_slice(raw) else {
         return false;
     };
-    if !settings.open_folders_in_arke && !settings.autoplay_drives && !settings.autoplay_phones {
+    let mut changed = false;
+    for key in ["open_folders_in_arke", "autoplay_drives", "autoplay_phones"] {
+        match keys.get_mut(key) {
+            Some(serde_json::Value::Bool(on)) => {
+                changed |= *on;
+                *on = false;
+            }
+            None => {}
+            Some(_) => return false,
+        }
+    }
+    if !changed {
         return true;
     }
-    settings.autoplay_drives = false;
-    settings.autoplay_phones = false;
-    settings.open_folders_in_arke = false;
-    // What can't be read of it isn't in what is written.
-    if !unread.is_empty() && json_store::keep_aside(path).is_err() {
-        return false;
+    // Preserve legacy session entries unless we can verify their transfer.
+    if crate::session_state::OLD_KEYS.iter().any(|&k| keys.contains_key(k)) {
+        let session = crate::session_state::path_beside(path);
+        let moved = crate::session_state::read_at_start(&session, Some(raw));
+        if moved.moved_out_of_settings
+            && let Ok(saved) = serde_json::to_value(&moved.state)
+        {
+            for key in crate::session_state::OLD_KEYS {
+                if keys.get(key).is_some_and(|v| saved.get(key) == Some(v)) {
+                    keys.remove(key);
+                }
+            }
+        }
     }
-    // The write leaves out what an older version kept of the session in the file: it goes to
-    // the session file first, as at a start.
-    crate::session_state::read_at_start(&crate::session_state::path_beside(path), Some(&bytes));
-    save(path, &settings).is_ok()
+    json_store::write(path, &keys).is_ok()
 }
 
 /// The "Win+E and the File Explorer icon open Arke too" switch, read straight from the settings
@@ -3304,15 +3457,19 @@ const MIGRATIONS: [fn(&mut Settings, &[u8]); SETTINGS_VERSION as usize] = [
 
 /// Reads a settings file's contents (without a BOM): the fields, leniently, then the migrations
 /// from the file's version up to this one. Shared by the settings file and imported backups.
+#[cfg(test)]
 fn decode(bytes: &[u8]) -> serde_json::Result<Settings> {
     decode_noting(bytes).map(|(settings, _)| settings)
 }
 
 /// [`decode`], and the keys of the settings that can't be read.
 fn decode_noting(bytes: &[u8]) -> serde_json::Result<(Settings, Vec<String>)> {
-    let (mut settings, unread) = read::from_slice(bytes)?;
+    let (settings, unread) = read::from_slice(bytes)?;
+    Ok((migrate_settings(settings, bytes), unread))
+}
+
+fn migrate_settings(mut settings: Settings, bytes: &[u8]) -> Settings {
     // Not a migration: every version writes Acrylic this way, for 0.10's sake.
-    settings.read_backdrop(bytes);
     settings.keep_folders_opening(bytes);
     let from = usize::try_from(settings.version).unwrap_or(usize::MAX);
     for migrate in MIGRATIONS.iter().skip(from) {
@@ -3325,7 +3482,7 @@ fn decode_noting(bytes: &[u8]) -> serde_json::Result<(Settings, Vec<String>)> {
     // are written as it understands them: a later version's migration must not change what an
     // existing key means, only move it to a new key.
     settings.version = settings.version.max(SETTINGS_VERSION);
-    Ok((settings, unread))
+    settings
 }
 
 fn save(path: &Path, settings: &Settings) -> std::io::Result<()> {
@@ -3469,18 +3626,6 @@ impl Settings {
             && let Some(old) = map.get(OLD).and_then(serde_json::Value::as_bool)
         {
             self.single_window = old;
-        }
-    }
-
-    /// `backdrop: "acrylic"` wins over `material` (written as `mica` for 0.10's sake). Read for
-    /// every version's file, not as a migration: it is how Acrylic is stored.
-    fn read_backdrop(&mut self, bytes: &[u8]) {
-        let Ok(serde_json::Value::Object(map)) = serde_json::from_slice::<serde_json::Value>(bytes)
-        else {
-            return;
-        };
-        if map.get(BACKDROP_KEY).and_then(serde_json::Value::as_str) == Some(BACKDROP_ACRYLIC) {
-            self.material = Material::Acrylic;
         }
     }
 
@@ -3779,9 +3924,9 @@ pub(crate) enum BackupError {
     /// The file is JSON but not Arke settings.
     #[error("{}", rust_i18n::t!("backup.invalid_export"))]
     NotFlutto,
-    /// The file looks like Arke settings but a field does not fit.
-    #[error("{}", rust_i18n::t!("backup.broken", error = .0))]
-    Broken(#[source] serde_json::Error),
+    /// A recognized field or list entry was present but unreadable.
+    #[error("{}", rust_i18n::t!("backup.incomplete"))]
+    Incomplete,
 }
 
 /// What imported settings would have Arke run that the user's own don't: only taken over once they
@@ -3811,8 +3956,7 @@ impl Settings {
         out.history_files.clear();
         out.history_file_times.clear();
         out.picker_places.clear();
-        out.marker_modes.clear();
-        out.folder_hidden.clear();
+        out.folder_options = Default::default();
         out.child_sorts.clear();
         out.history_policy.rules.clear();
         out.masking = Default::default();
@@ -3846,8 +3990,7 @@ impl Settings {
         from.history_files.clone_from(&self.history_files);
         from.history_file_times.clone_from(&self.history_file_times);
         from.picker_places.clone_from(&self.picker_places);
-        from.marker_modes.clone_from(&self.marker_modes);
-        from.folder_hidden.clone_from(&self.folder_hidden);
+        from.folder_options.clone_from(&self.folder_options);
         from.child_sorts.clone_from(&self.child_sorts);
         from.history_policy
             .rules
@@ -3970,14 +4113,33 @@ pub(crate) fn parse_export_for(bytes: &[u8], portable: bool) -> Result<(Settings
     {
         return Err(BackupError::NotFlutto);
     }
-    let settings = decode(bytes).map_err(BackupError::Broken)?;
-    let restricted = portable && ([
+    let restricted = portable && [
         "keep_running", "tray_icon", "open_folders_in_arke", "win_e_opens_arke",
         "autostart", "start_menu", "autoplay_drives", "autoplay_phones", "autoplay_tabs",
         "jump_explorer",
-    ].iter().any(|&key| value.get(key).and_then(serde_json::Value::as_bool) == Some(true))
-        || (value.get("disabled_plugins").is_some_and(serde_json::Value::is_array)
-            && crate::plugins::PICKER.enabled(&settings)));
+    ].iter().any(|&key| value.get(key).and_then(serde_json::Value::as_bool) == Some(true));
+    let plugins_present = value.get("disabled_plugins").is_some_and(serde_json::Value::is_array);
+    let serde_json::Value::Object(mut keys) = value else {
+        return Err(BackupError::NotFlutto);
+    };
+    // The early export format called the horizontal tab strip "top".
+    if keys.get("tab_layout").and_then(serde_json::Value::as_str) == Some("top") {
+        keys.insert("tab_layout".into(), "horizontal".into());
+    }
+    let (settings, unread) = read::from_keys(keys, true);
+    // Newer versions may name additional sidebar sections. Their names and
+    // positions survive a round trip in kept; they are not replaced by defaults.
+    let invalid_entries = settings.kept.iter().any(|(key, items)| {
+        settings.version <= SETTINGS_VERSION
+            || !matches!(key.as_str(), "hidden_sections" | "collapsed_sections")
+            || items.iter().any(|(_, v)| v.as_str().is_none_or(str::is_empty))
+    });
+    if !unread.is_empty() || invalid_entries {
+        return Err(BackupError::Incomplete);
+    }
+    let settings = migrate_settings(settings, bytes);
+    let restricted = restricted
+        || (portable && plugins_present && crate::plugins::PICKER.enabled(&settings));
     Ok((settings, restricted))
 }
 
@@ -4240,9 +4402,14 @@ mod tests {
     /// "Copy path" keeps its quotes unless the setting says otherwise (#408 #391).
     #[test]
     fn copy_path_styles_write_paths_as_named() {
-        assert_eq!(CopyPathStyle::Quoted.format(r"C:\a b\c"), r#""C:\a b\c""#);
-        assert_eq!(CopyPathStyle::Plain.format(r"C:\a b\c"), r"C:\a b\c");
-        assert_eq!(CopyPathStyle::Slash.format(r"C:\a b\c"), "C:/a b/c");
+        let formatted = |style: CopyPathStyle, path: &str| {
+            let mut out = String::new();
+            style.append_to(&mut out, path);
+            out
+        };
+        assert_eq!(formatted(CopyPathStyle::Quoted, r"C:\a b\c"), r#""C:\a b\c""#);
+        assert_eq!(formatted(CopyPathStyle::Plain, r"C:\a b\c"), r"C:\a b\c");
+        assert_eq!(formatted(CopyPathStyle::Slash, r"C:\a b\c"), "C:/a b/c");
         let old = parse_settings(b"{}", Path::new("settings.json")).unwrap();
         assert_eq!(old.copy_path_style, CopyPathStyle::Quoted);
         let slash = parse_settings(
@@ -4669,6 +4836,7 @@ mod tests {
         let written = parking_lot::Mutex::new(Written {
             change: 0,
             uncopied: true,
+            ..Default::default()
         });
         // A folder can't be copied as a file.
         std::fs::create_dir(&path).unwrap();
@@ -4774,6 +4942,72 @@ mod tests {
             read(&bytes).sidebar_follow,
             "written, so stored from then on"
         );
+    }
+
+    #[test]
+    fn incomplete_manual_backups_never_supply_defaults() {
+        for marker in [EXPORT_MARK, LEGACY_EXPORT_MARK] {
+            for bad in [
+                serde_json::json!({"ui_scale":"125"}),
+                serde_json::json!({"density":"unavailable"}),
+                serde_json::json!({"tab_layout":"bad"}),
+                serde_json::json!({"version":99,"hidden_sections":[false]}),
+                serde_json::json!({"version":99,"pinned":[123]}),
+                serde_json::json!({"pinned":["C:\\Good",false]}),
+                serde_json::json!({"show_hidden":null}),
+                serde_json::json!({"folder_options":{"relative":{"tree":true}}}),
+            ] {
+                let mut backup = bad;
+                backup[marker] = 1.into();
+                for portable in [false, true] {
+                    assert!(matches!(
+                        parse_export_for(backup.to_string().as_bytes(), portable),
+                        Err(BackupError::Incomplete)
+                    ), "{backup}");
+                }
+            }
+            let legacy = serde_json::json!({
+                (marker):1, "tab_layout":"top", "density":"compact", "future_key":42
+            });
+            let restored = parse_export(legacy.to_string().as_bytes()).unwrap();
+            assert_eq!(restored.tab_layout, TabLayout::Horizontal);
+            assert_eq!(restored.density, Density::Compact);
+            assert_eq!(restored.other["future_key"], 42);
+        }
+        // A later enum still follows the existing tolerant startup policy.
+        assert!(decode_noting(br#"{"density":"unavailable"}"#).unwrap().1.is_empty());
+    }
+
+    #[test]
+    fn restoring_explorer_preserves_unrelated_and_unreadable_values() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.json");
+        let mut original = serde_json::json!({
+            "version": 99, "density":"future", "ui_scale":"invalid",
+            "unknown":{"autoplay_phones":true}, "folder_options":{"relative":{"tree":true}},
+            "open_folders_in_arke":true, "autoplay_phones":true, "autoplay_drives":true
+        });
+        std::fs::write(&path, format!("\u{feff}{original}")).unwrap();
+        assert!(turn_off_takeover(&path));
+        for k in ["open_folders_in_arke", "autoplay_phones", "autoplay_drives"] {
+            original[k] = false.into();
+        }
+        let result = std::fs::read(&path).unwrap();
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&result).unwrap(), original);
+        assert!(turn_off_takeover(&path));
+        assert_eq!(std::fs::read(&path).unwrap(), result);
+        for invalid in [r#"{"open_folders_in_arke":true,"autoplay_phones":"bad"}"#, "[]", "{"] {
+            std::fs::write(&path, invalid).unwrap();
+            assert!(!turn_off_takeover(&path));
+            assert_eq!(std::fs::read(&path).unwrap(), invalid.as_bytes());
+        }
+        // A failed legacy session transfer must leave the recent folders intact.
+        std::fs::create_dir(crate::session_state::path_beside(&path)).unwrap();
+        let old = br#"{"recent":["C:\\keep"],"autoplay_drives":true}"#;
+        std::fs::write(&path, old).unwrap();
+        assert!(turn_off_takeover(&path));
+        let after: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(after, serde_json::json!({"recent":["C:\\keep"],"autoplay_drives":false}));
     }
 
     #[test]
@@ -6201,6 +6435,7 @@ mod tests {
 
         let back = parse_export(&bytes).unwrap();
         assert_eq!(back.other, future_keys(), "without the export marker");
+        assert_eq!(to_file(&back).unwrap()["hidden_sections"], value["hidden_sections"]);
         assert_eq!(back.version, 99);
         assert!(back.show_hidden && back.density == Density::Compact);
         let applied = Settings::default().imported(back);
@@ -6397,10 +6632,10 @@ fn visibility_auth(before: &Settings, after: &Settings, reveal: bool, hidden: bo
                 .any(|s| !after.home_hidden.contains(s))))
         || (hidden
             && (before.show_hidden != after.show_hidden
-                || before.folder_hidden != after.folder_hidden
+                || !before.folder_options.same_visibility(&after.folder_options)
                 || before.hide_dotfiles != after.hide_dotfiles
                 || before.show_protected != after.show_protected
-                || (!before.folder_hidden.is_empty()
+                || (before.folder_options.has_hidden()
                     && crate::plugins::HIDDEN_SCOPE.enabled(before)
                         != crate::plugins::HIDDEN_SCOPE.enabled(after))))
 }
@@ -6422,6 +6657,20 @@ fn visibility_policy_protects_only_requested_operations() {
     after.flip_hidden_for(Some(path));
     assert!(visibility_auth(&before, &after, false, true));
     assert!(!visibility_auth(&before, &after, true, false));
+    let before = after.clone();
+    let key = crate::folder_views::folder_key(path);
+    let mut rule = after.local_options(&key);
+    rule.tree = Some(true);
+    after.set_folder_options(key.clone(), rule);
+    assert!(!visibility_auth(&before, &after, false, true));
+    rule.descendants = true;
+    after.set_folder_options(key.clone(), rule);
+    assert!(visibility_auth(&before, &after, false, true));
+    let mut staged=before.clone();
+    swap_visibility(&mut staged,&mut after);
+    assert_eq!(after.folder_options,before.folder_options);
+    assert!(apply_visibility(&mut after,&before,staged));
+    assert!(after.local_options(&key).descendants);
 }
 
 #[cfg(any(windows, test))]
@@ -6445,7 +6694,7 @@ visibility_fields!(
     home_recent_files,
     recycle_pinned,
     show_hidden,
-    folder_hidden,
+    folder_options,
     hide_dotfiles,
     show_protected,
     disabled_plugins
@@ -6466,4 +6715,137 @@ fn visibility_prompt_preserves_concurrent_settings() {
     assert!(current.show_hidden);
     assert_eq!((current.thumb_start, current.file_style), (1, 2));
     assert!(!apply_visibility(&mut current, &before, desired));
+}
+
+#[cfg(all(test, windows))]
+mod folder_profile_tests {
+    use super::*;
+    use crate::folder_options::FolderOptions;
+    use crate::folder_views::folder_key;
+    fn load_fixture(dir: &Path) -> (PathBuf, PathBuf) {
+        let path = dir.join("settings.json");
+        let vp = dir.join("folder_views.json");
+        std::fs::write(&path,br#"{"version":4,"material":"mica","backdrop":"acrylic","future_option":{"x":1},
+        "folder_options":{"C:\\Plans\\":{"extensions":false,"descendants":true},"c:/plans/./":{"tree":true},"c:\\blank":{},"c:\\same":{"extensions":true}},
+        "marker_modes":{"c:\\plans":0},"folder_hidden":{"C:\\PLANS":false}}"#).unwrap();
+        std::fs::write(&vp,br#"{"version":1,"folders":[{"path":"C:\\Plans","view":"details","sort_by":"name","subfolders":true,"columns":{"shown":["size"]}}],
+        "options":{"c:\\same":{"extensions":false},"\\\\offline\\share\\folder":{"hidden":true}}}"#).unwrap();
+        (path, vp)
+    }
+    #[test]
+    fn migration_combines_paths_and_is_repeatable_after_interruption() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (path, vp) = load_fixture(tmp.path());
+        let original = std::fs::read(&path).unwrap();
+        let layout = std::fs::read(&vp).unwrap();
+        let loaded = read_profile(&path, false, Some(&vp)).unwrap();
+        assert_eq!(
+            std::fs::read(tmp.path().join("settings-before-folder-merge.json")).unwrap(),
+            original
+        );
+        assert_eq!(
+            std::fs::read(tmp.path().join("views-before-folder-merge.json")).unwrap(),
+            layout
+        );
+        let merged = std::fs::read_to_string(&vp).unwrap();
+        assert!(!merged.contains("null") && !merged.contains("blank"));
+        let global = std::fs::read_to_string(&path).unwrap();
+        for name in ["marker_modes", "folder_hidden", "folder_options", "plans"] {
+            assert!(!global.contains(name))
+        }
+        assert!(global.contains("future_option"));
+        assert_eq!(loaded.settings.material, Material::Acrylic);
+        let dir = Path::new(r"C:\plans");
+        let rule = loaded.settings.options_at(Some(&dir.join("child")));
+        assert_eq!(
+            (rule.extensions, rule.hidden, rule.markers, rule.tree),
+            (Some(false), Some(false), Some(0), Some(true))
+        );
+        assert_eq!(loaded.settings.folder_options.iter().count(), 3);
+        assert_eq!(
+            loaded.settings.local_options(r"c:\same").extensions,
+            Some(false)
+        );
+        assert!(
+            loaded
+                .views
+                .unwrap()
+                .value
+                .peek(dir)
+                .unwrap()
+                .picked
+                .columns
+                .is_some()
+        );
+        let v = std::fs::read(&vp).unwrap();
+        std::fs::write(&path, &original).unwrap();
+        let second = read_profile(&path, false, Some(&vp)).unwrap();
+        assert_eq!(
+            second.settings.folder_options,
+            loaded.settings.folder_options
+        );
+        assert_eq!(
+            std::fs::read(tmp.path().join("views-before-folder-merge.json")).unwrap(),
+            layout
+        );
+        assert_eq!(std::fs::read(&vp).unwrap(), v);
+        let third = read_profile(&path, false, Some(&vp)).unwrap();
+        assert_eq!(
+            third.settings.folder_options,
+            loaded.settings.folder_options
+        );
+        assert_eq!(std::fs::read(&vp).unwrap(), v);
+        assert!(
+            !String::from_utf8(export_json(&third.settings).unwrap())
+                .unwrap()
+                .contains("plans")
+        );
+        assert!(
+            third
+                .settings
+                .imported(fresh_profile_settings())
+                .folder_options
+                == third.settings.folder_options
+        );
+    }
+    #[test]
+    fn failed_backup_does_not_remove_legacy_rules() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (path, vp) = load_fixture(tmp.path());
+        let old = std::fs::read(&path).unwrap();
+        let layout = std::fs::read(&vp).unwrap();
+        std::fs::create_dir(tmp.path().join("settings-before-folder-merge.json")).unwrap();
+        assert!(read_profile(&path, false, Some(&vp)).is_err());
+        assert_eq!(old, std::fs::read(&path).unwrap());
+        assert_eq!(layout, std::fs::read(&vp).unwrap());
+    }
+    #[test]
+    fn only_explicit_paths_are_serialized_and_import_isolated() {
+        let mut s = Settings::default();
+        let ref_key = folder_key(Path::new(r"Z:\disconnected"));
+        s.set_folder_options(
+            ref_key.clone(),
+            FolderOptions {
+                extensions: Some(s.show_extensions),
+                tree: Some(false),
+                markers: Some(0),
+                descendants: true,
+                ..Default::default()
+            },
+        );
+        let mut snap = s.clone();
+        for i in 0..100 {
+            assert_eq!(
+                s.options_at(Some(&PathBuf::from(&ref_key).join(i.to_string())))
+                    .markers,
+                Some(0)
+            );
+        }
+        assert_eq!(s.folder_options.iter().count(), 1);
+        snap.set_folder_options(ref_key.clone(), Default::default());
+        assert!(snap.folder_options.is_empty());
+        assert_eq!(s.local_options(&ref_key).markers, Some(0));
+        assert_eq!(s.global_snapshot().folder_options, Default::default());
+        assert_eq!(s.imported(snap).folder_options, s.folder_options);
+    }
 }

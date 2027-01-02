@@ -693,6 +693,9 @@ fn last_tabs_restores_every_window(cx: &mut TestAppContext) {
             saved_window(&[r"C:\c"], Some(place)),
             saved_window(&[r"C:\d"], None),
         ];
+        for (i, color) in [(0, "blue"), (2, "green")] {
+            s.session_windows[i].session.other.insert("flutto_window_color".into(), color.into());
+        }
     });
     settings(cx, |s| s.start_location = StartLocation::LastSession);
     let services = services(&fs);
@@ -715,6 +718,9 @@ fn last_tabs_restores_every_window(cx: &mut TestAppContext) {
     // Saved again in the same order, the front window first.
     assert_eq!(saved_firsts(cx), [p(r"C:\a"), p(r"C:\c"), p(r"C:\d")]);
     let saved = saved_windows(cx);
+    assert_eq!(saved[0].session.other["flutto_window_color"], "blue");
+    assert!(!saved[1].session.other.contains_key("flutto_window_color"));
+    assert_eq!(saved[2].session.other["flutto_window_color"], "green");
     assert_eq!(
         saved[1].place.as_ref().map(|p| (p.x, p.width)),
         Some((40., 900.))

@@ -300,7 +300,22 @@ impl Player {
         unsafe { engine.SetVolume(1.) }.map_err(media("media engine"))?;
         let source = BSTR::from(request.path.as_os_str().to_string_lossy().as_ref());
         // SAFETY: the engine copies the string; setting the source starts loading it.
-        unsafe { engine.SetSource(&source) }.map_err(media("source"))?;
+        if source.len() >= 260 && request.path.is_absolute() {
+            use windows::Win32::Media::MediaFoundation::{
+                IMFMediaEngineEx, MFCreateFile, MF_ACCESSMODE_READ, MF_OPENMODE_FAIL_IF_NOT_EXIST,
+                MF_FILEFLAGS_NONE,
+            };
+            let path = windows::core::HSTRING::from(arke_core::path::verbatim(request.path).as_os_str());
+            let extended: IMFMediaEngineEx = engine.cast().map_err(media("media engine extension"))?;
+            // SAFETY: the UTF-16 buffer lives through the call. The engine retains the stream.
+            let stream = unsafe { MFCreateFile(MF_ACCESSMODE_READ, MF_OPENMODE_FAIL_IF_NOT_EXIST,
+                MF_FILEFLAGS_NONE, PCWSTR(path.as_ptr())) }.map_err(media("open video stream"))?;
+            // SAFETY: valid COM references, with the original name for format detection.
+            unsafe { extended.SetSourceFromByteStream(&stream, &source) }.map_err(media("stream source"))?;
+        } else {
+            // SAFETY: the engine copies the source string.
+            unsafe { engine.SetSource(&source) }.map_err(media("source"))?;
+        }
 
         let mut player = Self {
             engine,
@@ -583,6 +598,15 @@ impl Player {
             )
         };
         if hr.0 != 0 {
+            return None;
+        }
+        // During an asynchronous seek the media clock may already point at
+        // the destination while the decoder still offers its poster frame.
+        // Consume that tick, but do not replace the displayed still with it.
+        // SAFETY: the engine lives throughout this call on its owning thread.
+        if unsafe { self.engine.IsSeeking().as_bool() }
+            && ((pts as f64 / 10_000_000.) - self.position()).abs() > 0.12
+        {
             return None;
         }
         // Audio only: nothing to copy, the host reports the position instead.

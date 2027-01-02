@@ -60,4 +60,17 @@ fn share_code_generation_review_apply_and_undo(cx: &mut TestAppContext) {
         Plan::review(&copy(cx), &before).unwrap().scope,
         Scope::Preview
     );
+
+    // A readable plan may be inspected, but must not commit to a protected profile.
+    paste(cx, "tanDE4lXXp");
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("settings.json");
+    std::fs::write(&file, br#"{"version":4,"ui_scale":"bad"}"#).unwrap();
+    cx.update(|_, cx| crate::settings::SettingsStore::global(cx)
+        .update(cx, |s, cx| s.finish_reading(&file, cx)));
+    let before = settings(cx);
+    press_as(cx, "Button", &t!("sharecode.apply"));
+    assert!(settings(cx) == before);
+    assert!(screen::Screen::read(cx).with_role("Alert")
+        .any(|n| n.label() == t!("settings.import_blocked")));
 }

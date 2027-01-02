@@ -29,7 +29,19 @@ impl SettingsPanel {
             }),
         );
         let mut cards = vec![title.into_any_element(), rows::group(None, vec![header])];
-        self.tab_design_lab(&mut cards, ui, cx);
+        #[cfg(windows)]
+        {
+            let limits = (2u8..=8).map(|n| (n, std::borrow::Cow::Owned(n.to_string()))).collect::<Vec<_>>();
+            cards.push(rows::group(None, vec![rows::card(
+                Icon::Pin,
+                t!("labs.pin_limit").into_owned(),
+                Some(t!("labs.pin_limit_hint")),
+                rows::choice_with("labs-pin-limit", &limits, labs::tabs::pin_limit(cx),
+                    labs::tabs::set_pin_limit, None, ui),
+            )]));
+        }
+        self.window_color_lab(&mut cards, ui, cx);
+        self.tab_design_lab(&mut cards, cx);
         #[cfg(windows)]
         {
             use crate::platform::sys::video_labs as engine;

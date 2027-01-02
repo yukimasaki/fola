@@ -268,9 +268,12 @@ pub(super) fn engine_settled(
         let (then, then_undo) = engine_settled(&op.with_items(loose), owner, progress, elevate);
         return (and_then(first, then), first_undo.and(then_undo));
     }
-    if !elevate
+    if (!elevate
+        || progress
+            .verify_move
+            .load(std::sync::atomic::Ordering::Relaxed))
         && let Some(done) = super::share::engine(op, progress, |part| {
-            engine_direct(part, owner, progress, false)
+            engine_direct(part, owner, progress, elevate)
         })
     {
         return done;

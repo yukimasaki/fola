@@ -33,15 +33,19 @@ static partial class Program
         "theme dark_shade density accent tint material font font_fallback background_image background_opacity background_anchor background_scale ui_scale sidebar_width sidebar_collapsed sidebar_order hidden_sections sidebar_split preview_pane preview_width default_view default_icon_size sort_by sort_descending show_extensions show_hidden show_thumbnails zip_cover column_order column_widths " +
         "glass_style frosted_glass glass_opacity glass_strength glass_angle scroll_ends scroll_markers tile_names tile_images tile_fixed tile_size_px tile_frame tile_art tool_art " +
         "status_marks tags_on status_chip sidebar_peek sidebar_follow tag_names show_checkboxes group_rows group_folders_own details_tree full_dates decimal_sizes kb_sizes file_icons folders " +
-        "show_modified show_type show_size show_created show_extension show_attributes show_link_target show_dimensions show_length show_bitrate font_weight text_size",
+        "show_modified show_type show_size show_created show_extension show_attributes show_link_target show_dimensions show_length show_bitrate font_weight text_size network_thumbnails folder_sizes hide_dotfiles show_protected group_by preview_room preview_split look_width look_height column_view_widths " +
+        "collapsed_sections hidden_places sidebar_foot pane_bar_order pane_bar_hidden nav_hidden nav_sidebar_top home_hidden home_folded",
         "pinned favorites favorite_files favorite_names favorite_groups favorite_icons place_names recycle_pinned place_order",
         "",
         "",
         "disabled_plugins title_highlight tab_design active_tab_strength multi_row_tabs top_tab_width fit_tab_titles tab_parents tab_parent_width tab_parent_scale tab_parent_smart tab_parent_grow top_ui tab_rows tab_icons tab_progress tab_flow transfer_toast drag_choices tab_mru tab_insert tab_after tab_force tab_close_delay tab_undo show_top_pin remember_top middle_click_foreground tab_layout tab_strip_place hover_enabled hover_name_only hover_list hover_icons hover_photos image_rtl archive_rtl hover_pin_button hover_folders hover_tabs tab_hover_delay_ms hover_delay_ms folder_close_delay_ms hover_inactive hover_order hover_reverse hover_placement pane_grid pane_order pane_reverse tab_minimum file_style thumb_start thumb_images thumb_video thumb_zip thumb_pdf thumb_folders jump_explorer folder_menu_width folder_menu_fit folder_menu_max_width hover_media_width history_limit confirm_organize scrollbar_opacity picker_exclude " +
-        "hover_archive_pair hover_sidebar preview_info_hidden hover_disabled_types hover_grid pane_placement video_volume video_muted group_children group_duplicates",
+        "hover_archive_pair hover_sidebar preview_info_hidden hover_disabled_types hover_grid pane_placement video_volume video_muted group_children group_duplicates " +
+        "fast_copy fast_recycle queue_same_drive verify_copies confirm_recycle warn_extension_change drag_default double_click_up single_click point_to_select swipe_nav " +
+        "double_click_closes_tab one_tab_per_folder new_tab new_tab_folder last_tab nav_scope archives_as_folders search_default search_skip_build_dirs " +
+        "home_recent_files remember_commands remember_folders search_history",
         "shortcuts",
         "background_transparent background_tolerance background_edges",
-        "child_sorts folder_hidden remember_folder_views",
+        "child_sorts folder_hidden marker_modes folder_options remember_folder_views",
         "",
         "history_policy history_tabs recent history_files history_file_times picker_places",
         "",
@@ -209,11 +213,56 @@ static partial class Program
                 foreach (var k in fields[i].Split(' '))
                     if (k != "" && from.ContainsKey(k))
                         to[k] = from[k];
+        // Saved presets and the last search are separate selections. An absent
+        // key in an older archive never means "replace with an empty list".
+        bool history = choices.Length > 11 && choices[11];
+        if ((choices[5] || history) && from.ContainsKey("search_filters"))
+        {
+            var filters = from["search_filters"] as Map;
+            if (filters == null) throw new InvalidDataException(T("profile.invalid"));
+            var existing = !exporting && to.ContainsKey("search_filters") ? to["search_filters"] as Map : null;
+            var copy = existing == null ? new Map() : new Map(existing);
+            if (choices[5])
+            {
+                SavedCount(filters);
+                foreach (var key in new[] { "saved", "inherit" })
+                    if (filters.ContainsKey(key)) copy[key] = filters[key];
+            }
+            if (history && filters.ContainsKey("last")) copy["last"] = filters["last"];
+            if (copy.Count > 0) to["search_filters"] = copy;
+        }
         if (choices[4] || choices[9])
             CopyTabs(from, to, choices[4], choices[9], exporting);
 
         if (exporting && !choices[7])
             to.Remove("background_image");
+    }
+
+    // Keep recording limits on new profiles even when the history itself was
+    // excluded. Path rules stay local unless history was explicitly selected.
+    static void NewProfilePolicy(Map source, Map output, bool[] choices)
+    {
+        object raw;
+        if (!choices[5] || choices[10] || !source.TryGetValue("history_policy", out raw)) return;
+        var policy = raw as Map;
+        if (policy == null) throw new InvalidDataException(T("profile.invalid"));
+        var safe = new Map();
+        foreach (var key in new[] { "files", "tabs", "purge_old", "recursive" })
+            if (policy.TryGetValue(key, out raw) && raw is bool) safe[key] = raw;
+        foreach (var key in new[] { "windows", "generations", "minutes" })
+            if (policy.TryGetValue(key, out raw) && raw is int && (int)raw >= 0 && (int)raw <= UInt16.MaxValue)
+                safe[key] = raw;
+        if (safe.Count > 0) output["history_policy"] = safe;
+    }
+
+    static void DuplicateSettings(Map source, Map output)
+    {
+        var choices = Preset(false);
+        choices[9] = choices[10] = choices[11] = choices[RatingsSection] = false;
+        CopyFields(source, output, choices, false);
+        // This is a local copy. Preserve both exclusion rules and masking,
+        // never the actual records or the last search.
+        if (source.ContainsKey("history_policy")) output["history_policy"] = source["history_policy"];
     }
 
     static void Duplicate(Profile source)
@@ -233,7 +282,7 @@ static partial class Program
                 Tint = source.Tint
             };
             var s = Initial();
-            CopyFields(ReadForArchive(source.Id), s, Enumerable.Range(0, 12).Select(i => i < 9).ToArray(), false);
+            DuplicateSettings(ReadForArchive(source.Id), s);
             WriteSettings(p.Id, s);
             foreach (var file in new[]
             {
@@ -253,27 +302,42 @@ static partial class Program
         });
     }
 
-    static bool[] Choices(bool importing, out string replacements, out Profile dest, bool[] available, bool all)
+    // The manifest carries the effective switches. A preset only supplies defaults.
+    static bool[] Preset(bool move, bool[] available = null)
     {
-        replacements = "";
-        dest = null;
+        return Enumerable.Range(0, labels.Length)
+            .Select(i => (!move || i < 8) && (available == null || available[i])).ToArray();
+    }
+
+    static bool[] InitialSections(Meta meta, bool[] available)
+    {
+        if (meta == null) return Preset(false);
+        if (meta.Purpose != null) return (bool[])available.Clone();
+        // Legacy v1-v3 files had no purpose. Keep their conservative import defaults.
+        return Enumerable.Range(0, labels.Length)
+            .Select(i => available[i] && (i < 9 || i == RatingsSection)).ToArray();
+    }
+
+    static Answer Choices(Meta meta, bool[] available, Answer previous, string detail, string[] drives, Profile[] destinations)
+    {
+        bool importing = meta != null;
         var targets = new[] { T("profile.new") };
-        if (importing && !all)
-            targets = targets.Concat(Normal().Select(p => T("profile.overwrite").Replace("#p", p.Name))).ToArray();
-        var selected = Enumerable.Range(0, labels.Length).Select(i =>
-            (available == null || available[i]) && (i < 9 || i == RatingsSection)).ToArray();
+        if (importing)
+            targets = targets.Concat(destinations.Select(p => T("profile.overwrite").Replace("#p", p.Name))).ToArray();
+        var selected = previous == null ? InitialSections(meta, available) : previous.selected;
+        bool move = previous != null ? previous.move : importing && meta.Purpose == "move";
+        var backup = Preset(false, available);
+        var migration = Preset(true, available);
         var result = Prompt(importing ? "import" : "export",
             T(importing ? "profile.import_items" : "profile.export_items"),
-            T(importing ? "profile.running" : "profile.warning"), "",
-            new { labels, targets, selected, available, target = T("profile.target"), remap = T("profile.remap") });
+            T(importing ? "profile.running" : "profile.warning"), previous == null ? "" : previous.text,
+            new { labels, targets, selected, available, move, backup, migration, detail, drives,
+                dest = previous == null ? 0 : previous.target, target = T("profile.target"), remap = T("profile.remap") });
         if (result == null || result.selected == null || result.selected.Length != labels.Length ||
             result.target < 0 || result.target >= targets.Length) return null;
         if (importing)
-        {
-            replacements = result.text ?? "";
-            if (result.target > 0) dest = Normal().ElementAt(result.target - 1);
-        }
-        return result.selected;
+            for (int i = 0; i < available.Length; i++) result.selected[i] &= available[i];
+        return result;
     }
 
     const int MaxArchiveItem = 32 * 1024 * 1024;
@@ -314,15 +378,92 @@ static partial class Program
         public int Version = 1;
         public List<Profile> Profiles = new List<Profile>();
         public bool[] Sections;
+        // Optional additions, still readable by older v1/v2/v3 helpers.
+        public string Purpose;
+        public Dictionary<string, string> Known;
+        public Dictionary<string, string> Volumes;
+    }
+
+    static IEnumerable<string> ViewPaths(Map views, bool layouts)
+    {
+        object value;
+        if (!views.TryGetValue(layouts ? "folders" : "options", out value)) yield break;
+        if (!layouts && value is Map)
+            foreach (var path in ((Map)value).Keys) yield return path;
+        if (layouts && value is System.Collections.IEnumerable)
+            foreach (var row in ((System.Collections.IEnumerable)value).OfType<Map>())
+                if (row.TryGetValue("path", out value) && value is string) yield return (string)value;
+    }
+
+    sealed class ViewTotals
+    {
+        readonly HashSet<string> paths = new HashSet<string>(PathComparison);
+        public IEnumerable<string> Paths { get { return paths; } }
+        int count;
+        long bytes;
+        public void AddLegacy(Map settings)
+        {
+            foreach (string key in new[] { "folder_options", "folder_hidden", "marker_modes", "child_sorts" })
+            {
+                object value;
+                if (!settings.TryGetValue(key, out value) || value == null) continue;
+                bytes += utf.GetByteCount(js.Serialize(value));
+                if (value is Map)
+                    foreach (var path in ((Map)value).Keys) paths.Add(PathKey(path) ?? path);
+            }
+        }
+        public bool Add(Map views, int size)
+        {
+            bool packed = OpenViewTable(views) != null;
+            bytes += size;
+            foreach (var path in ViewPaths(views, false).Concat(ViewPaths(views, true)))
+                paths.Add(PathKey(path) ?? path);
+            return packed;
+        }
+        public void NextProfile() { count += paths.Count; paths.Clear(); }
+        public string Describe()
+        {
+            return T("profile.views") + "  " + T("profile.view_count").Replace("#n", count.ToString("N0"))
+                + "  ·  " + (bytes < 1024 ? bytes + " B" : bytes < 1048576 ?
+                    (bytes / 1024d).ToString("N1") + " KiB" : (bytes / 1048576d).ToString("N2") + " MiB");
+        }
+    }
+
+    static string ViewSummary(Profile one)
+    {
+        var totals = new ViewTotals();
+        // Protected profiles are counted only inside their authenticated export.
+        foreach (var p in Normal().Where(x => one == null || x == one))
+        {
+            if (p.Auth != 0) return "";
+            try
+            {
+                totals.AddLegacy(ReadSettings(p.Id));
+                string path = Path.Combine(Dir(p.Id), Files[8]);
+                if (File.Exists(path))
+                {
+                    if (new FileInfo(path).Length > MaxArchiveItem) return "";
+                    var data = File.ReadAllBytes(path);
+                    totals.Add(js.Deserialize<Map>(utf.GetString(data)), data.Length);
+                }
+                totals.NextProfile();
+            }
+            catch (Exception e)
+            {
+                // A broken optional file must not prevent exporting other sections.
+                if (!(e is IOException || e is UnauthorizedAccessException ||
+                      e is InvalidDataException || e is ArgumentException || e is InvalidOperationException)) throw;
+                return "";
+            }
+        }
+        return totals.Describe();
     }
 
     static void Export(Profile one)
     {
-        string dummy;
-        Profile dest;
-        var opts = Choices(false, out dummy, out dest, null, one == null);
-        if (opts == null)
-            return;
+        var summary = ViewSummary(one);
+        var choice = Choices(null, null, null, summary, new string[0], null);
+        if (choice == null) return;
         using (var f = new SaveFileDialog
         {
             Filter = "Flutto " + Program.T("plugins.profiles") + "|*.fluttoprofile",
@@ -333,12 +474,14 @@ static partial class Program
         {
             if (f.ShowDialog() != DialogResult.OK)
                 return;
-            ExportArchive(one, opts, f.FileName);
+            ExportArchive(one, choice.selected, f.FileName, choice.move, Ask, summary);
         }
     }
 
-    static void ExportArchive(Profile one, bool[] opts, string destination)
+    static void ExportArchive(Profile one, bool[] opts, string destination, bool move = false, Func<string, bool> review = null, string summary = "")
     {
+        var sourceInfo = new SourceInfo(KnownFolders());
+        var totals = new ViewTotals();
         var tmp = destination + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
@@ -346,6 +489,7 @@ static partial class Program
             {
                 var meta = new Meta
                 {
+                    Purpose = move ? "move" : "backup",
                     Version = opts[13] ? 3 : opts[RatingsSection] ? 2 : 1,
                     Sections = opts.Take(opts[13] ? labels.Length : opts[RatingsSection] ? 13 : RatingsSection).ToArray()
                 };
@@ -359,8 +503,9 @@ static partial class Program
                         var data = ReadForArchive(p.Id);
                         var s = new Map();
                         CopyFields(data, s, opts, true);
+                        NewProfilePolicy(data, s, opts);
                         if (opts[RatingsSection])
-                            Put(z, key + "ratings.tsv", ExportRatings(p.Id, s));
+                            Put(z, key + "ratings.tsv", ExportRatings(p.Id, s, sourceInfo));
                         if (opts[7] && data.ContainsKey("background_image"))
                         {
                             string path = data["background_image"] as string;
@@ -374,24 +519,40 @@ static partial class Program
                                 s.Remove("background_image");
                         }
 
+                        sourceInfo.Observe(s);
+                        totals.AddLegacy(s);
                         Put(z, key + "settings.json", utf.GetBytes(js.Serialize(s)));
                         foreach (var entry in Files)
                             if (opts[entry.Key])
                             {
                                 var src = Path.Combine(Dir(p.Id), entry.Value);
-                                if (File.Exists(src))
-                                    Put(z, key + entry.Value, File.ReadAllBytes(src));
+                                if (!File.Exists(src)) continue;
+                                var bytes = File.ReadAllBytes(src);
+                                var value = js.DeserializeObject(utf.GetString(bytes));
+                                if (entry.Key == 8 && totals.Add(value as Map, bytes.Length))
+                                {
+                                    // Older helpers must reject a table they cannot remap.
+                                    meta.Version = 4;
+                                    meta.Sections = opts.ToArray();
+                                }
+                                sourceInfo.Observe(value);
+                                Put(z, key + entry.Value, bytes);
                             }
 
+                        totals.NextProfile();
                         ok = true;
                     });
                     if (!ok)
                         return;
                 }
 
+                sourceInfo.Complete(meta);
                 Put(z, "manifest.json", utf.GetBytes(js.Serialize(meta)));
             }
 
+            // First point where all selected, possibly protected profiles have been read
+            // and re-sealed. Cancellation leaves an existing backup untouched.
+            if (opts[8] && review != null && totals.Describe() != summary && !review(totals.Describe() + "\n" + T("profile.warning"))) return;
             CommitArchive(tmp, destination);
         }
         finally
@@ -466,47 +627,15 @@ static partial class Program
             "search_history.json"
         }
     };
-    static object Remap(object v, string rules, HashSet<string> missing)
-    {
-        if (v is Map)
-            return ((Map)v).ToDictionary(k => (string)Remap(k.Key, rules, missing), k => Remap(k.Value, rules, missing));
-        if (!(v is string) && v is System.Collections.IEnumerable)
-            return ((System.Collections.IEnumerable)v).Cast<object>().Select(x => Remap(x, rules, missing)).ToArray();
-        var str = v as string;
-        if (String.IsNullOrEmpty(str) || !(str.StartsWith(@"\\") || (str.Length >= 3 && str.Substring(1, 2) == @":\")))
-            return v;
-        str = RemapPath(str, rules);
-        if (!str.StartsWith(@"\\") && !Directory.Exists(str) && !File.Exists(str))
-            missing.Add(str);
-        return str;
-    }
-
-    static string RemapPath(string str, string rules)
-    {
-        if (String.IsNullOrWhiteSpace(rules)) return str;
-        foreach (var line in rules.Split('\n'))
-        {
-            var pair = line.Split(new[] { "=>" }, StringSplitOptions.None);
-            if (pair.Length != 2 || pair[0].Trim() == "")
-                continue;
-            var prefix = pair[0].Trim().TrimEnd('\\');
-            if (str.Equals(prefix, StringComparison.OrdinalIgnoreCase) || str.StartsWith(prefix + "\\", StringComparison.OrdinalIgnoreCase))
-            {
-                str = pair[1].Trim().TrimEnd('\\') + str.Substring(prefix.Length);
-                break;
-            }
-        }
-
-        return str.Length == 2 && str[1] == ':' ? str + "\\" : str;
-    }
-
     static bool[] AvailableSections(Meta meta)
     {
         if (meta == null || meta.Sections == null || meta.Profiles == null ||
+            (meta.Purpose != null && meta.Purpose != "backup" && meta.Purpose != "move") ||
+            (meta.Volumes != null && meta.Volumes.Count > 26) || (meta.Known != null && meta.Known.Count > 64) ||
             meta.Profiles.Count < 1 ||
             !(meta.Version == 1 && meta.Sections.Length == RatingsSection ||
               meta.Version == 2 && meta.Sections.Length == 13 ||
-              meta.Version == 3 && meta.Sections.Length == labels.Length))
+              (meta.Version == 3 || meta.Version == 4) && meta.Sections.Length == labels.Length))
             throw new InvalidDataException(T("profile.invalid"));
         var available = new bool[labels.Length];
         meta.Sections.CopyTo(available, 0);
@@ -541,35 +670,172 @@ static partial class Program
         {
             bool[] available;
             var meta = ReadManifest(z, out available);
-            string rules;
-            Profile dest;
-            var opts = Choices(true, out rules, out dest, available, meta.Profiles.Count > 1);
-            if (opts == null)
-                return;
-            RestoreProfiles(z, meta, available, opts, dest, rules);
+            Answer answer = null;
+            var hints = DriveHints(meta);
+            // Keep the index stable on retry. Also recheck Running just before applying.
+            var destinations = meta.Profiles.Count == 1
+                ? Normal().Where(p => p.Id != id && !Running(p.Id)).ToArray() : new Profile[0];
+            while ((answer = Choices(meta, available, answer, "", hints, destinations)) != null)
+            {
+                var dest = answer.target == 0 ? null : destinations[answer.target - 1];
+                if (RestoreProfiles(z, meta, available, answer.selected, dest, answer.text, answer.move, Review)) return;
+            }
         }
     }
 
-    static void RestoreProfiles(ZipArchive z, Meta meta, bool[] available, bool[] opts, Profile dest, string rules)
+    sealed class Incoming
     {
-        for (int i = 0; i < opts.Length; i++)
-            opts[i] &= available[i];
-        if (dest != null && (Running(dest.Id) || dest.Id == id))
-        {
-            Warn(Program.T("profile.other"));
-            return;
-        }
+        public Map Settings;
+        public Dictionary<string, byte[]> Files = new Dictionary<string, byte[]>();
+        public Dictionary<string, int> Ratings;
+    }
 
-        if (dest != null && (!Ask(Program.T("profile.replace").Replace("#p", dest.Name)
-            + (opts[RatingsSection] ? "\n\n" + T("profile.replace_ratings") : "")) || (dest.RequireDelete && !Verify(dest))))
-            return;
-        // Check every selected snapshot before writing even the first profile.
-        if (opts[RatingsSection])
-            for (int i = 0; i < meta.Profiles.Count; i++)
-                ReadRatings(Get(z, i + "/ratings.tsv"), rules);
+    static Incoming Prepare(ZipArchive z, string key, bool[] opts, Transfer plan)
+    {
+        var item = new Incoming();
+        var raw = js.Deserialize<Map>(utf.GetString(Get(z, key + "settings.json")));
+        if (raw == null) throw new InvalidDataException(T("profile.invalid"));
+        // Don't probe, remap or disclose paths from unchecked sections, even for mixed windows.
+        var selected = new Map();
+        CopyFields(raw, selected, opts, true);
+        NewProfilePolicy(raw, selected, opts);
+        selected.Remove("background_image");
+        plan.CheckFavorites(selected);
+        item.Settings = (Map)plan.Remap(selected);
+        foreach (var entry in Files)
+            if (opts[entry.Key] && z.GetEntry(key + entry.Value) != null)
+            {
+                var value = js.DeserializeObject(utf.GetString(Get(z, key + entry.Value)));
+                Map table = null;
+                if (entry.Key == 8)
+                {
+                    table = OpenViewTable(value as Map);
+                    plan.CheckFolders((Map)value);
+                }
+                value = plan.Remap(value);
+                if (table != null) CloseViewTable((Map)value, table);
+                var bytes = utf.GetBytes(js.Serialize(value));
+                if (bytes.Length > MaxArchiveItem) throw new InvalidDataException(T("profile.limit"));
+                item.Files[entry.Value] = bytes;
+            }
+        object image;
+        var bg = raw.TryGetValue("background_image", out image) ? image as string : null;
+        if (opts[7] && bg != null && bg == "assets/background" + Path.GetExtension(bg) && ImageType(Path.GetExtension(bg)))
+        {
+            var leaf = "background-" + Guid.NewGuid().ToString("N") + Path.GetExtension(bg);
+            item.Files[leaf] = Get(z, key + bg);
+            item.Settings["background_image"] = leaf;
+        }
+        if (opts[RatingsSection]) item.Ratings = ReadRatings(Get(z, key + "ratings.tsv"), plan);
+        return item;
+    }
+
+    static int SavedCount(Map filters)
+    {
+        if (filters == null || !filters.ContainsKey("saved")) return 0;
+        var saved = filters["saved"] as System.Collections.IList;
+        if (saved == null) throw new InvalidDataException(T("profile.invalid"));
+        return saved.Count;
+    }
+
+    static byte[] ExistingBytes(string path)
+    {
+        return File.Exists(path) ? File.ReadAllBytes(path) :
+            ProtectedData.Unprotect(File.ReadAllBytes(path + ".locked"), null, DataProtectionScope.CurrentUser);
+    }
+
+    static void CheckDestination(Profile dest, Incoming item, Transfer plan)
+    {
+        object value;
+        if (item.Settings.TryGetValue("search_filters", out value))
+        {
+            var filters = value as Map;
+            if (filters != null && filters.ContainsKey("saved"))
+            {
+                string path = Path.Combine(Dir(dest.Id), "settings.json");
+                int before = 0;
+                if (File.Exists(path) || File.Exists(path + ".locked"))
+                {
+                    var settings = js.Deserialize<Map>(utf.GetString(ExistingBytes(path)));
+                    if (settings.TryGetValue("search_filters", out value)) before = SavedCount(value as Map);
+                }
+                int after = SavedCount(filters);
+                var text = T("profile.filter_count").Replace("#old", before.ToString()).Replace("#new", after.ToString());
+                if (before > 0 && after == 0) text += " " + T("profile.filter_clear");
+                plan.Replacing(text);
+            }
+        }
+        foreach (var entry in Files)
+        {
+            var path = Path.Combine(Dir(dest.Id), entry.Value);
+            byte[] bytes;
+            if (!item.Files.TryGetValue(entry.Value, out bytes)) continue;
+            bool open = File.Exists(path);
+            if (!open && !File.Exists(path + ".locked")) continue;
+            plan.Replacing(labels[entry.Key]);
+            if (entry.Key != 8) continue;
+            var old = ExistingBytes(path);
+            var existing = new ViewTotals();
+            existing.Add(js.Deserialize<Map>(utf.GetString(old)), old.Length);
+            var replacing = new ViewTotals();
+            replacing.Add(js.Deserialize<Map>(utf.GetString(bytes)), bytes.Length);
+            plan.Overlaps(existing.Paths, replacing.Paths);
+        }
+        if (item.Ratings != null)
+        {
+            plan.Replacing(labels[RatingsSection]);
+            var previous = ReadRatings(ExportRatings(dest.Id, new Map()), new Transfer(""));
+            plan.Overlaps(previous.Keys, item.Ratings.Keys);
+        }
+    }
+
+    static bool RestoreProfiles(ZipArchive z, Meta meta, bool[] available, bool[] opts, Profile dest,
+        string rules, bool move, Func<string, bool> review, Action<string> report = null)
+    {
+        if (report == null) report = Warn;
+        for (int i = 0; i < opts.Length; i++) opts[i] &= available[i];
+        if (dest != null && (Running(dest.Id) || dest.Id == id || meta.Profiles.Count != 1))
+        {
+            report(T("profile.other"));
+            return false;
+        }
+        Transfer plan;
+        try { plan = new Transfer(rules, move ? meta.Known : null, move ? KnownFolders() : null); }
+        catch (InvalidDataException) { report(T("profile.bad_rule")); return false; }
+
+        // Validate the entire batch before writing the first profile. Scope collisions
+        // to each profile; two profiles may have different views for the same path.
+        var incoming = new List<Incoming>();
+        long total = 0;
         for (int index = 0; index < meta.Profiles.Count; index++)
         {
-            var key = index + "/";
+            string name = opts[0] ? meta.Profiles[index].Name : T("profile.import");
+            if (String.IsNullOrWhiteSpace(name) || name.Length > 36)
+                throw new InvalidDataException(T("profile.invalid"));
+            var item = Prepare(z, index + "/", opts, plan);
+            if (plan.Blocked)
+            {
+                report(plan.Preview());
+                return false;
+            }
+            total += item.Files.Values.Sum(bytes => (long)bytes.Length);
+            CheckArchiveLimits(0, total);
+            incoming.Add(item);
+        }
+        if (dest != null)
+        {
+            if (dest.RequireDelete && !Verify(dest)) return true;
+            CheckDestination(dest, incoming[0], plan);
+        }
+        string preview = plan.Preview();
+        if (dest != null)
+            preview = T("profile.replace").Replace("#p", dest.Name)
+                + (opts[RatingsSection] ? "\n" + T("profile.replace_ratings") : "") + "\n\n" + preview;
+        if (preview.Length > 0 && !review(preview)) return false;
+        if (dest != null && Running(dest.Id)) { report(T("profile.other")); return false; }
+        for (int index = 0; index < incoming.Count; index++)
+        {
+            var item = incoming[index];
             var source = meta.Profiles[index];
             var p = dest == null ? new Profile
             {
@@ -580,8 +846,6 @@ static partial class Program
             var name = opts[0] ? source.Name : Program.T("profile.import");
             if (dest == null || opts[0])
             {
-                if (String.IsNullOrWhiteSpace(name) || name.Length > 36)
-                    throw new InvalidDataException();
                 string proposal = name;
                 int n = 2;
                 while (cat.Items.Any(x => x != dest && x.Name == proposal))
@@ -598,27 +862,9 @@ static partial class Program
                 }
             }
 
-            var missing = new HashSet<string>();
-            var input = (Map)Remap(js.Deserialize<Map>(utf.GetString(Get(z, key + "settings.json"))), rules, missing);
-            var files = new Dictionary<string, byte[]>();
-            foreach (var entry in Files)
-                if (opts[entry.Key] && z.GetEntry(key + entry.Value) != null)
-                {
-                    var value = js.DeserializeObject(utf.GetString(Get(z, key + entry.Value)));
-                    files[entry.Value] = utf.GetBytes(js.Serialize(Remap(value, rules, missing)));
-                }
-
-            var bg = input.ContainsKey("background_image") ? input["background_image"] as string : null;
-            input.Remove("background_image");
-            if (opts[7] && bg != null && bg == "assets/background" + Path.GetExtension(bg) && ImageType(Path.GetExtension(bg)))
-            {
-                var leaf = "background-" + Guid.NewGuid().ToString("N") + Path.GetExtension(bg);
-                files[leaf] = Get(z, key + bg);
-                input["background_image"] = Path.Combine(Dir(p.Id), leaf);
-            }
-
-            if (missing.Count > 0 && !Ask(Program.T("profile.missing").Replace("#n", missing.Count.ToString()) + "\n" + String.Join("\n", missing.Take(6))))
-                return;
+            var input = item.Settings;
+            if (input.ContainsKey("background_image"))
+                input["background_image"] = Path.Combine(Dir(p.Id), (string)input["background_image"]);
             if (dest != null && p.Auth != 0)
                 Seal(p.Id, false);
             try
@@ -626,7 +872,12 @@ static partial class Program
                 var result = dest == null ? Initial() : ReadForArchive(dest.Id);
                 if (opts[6] && input.ContainsKey("shortcuts"))
                     p.Independent = true;
+                // A pre-merge destination must not resurrect replaced rules on its next startup.
+                if (item.Files.ContainsKey(Files[8]))
+                    foreach (var field in fields[8].Split(' '))
+                        if (field != "remember_folder_views") result.Remove(field);
                 CopyFields(input, result, opts, false);
+                if (dest == null) NewProfilePolicy(input, result, opts);
                 if (opts[7] && input.ContainsKey("background_image"))
                     result["background_image"] = input["background_image"];
                 if (dest != null)
@@ -644,12 +895,12 @@ static partial class Program
 
                 Action writeProfile = () =>
                 {
-                    foreach (var file in files)
+                    foreach (var file in item.Files)
                         Atomic(Path.Combine(Dir(p.Id), file.Key), file.Value);
                     WriteSettings(p.Id, result);
                 };
                 if (opts[RatingsSection])
-                    RestoreRatings(p.Id, ReadRatings(Get(z, key + "ratings.tsv"), rules), writeProfile);
+                    RestoreRatings(p.Id, item.Ratings, writeProfile);
                 else
                     writeProfile();
                 if (dest == null)
@@ -664,5 +915,6 @@ static partial class Program
                     Seal(p.Id, true);
             }
         }
+        return true;
     }
 }

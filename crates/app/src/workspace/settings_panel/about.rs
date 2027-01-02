@@ -11,7 +11,7 @@ use std::borrow::Cow;
 use gpui::{AnyElement, ClickEvent, Context, Entity, Focusable as _, Window, div, prelude::*};
 use rust_i18n::t;
 
-use super::rows::{card, readable, set, sub_row_from, switch, text_button, under_title};
+use super::rows::{card, readable, set, text_button, under_title};
 use super::{Page, SettingsEvent, SettingsPanel};
 use crate::assets::Icon;
 use crate::text_input::{InputEvent, TextInput};
@@ -128,6 +128,73 @@ pub(super) fn whats_new(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> AnyEle
     super::search::light(line, lit)
 }
 
+pub(super) fn usage_guide(p: &Page<'_>, cx: &mut Context<SettingsPanel>) -> AnyElement {
+    let open = p.panel.expanded.contains("usage-guide");
+    let mut body = div()
+        .debug_selector(|| "usage-body".to_owned())
+        .flex()
+        .flex_col()
+        .min_w_0()
+        .gap(theme::s_16());
+    if open {
+        for (heading, explanation) in [
+            (t!("usage.window"), t!("usage.window_desc")),
+            (t!("usage.changed"), t!("usage.changed_desc")),
+            (t!("usage.pin"), t!("usage.pin_desc")),
+            (t!("usage.delete"), t!("usage.delete_desc")),
+            (t!("usage.video"), t!("usage.video_desc")),
+            (t!("usage.pane"), t!("usage.pane_desc")),
+            (t!("usage.diff"), t!("usage.diff_desc")),
+            (t!("usage.tree"), t!("usage.tree_desc")),
+            (t!("usage.refresh"), t!("usage.refresh_desc")),
+            (t!("usage.select"), t!("usage.select_desc")),
+            (t!("usage.zip"), t!("usage.zip_desc")),
+            (t!("usage.links"), t!("usage.links_desc")),
+            (t!("usage.picker"), t!("usage.picker_desc")),
+            (t!("usage.rename"), t!("usage.rename_desc")),
+            (t!("usage.nas"), t!("usage.nas_desc")),
+            (t!("usage.verify"), t!("usage.verify_desc")),
+            (t!("usage.scope"), t!("usage.scope_desc")),
+            (t!("usage.overrides"), t!("usage.overrides_desc")),
+            (t!("usage.branch"), t!("usage.branch_desc")),
+            (t!("usage.hovertabs"), t!("usage.hovertabs_desc")),
+            (t!("usage.export"), t!("usage.export_desc")),
+            (t!("usage.paths"), t!("usage.paths_desc")),
+            (t!("usage.protection"), t!("usage.protection_desc")),
+            (t!("usage.windows"), t!("usage.windows_desc")),
+            (t!("usage.stop"), t!("usage.stop_desc")),
+        ] {
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .min_w_0()
+                    .gap(theme::s_4())
+                    .text_size(theme::fs_13())
+                    .text_color(theme::text_muted())
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(theme::text())
+                            .child(readable(heading.into_owned())),
+                    )
+                    .child(readable(explanation.into_owned())),
+            );
+        }
+    }
+    super::rows::expander(
+        "usage-guide",
+        Icon::Info,
+        t!("usage.title"),
+        t!("usage.desc"),
+        div().into_any_element(),
+        open,
+        body.into_any_element(),
+        cx,
+    )
+}
+
 pub(super) fn setup_guide(_: &Page<'_>, cx: &mut Context<SettingsPanel>) -> AnyElement {
     card(
         Icon::Explorer,
@@ -141,17 +208,6 @@ pub(super) fn setup_guide(_: &Page<'_>, cx: &mut Context<SettingsPanel>) -> AnyE
                 super::super::welcome::open_guide(window.focused(cx), window, cx);
             }),
         ),
-    )
-}
-
-pub(super) fn whats_new_auto(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> AnyElement {
-    sub_row_from(
-        under_update(p),
-        t!("whats_new.auto"),
-        Some(t!("whats_new.auto_desc")),
-        switch("whats-new-auto", p.s.whats_new_auto, |st| {
-            st.whats_new_auto = !st.whats_new_auto;
-        }),
     )
 }
 

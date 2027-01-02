@@ -231,6 +231,11 @@ impl Explorer {
                             )
                         })
                 }))
+                .map(|row| {
+                    #[cfg(windows)]
+                    let row=row.children(self.pin_status(window,cx));
+                    row
+                })
                 .children(self.render_hover_info())
                 .children(corner)
                 .when(crate::plugins::HOVER.active(cx), |d| {

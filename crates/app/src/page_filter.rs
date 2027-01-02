@@ -318,7 +318,10 @@ impl Render for SearchBox {
             .as_ref()
             .filter(|_| elsewhere || (focused && text))
             .map(Self::scope_chip);
+        let colored = crate::workspace::Workspace::colored_page_search(window, cx);
+        let backdrop = crate::plugins::title::search_backdrop(&self.input, colored, focused, cx);
         crate::components::search_frame(focused, text)
+            .when_some(backdrop, |d, fill| d.bg(fill))
             .id("page-search")
             .debug_selector(|| "page-search".to_owned())
             .key_context(CONTEXT)
@@ -364,7 +367,7 @@ impl Render for SearchBox {
                     .path(Icon::Search.path())
                     .size(theme::icon())
                     .flex_none()
-                    .text_color(if text || elsewhere {
+                    .text_color(if text || elsewhere || backdrop.is_some() {
                         theme::text_muted()
                     } else {
                         theme::text_subtle()

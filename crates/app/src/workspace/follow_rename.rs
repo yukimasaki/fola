@@ -117,6 +117,8 @@ fn windows_follow(renames: &Renames, pairs: &[(PathBuf, PathBuf)], cx: &mut App)
 pub(crate) fn follow_rename_everywhere(from: &Path, to: &Path, cx: &mut App) {
     let pair = [(from.to_path_buf(), to.to_path_buf())];
     crate::labs::follow(&pair, cx);
+    // A paired shell folder-rename event is the only external identity signal.
+    crate::folder_views::FolderViewStore::follow(&pair, cx);
     windows_follow(&Renames::new([(from, to)]), &pair, cx);
 }
 
@@ -139,6 +141,7 @@ pub(crate) fn follow_own_renames(pairs: &[(PathBuf, PathBuf)], cx: &mut App) {
         return;
     }
     crate::labs::follow(pairs, cx);
+    crate::folder_views::FolderViewStore::follow(pairs, cx);
     let renames = Renames::new(pairs.iter().map(|(from, to)| (&**from, &**to)));
     SettingsStore::global(cx).update(cx, |store, cx| {
         store.update(|settings| settings.follow_renames(&renames), cx);

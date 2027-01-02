@@ -115,12 +115,30 @@ impl ColdStart {
             if probe.unc(&path).is_some() {
                 return;
             }
-            let settings = settings::default_path()
-                .and_then(|file| settings::load(&file))
+            // The main startup worker already reads these documents. Large profiles
+            // skip this speculative prefetch rather than building two large indices.
+            let files = [settings::default_path(), folder_views::default_path()];
+            if files
+                .iter()
+                .flatten()
+                .any(|p| p.metadata().is_ok_and(|m| m.len() > 1024 * 1024))
+            {
+                return;
+            }
+            let mut settings = files[0]
+                .as_ref()
+                .and_then(|file| settings::load(file))
                 .unwrap_or_default();
-            let resolved = folder_views::default_path()
-                .filter(|_| settings.remember_folder_views)
-                .and_then(|file| folder_views::peek_file(&file).resolve(&path));
+            let resolved = files[1].as_ref().and_then(|file| {
+                let mut views = folder_views::peek_file(file);
+                if settings.folder_options.is_empty() {
+                    settings.folder_options = views.options.clone();
+                }
+                settings
+                    .remember_folder_views
+                    .then(|| views.resolve(&path))
+                    .flatten()
+            });
             let opts = opening_options(&path, &settings, resolved, &crate::platform::SystemShell);
             let mut slot = slot.lock();
             if slot.closed {

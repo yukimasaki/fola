@@ -511,8 +511,7 @@ impl Explorer {
         if model.sorted_by == spec {
             return;
         }
-        if model.entries.len() <= super::tree::INLINE_RESORT_MAX {
-            let sorted = service::resort(&model.entries, spec);
+        if let Some(sorted) = service::resort_at_once(&model.entries, spec) {
             model.replace_sorted(Arc::new(sorted), spec);
         } else {
             model.generation = listing
@@ -624,16 +623,19 @@ impl Explorer {
             .child(wash)
     }
 
-    /// Asks for the side column's icons (queued after the middle column's) and returns the ones
-    /// already loaded.
-    fn side_images(
-        &mut self,
+    /// Secondary views share the cache but yield to the main listing.
+    /// A moving popup can still show hits without queuing any new work.
+    pub(in crate::explorer) fn side_images(
+        &self,
         keys: &[Option<MediaKey>],
+        request: bool,
         cx: &mut Context<Self>,
     ) -> Vec<Option<ItemPicture>> {
-        let view = cx.entity_id();
-        let wanted: Vec<MediaKey> = keys.iter().flatten().cloned().collect();
-        self.media.update(cx, |m, cx| m.want_side(view, wanted, cx));
+        if request {
+            let view = cx.entity_id();
+            let wanted = keys.iter().flatten().cloned().collect();
+            self.media.update(cx, |m, cx| m.want_side(view, wanted, cx));
+        }
         let media = self.media.read(cx);
         keys.iter()
             .map(|k| k.as_ref().and_then(|k| media.picture(k)))
@@ -664,7 +666,7 @@ impl Explorer {
                 Some(key.with_icon_px(icon_px))
             })
             .collect();
-        self.side_images(&keys, cx)
+        self.side_images(&keys, true, cx)
     }
 
     /// What the items `range` of a level showing `dir` are marked with.

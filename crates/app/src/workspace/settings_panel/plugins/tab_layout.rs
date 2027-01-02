@@ -185,58 +185,6 @@ pub(in crate::workspace::settings_panel) fn tab_parent_width(
     )
 }
 
-pub(in crate::workspace::settings_panel) fn tab_parent_scale(
-    p: &Page<'_>,
-    _: &mut Context<SettingsPanel>,
-) -> AnyElement {
-    let value = p.s.tab_parent_scale.clamp(70, 100);
-    let adjust = move |increase: bool, cx: &mut App| {
-        super::super::rows::set(cx, move |s| {
-            s.tab_parent_scale = if increase { value + 5 } else { value - 5 }.clamp(70, 100)
-        })
-    };
-    card(
-        Icon::TabsSide,
-        t!("settings.tab_parent_scale"),
-        None,
-        div()
-            .flex()
-            .items_center()
-            .gap(theme::s_6())
-            .child(super::super::rows::text_button(
-                "tab_parent_scale-less",
-                "−",
-                move |_, _, cx| adjust(false, cx),
-            ))
-            .child(
-                div()
-                    .w(theme::scaled_px(58.))
-                    .text_center()
-                    .child(format!("{value}%")),
-            )
-            .child(super::super::rows::text_button(
-                "tab_parent_scale-more",
-                "+",
-                move |_, _, cx| adjust(true, cx),
-            ))
-            .into_any_element(),
-    )
-}
-
-pub(in crate::workspace::settings_panel) fn tab_parent_smart(
-    p: &Page<'_>,
-    _: &mut Context<SettingsPanel>,
-) -> AnyElement {
-    card(
-        Icon::TabsSide,
-        t!("settings.tab_parent_smart"),
-        None,
-        switch("tab-parent-smart", p.s.tab_parent_smart, |s| {
-            s.tab_parent_smart = !s.tab_parent_smart
-        }),
-    )
-}
-
 pub(in crate::workspace::settings_panel) fn tab_parent_grow(
     p: &Page<'_>,
     _: &mut Context<SettingsPanel>,

@@ -59,17 +59,61 @@ pub fn site_of(path: &Path) -> Site {
 }
 
 /// `path` in the one spelling of its kind, for comparing it: `Path::join` adds the system's
-/// separator to a URL. Paths on the disk come back unchanged.
+/// separator to a URL. Normalize separators in absolute Windows drive and UNC names too.
 pub fn canonical(path: PathBuf) -> PathBuf {
     match site_of(&path) {
         Site::Server(url) => url.to_path(),
         Site::Archive(place) => place.to_path(),
-        Site::Disk | Site::Unknown => path,
+        #[cfg(windows)]
+        Site::Disk => match windows_separators(&path) {
+            std::borrow::Cow::Borrowed(_) => path,
+            std::borrow::Cow::Owned(p) => p,
+        },
+        #[cfg(not(windows))]
+        Site::Disk => path,
+        Site::Unknown => path,
     }
+}
+
+/// Shell parsing rejects mixed separators even when enumeration succeeds.
+/// Keep verbatim/device paths, URLs and unpaired UTF-16 units intact.
+#[cfg(windows)]
+pub fn windows_separators(path: &Path) -> std::borrow::Cow<'_, Path> {
+    use std::borrow::Cow;
+    use std::ffi::OsString;
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    let bytes = path.as_os_str().as_encoded_bytes();
+    if !bytes.contains(&b'/')
+        || !matches!(bytes, [b'a'..=b'z' | b'A'..=b'Z', b':', b'/' | b'\\', ..]
+            | [b'/' | b'\\', b'/' | b'\\', ..])
+        || matches!(bytes, [b'/' | b'\\', b'/' | b'\\', b'?' | b'.', b'/' | b'\\', ..])
+    {
+        return Cow::Borrowed(path);
+    }
+    let units = path.as_os_str().encode_wide()
+        .map(|u| if u == u16::from(b'/') { u16::from(b'\\') } else { u })
+        .collect::<Vec<_>>();
+    Cow::Owned(PathBuf::from(OsString::from_wide(&units)))
 }
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
+    #[test]
+    fn windows_drive_and_share_separators_survive_restore_and_join() {
+        for (raw, expected) in [
+            ("C:/work/reports", r"C:\work\reports"),
+            (r"c:\work/../reports", r"c:\work\..\reports"),
+            ("//nas/share/images", r"\\nas\share\images"),
+            (r"\\nas\share/a", r"\\nas\share\a"),
+            (r"\\?\C:\literal/a", r"\\?\C:\literal/a"),
+            ("relative/a", "relative/a"),
+        ] {
+            let got = canonical(PathBuf::from(raw));
+            assert_eq!(got.as_os_str(), std::ffi::OsStr::new(expected));
+            assert_eq!(canonical(got).as_os_str(), std::ffi::OsStr::new(expected));
+        }
+    }
     use super::*;
 
     /// What the system may be given is told from everything that only travels as a path.

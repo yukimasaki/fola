@@ -152,7 +152,7 @@ impl Sidebar {
                         .border_color(theme::line_strong()),
                 )
             })
-            .child(self.render_tab(shown, false, cx));
+            .child(self.render_tab(shown, false, None, None, None, cx));
         let card = if turn > 0 && crate::motion::enabled() {
             let dy = if from_below { 10. } else { -10. };
             gpui::AnimationExt::with_animation(
@@ -671,10 +671,10 @@ impl Sidebar {
         }))
     }
 
-    fn tab_close_button(&self, ix: usize) -> IconButton {
+    fn tab_close_button(&self, ix: usize, ink: gpui::Rgba) -> IconButton {
         IconButton::new(("tab-close", ix), Icon::Close, t!("sidebar.close_tab").into_owned())
             .size(IconButtonSize::Small)
-            .icon_color(theme::text_subtle())
+            .icon_color(ink)
             // Every icon-only button says what it does, as the pin beside it does.
             .tooltip(crate::workspace::tooltip(
                 t!("sidebar.close_tab").to_string(),
@@ -752,6 +752,9 @@ impl Sidebar {
         &self,
         ix: usize,
         strip_close: bool,
+        backdrop: Option<gpui::Rgba>,
+        title_strength: Option<u16>,
+        edge_backdrop: Option<gpui::Rgba>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let tabs = &self.props.tabs;
@@ -761,30 +764,75 @@ impl Sidebar {
         let active = ix == tabs.active;
         let horizontal = Workspace::horizontal_tabs(cx);
         #[cfg(feature = "labs")]
-        let preview = crate::labs::tabs::active(cx);
+        let preview = crate::labs::tabs::active(cx).map(|mut design| {
+            if let Some(percent) = title_strength {
+                design.tone_mut().active = percent;
+            }
+            design
+        });
         #[cfg(feature = "labs")]
         let custom = preview.is_some();
         #[cfg(not(feature = "labs"))]
         let custom = false;
-        let (strength, decoration) = SettingsStore::try_global(cx).map_or((1., None), |store| {
-            let settings = &store.read(cx).settings;
-            // Preserve the dev.212 appearance when comparing with the original in Labs.
-            #[cfg(feature = "labs")]
-            let strength = f32::from(settings.active_tab_strength.min(100)) / 100.;
-            #[cfg(not(feature = "labs"))]
-            let strength = 1.;
-            let decoration = if custom { None } else {
-                crate::plugins::tab_style::decoration(settings, active, strength)
-            };
-            (strength, decoration)
-        });
+        let settings = SettingsStore::try_global(cx).map(|store| &store.read(cx).settings);
+        #[cfg(feature = "labs")]
+        let saved = settings.map_or(100, |s| u16::from(s.active_tab_strength.min(100)));
+        #[cfg(not(feature = "labs"))]
+        let saved = 100;
+        let percent = title_strength.unwrap_or(saved);
+        let strength = f32::from(percent.min(100)) / 100.;
+        let style = settings.filter(|_| !custom).map(crate::plugins::tab_style::tab_style);
+        let overlay = (active && matches!(style, Some(crate::settings::TabDesign::Card)))
+            .then(|| theme::blend(theme::wash(), theme::signal_wash(), strength));
+        #[cfg(feature = "labs")]
+        let preview_paint = preview.map(|style| (style, style.fill(active)));
         let beside = tabs.beside == Some(ix);
         let split = tab.is_split();
         let group = SharedString::from(format!("tab-{ix}"));
         let id = tab.id;
-        let close_button = self
-            .tab_close_button(ix)
-            .into_div()
+        // Use the tab surface over the window tint, not the tint alone. Keep
+        // the override local to the label, Close and underline, never the tag or folder.
+        let over = |base, fill: gpui::Rgba| gpui::Rgba {
+            a: 1.,
+            ..theme::blend(base, fill, fill.a)
+        };
+        let tab_surface = |base| {
+            if active && title_strength.is_some() {
+                // Ctrl-selection sits below the tab. The card wash, if present,
+                // sits above it. Use the same fill as the actual Labs layer.
+                let base = if tab.selected { over(base, theme::signal_wash()) } else { base };
+                #[cfg(feature = "labs")]
+                if let Some((_, fill)) = preview_paint {
+                    return over(base, fill);
+                }
+                let surface = over(base, here_look(percent).fill);
+                overlay.map_or(surface, |wash| over(surface, wash))
+            } else if active && !custom {
+                over(base, here_look(percent).fill)
+            } else if tab.selected {
+                over(base, theme::signal_wash())
+            } else if !custom && crate::plugins::glass::enabled() {
+                over(base, crate::plugins::glass::facet_center())
+            } else {
+                base
+            }
+        };
+        let surface = backdrop.map(tab_surface);
+        // Individual and group markers keep the colours assigned by the user.
+        let line_surface = if active && title_strength.is_some() && tab.color.is_none() {
+            edge_backdrop.map(tab_surface).or(surface)
+        } else {
+            None
+        };
+        let decoration = style.and_then(|style| {
+            crate::plugins::tab_style::decoration(style, active, overlay, line_surface)
+        });
+        let label = |normal| theme::with_title_icons(surface, || theme::title_label(normal));
+        let active_ink = active.then(|| label(theme::text()));
+        // Match the selected label, including on unfocused windows without a
+        // custom tint, where the subtle icon can fade into the stronger fill.
+        let close_ink = active_ink.filter(|_| title_strength.is_some()).unwrap_or_else(theme::text_subtle);
+        let close_button = theme::with_title_icons(surface, || self.tab_close_button(ix, close_ink).into_div())
             .debug_selector(move || format!("tab-close-zone-{ix}"))
             .on_mouse_down(
                 MouseButton::Right,
@@ -887,14 +935,14 @@ impl Sidebar {
             // Slides from the old position after a reorder (the offset is relative).
             .relative()
             // The active tab shares the paper surface with the list.
-            .when(active && custom, |d| d.text_color(theme::text()))
+            .when(beside && surface.is_some(), |d| d.text_color(label(theme::text())))
+            .when_some(active_ink, |d, ink| d.text_color(ink))
             .when(active && !custom, |d| {
                 // Drawn by the tab once its highlight has travelled here (#605).
                 let glide = &self.tabs_glide[usize::from(tabs.beside.is_some_and(|b| b < ix))];
-                let look = here_look(strength);
+                let look = here_look(percent);
                 d.when(!glide.moving(), |d| d.child(here_layer(look, strength)))
                     .child(glide.mark(look))
-                    .text_color(theme::text())
             })
             .when(!custom && !active && !tab.selected && crate::plugins::glass::enabled(), |d| {
                 d.bg(crate::plugins::glass::facet()).child(
@@ -904,9 +952,9 @@ impl Sidebar {
             })
             .map(|d| {
                 #[cfg(feature = "labs")]
-                if let Some(style) = preview {
+                if let Some((style, fill)) = preview_paint {
                     return style.corners(d).child(style.layer(active, horizontal,
-                        tabs.colors.get(ix).copied().flatten().is_some(), tab.color.is_some()));
+                        tabs.colors.get(ix).copied().flatten().is_some(), tab.color.is_some(), fill, line_surface));
                 }
                 d
             })
@@ -916,7 +964,8 @@ impl Sidebar {
             .when(!custom && active && horizontal && crate::plugins::glass::frosted()
                 && tabs.colors.get(ix).copied().flatten().is_none(), |d| {
                 d.child(div().absolute().bottom_0().left(theme::s_4()).right(theme::s_4())
-                    .h(theme::scaled_px(3.)).rounded(theme::R_FULL).bg(crate::plugins::glass::blue()))
+                    .h(theme::scaled_px(3.)).rounded(theme::R_FULL)
+                    .bg(crate::plugins::tab_style::underline(line_surface)))
             })
             .when_some(tabs.colors.get(ix).copied().flatten(),|d,c|d.child(div().absolute().bottom_0().left(theme::s_8()).right(theme::s_8()).h(px(2.)).bg(c)))
             .when(tab.selected, |d| d.bg(theme::signal_wash()).border_1().border_color(theme::signal()))
@@ -944,8 +993,12 @@ impl Sidebar {
                 )
             })
             .when(!active && !beside, |d| {
-                let lit = |s: gpui::StyleRefinement| s.bg(theme::wash()).text_color(theme::text());
-                d.text_color(theme::text_muted()).map(|d| {
+                let hovered = theme::with_title_icons(
+                    backdrop.map(|base| over(base, theme::wash())),
+                    || theme::title_label(theme::text()),
+                );
+                let lit = |s: gpui::StyleRefinement| s.bg(theme::wash()).text_color(hovered);
+                d.text_color(label(theme::text_muted())).map(|d| {
                     if horizontal {
                         d.hover(lit)
                     } else {

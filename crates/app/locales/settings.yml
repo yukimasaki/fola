@@ -2942,23 +2942,23 @@ backup.export_title:
   sk: Exportovať
   cs: Export
 backup.export_desc:
-  en: "All settings and favorites, not open tabs"
-  zh-TW: "所有設定與最愛，不含開著的分頁"
-  zh-CN: "所有设置和收藏夹，不含打开的标签页"
-  de: Alle Einstellungen und Favoriten, keine geöffneten Registerkarten
-  es: Toda la configuración y los favoritos, no las pestañas abiertas
-  pt-BR: Todas as configurações e favoritos, não as guias abertas
-  ja: すべての設定とお気に入り（開いているタブは含みません）
-  ru: "Все параметры и избранное, но не открытые вкладки"
-  fr: "Tous les paramètres et favoris, pas les onglets ouverts"
-  ko: "모든 설정과 즐겨찾기(열려 있는 탭 제외)"
-  th: "การตั้งค่าและรายการโปรดทั้งหมด ไม่รวมแท็บที่เปิดอยู่"
-  vi: Tất cả cài đặt và Mục yêu thích, không gồm các thẻ đang mở
-  it: Tutte le impostazioni e i preferiti, non le schede aperte
-  pl: Wszystkie ustawienia i ulubione, bez otwartych kart
-  uk: Усі налаштування й вибране, без відкритих вкладок
-  sk: Všetky nastavenia a obľúbené, bez otvorených kariet
-  cs: Všechna nastavení a oblíbené, bez otevřených karet
+  en: "Settings and favorites as JSON, excluding tabs and folder-specific settings. Use profile backup for those, or a sharing code to share preferences."
+  ja: "設定とお気に入りをJSONに保存します。タブやフォルダー別設定を含めるにはプロファイルのバックアップを、設定を人に渡すには共有コードを使います。"
+  zh-TW: "將設定和我的最愛存成 JSON。若要包含分頁和個別資料夾設定，請備份設定檔。分享設定請使用分享碼。"
+  zh-CN: "将设置和收藏夹保存为 JSON。要包含标签页和各文件夹的设置，请备份配置文件。分享设置请使用分享码。"
+  de: "Einstellungen und Favoriten als JSON speichern. Für Tabs und Ordneroptionen das Profil sichern. Einstellungen per Code teilen."
+  es: "Guarda la configuración y los favoritos en JSON. Usa la copia del perfil para incluir pestañas y ajustes por carpeta, o un código para compartir ajustes."
+  pt-BR: "Salve configurações e favoritos em JSON. Para incluir abas e ajustes de pastas, faça backup do perfil. Compartilhe configurações por código."
+  ru: "Настройки и избранное в JSON. Для вкладок и настроек отдельных папок создайте резервную копию профиля. Для обмена настройками используйте код."
+  fr: "Enregistre les paramètres et les favoris en JSON. Sauvegardez le profil pour inclure les onglets et les réglages par dossier. Partagez vos réglages par code."
+  ko: "설정과 즐겨찾기를 JSON으로 저장합니다. 탭과 폴더별 설정을 포함하려면 프로필을 백업하세요. 설정을 공유하려면 공유 코드를 사용하세요."
+  th: "บันทึกการตั้งค่าและรายการโปรดเป็น JSON หากต้องการรวมแท็บและการตั้งค่าเฉพาะโฟลเดอร์ ให้สำรองโปรไฟล์ ใช้รหัสเพื่อแชร์การตั้งค่า"
+  vi: "Lưu cài đặt và mục yêu thích vào JSON. Sao lưu hồ sơ để kèm các thẻ và cài đặt từng thư mục. Dùng mã để chia sẻ cài đặt."
+  it: "Salva impostazioni e preferiti in JSON. Per includere le schede e le impostazioni delle singole cartelle, salva una copia del profilo. Condividi le impostazioni tramite codice."
+  pl: "Zapisz ustawienia i ulubione w JSON. Aby uwzględnić karty i ustawienia folderów, utwórz kopię profilu. Udostępniaj ustawienia za pomocą kodu."
+  uk: "Налаштування й обране у форматі JSON. Щоб додати вкладки та налаштування окремих папок, створіть резервну копію профілю. Діліться налаштуваннями за допомогою коду."
+  sk: "Uloží nastavenia a obľúbené položky do JSON. Ak chcete zahrnúť karty a nastavenia priečinkov, zálohujte profil. Nastavenia zdieľajte pomocou kódu."
+  cs: "Uloží nastavení a oblíbené položky do JSON. Chcete-li zahrnout karty a nastavení složek, zálohujte profil. Nastavení sdílejte pomocí kódu."
 backup.export:
   en: Export to Downloads
   zh-TW: 匯出到「下載」
@@ -3410,21 +3410,21 @@ settings.ui_scale:
   sk: Mierka rozhrania
   cs: Měřítko rozhraní
 settings.file_icons:
-  en: File icons
-  zh-TW: 檔案圖示
-  zh-CN: 文件图标
-  de: Dateisymbole
-  es: Iconos de archivos
-  pt-BR: Ícones de arquivos
-  ja: ファイルのアイコン
-  ru: Значки файлов
-  fr: "Icônes des fichiers"
-  ko: 파일 아이콘
-  th: "ไอคอนไฟล์"
-  vi: Biểu tượng tệp
-  it: Icone dei file
-  pl: Ikony plików
-  uk: Піктограми файлів
+  en: "Base icon set"
+  zh-TW: "基本圖示集"
+  zh-CN: "基础图标集"
+  de: "Grundlegender Symbolsatz"
+  es: "Conjunto de iconos base"
+  pt-BR: "Conjunto de ícones base"
+  ja: "基本アイコンセット"
+  ru: "Основной набор значков"
+  fr: "Jeu d’icônes de base"
+  ko: "기본 아이콘 세트"
+  th: "ชุดไอคอนพื้นฐาน"
+  vi: "Bộ biểu tượng cơ bản"
+  it: "Set di icone di base"
+  pl: "Podstawowy zestaw ikon"
+  uk: "Основний набір піктограм"
   sk: Ikony súborov
   cs: Ikony souborů
 settings.file_icons_desc:
@@ -7286,41 +7286,41 @@ settings.queue_same_drive_desc:
   sk: Veľké kopírovania a presuny na tej istej jednotke čakajú na svoj rad namiesto súbežného spustenia
   cs: Velká kopírování a přesuny na stejném disku čekají, až na ně přijde řada, místo aby běžely současně
 settings.verify_copies:
-  en: "Verify after copy"
-  zh-TW: "複製後驗證"
-  zh-CN: "复制后验证"
-  de: Nach dem Kopieren überprüfen
-  es: Verificar tras copiar
-  pt-BR: Verificar após copiar
-  ja: コピー後に検証
-  ru: "Проверять после копирования"
-  fr: "Vérifier après la copie"
-  ko: "복사 후 확인"
-  th: "ตรวจสอบหลังคัดลอก"
-  vi: Xác minh sau khi sao chép
-  it: Verifica dopo la copia
-  pl: Weryfikuj po skopiowaniu
-  uk: Перевіряти після копіювання
-  sk: Overiť po skopírovaní
-  cs: Ověřit po zkopírování
+  en: "Verify after copy or move"
+  zh-TW: "複製或移動後驗證"
+  zh-CN: "复制或移动后验证"
+  de: "Nach Kopieren oder Verschieben prüfen"
+  es: "Verificar al copiar o mover"
+  pt-BR: "Verificar após copiar ou mover"
+  ja: "コピー・移動後に検証"
+  ru: "Проверять после копирования и перемещения"
+  fr: "Vérifier après copie ou déplacement"
+  ko: "복사 또는 이동 후 검증"
+  th: "ตรวจสอบหลังคัดลอกหรือย้าย"
+  vi: "Xác minh sau khi sao chép hoặc di chuyển"
+  it: "Verifica dopo la copia o lo spostamento"
+  pl: "Sprawdzaj po kopiowaniu lub przenoszeniu"
+  uk: "Перевіряти після копіювання й переміщення"
+  sk: "Overiť po kopírovaní alebo presune"
+  cs: "Ověřit po kopírování nebo přesunutí"
 settings.verify_copies_desc:
-  en: "Reads each copy back and compares it with the original. Takes longer."
-  zh-TW: "把每個複本讀回來和原檔比對，會比較久"
-  zh-CN: "把每个副本读回来和原文件比对，会更久"
-  de: Liest jede Kopie zurück und vergleicht sie mit dem Original. Dauert länger.
-  es: Vuelve a leer cada copia y la compara con el original. Tarda más.
-  pt-BR: Lê cada cópia de volta e compara com o original. Demora mais.
-  ja: 各コピーを読み戻して元のファイルと比較します。時間がかかります。
-  ru: "Читает каждую копию обратно и сравнивает с оригиналом. Занимает больше времени."
-  fr: "Relit chaque copie et la compare à l'original. Prend plus de temps."
-  ko: "각 복사본을 다시 읽어 원본과 비교합니다. 시간이 더 걸립니다."
-  th: "อ่านสำเนาแต่ละไฟล์กลับมาเปรียบเทียบกับต้นฉบับ ใช้เวลานานขึ้น"
-  vi: Đọc lại từng bản sao và so sánh với bản gốc. Mất nhiều thời gian hơn.
-  it: Rilegge ogni copia e la confronta con l’originale. Richiede più tempo.
-  pl: Odczytuje każdą kopię i porównuje ją z oryginałem. Trwa dłużej.
-  uk: Зчитує кожну копію й порівнює з оригіналом. Триває довше.
-  sk: Prečíta každú kópiu späť a porovná ju s originálom. Trvá dlhšie.
-  cs: Přečte každou kopii zpět a porovná ji s originálem. Trvá déle.
+  en: "Reads the destination back and compares it with the original. A copy-based move deletes the original only after verification. This takes longer."
+  zh-TW: "讀取目的檔案並與原檔比對。需要複製的移動作業會在驗證成功後才刪除原檔。這會花較多時間。"
+  zh-CN: "回读目标文件并与原文件比较。需要复制的移动操作仅在验证成功后才删除原文件。此操作耗时较长。"
+  de: "Liest das Ziel erneut und vergleicht es mit dem Original. Beim Verschieben per Kopie wird das Original erst nach erfolgreicher Prüfung gelöscht. Das dauert länger."
+  es: "Vuelve a leer el destino y lo compara con el original. Al mover mediante copia, solo borra el original tras verificarlo. Tarda más."
+  pt-BR: "Relê o destino e compara com o original. Ao mover por cópia, só exclui o original após a verificação bem-sucedida. Leva mais tempo."
+  ja: "転送先を読み直して元のファイルと照合するため、時間がかかります。コピーを伴う移動では、照合に成功してから元のファイルを削除します。"
+  ru: "Повторно читает копию и сравнивает её с оригиналом. При перемещении с копированием оригинал удаляется только после успешной проверки. Это занимает больше времени."
+  fr: "Relit la destination et la compare à l’original. Lors d’un déplacement par copie, l’original n’est supprimé qu’après vérification réussie. Cela prend plus de temps."
+  ko: "대상 파일을 다시 읽어 원본과 비교하므로 시간이 더 걸립니다. 복사가 필요한 이동은 검증에 성공한 후에만 원본을 삭제합니다."
+  th: "อ่านไฟล์ปลายทางอีกครั้งเพื่อเทียบกับต้นฉบับ การย้ายด้วยการคัดลอกจะลบต้นฉบับเมื่อตรวจสอบสำเร็จแล้วเท่านั้น จึงใช้เวลานานขึ้น"
+  vi: "Đọc lại tệp đích và so sánh với bản gốc. Khi di chuyển bằng cách sao chép, chỉ xóa bản gốc sau khi xác minh thành công. Việc này mất thêm thời gian."
+  it: "Rilegge la destinazione e la confronta con l’originale. Negli spostamenti tramite copia elimina l’originale solo dopo la verifica riuscita. Richiede più tempo."
+  pl: "Ponownie odczytuje plik docelowy i porównuje go z oryginałem. Przy przenoszeniu przez kopiowanie usuwa oryginał dopiero po udanej weryfikacji. To trwa dłużej."
+  uk: "Повторно читає копію та порівнює її з оригіналом. Під час переміщення з копіюванням видаляє оригінал лише після успішної перевірки. Це потребує більше часу."
+  sk: "Znova načíta cieľový súbor a porovná ho s originálom. Pri presune kopírovaním odstráni originál až po úspešnom overení. Trvá to dlhšie."
+  cs: "Znovu načte cílový soubor a porovná ho s originálem. Při přesunu kopírováním odstraní originál až po úspěšném ověření. Trvá to déle."
 settings.external_copy:
   en: External copy program
   zh-TW: 外部複製程式
@@ -9666,6 +9666,102 @@ settings.index_hot_exclude_checked:
   uk: "Виключити вибрані (%{count})"
   sk: Vylúčiť vybraté (%{count})
   cs: Vyloučit vybrané (%{count})
+backup.incomplete:
+  en: "Some settings could not be read. Your current settings have not changed."
+  zh-TW: "部分設定無法讀取。現有設定未變更。"
+  zh-CN: "部分设置无法读取。当前设置未更改。"
+  de: "Einige Einstellungen konnten nicht gelesen werden. Ihre aktuellen Einstellungen bleiben unverändert."
+  es: "No se pudieron leer algunos ajustes. Se mantienen los ajustes actuales."
+  pt-BR: "Não foi possível ler algumas configurações. As configurações atuais foram mantidas."
+  ja: "一部の設定項目を読み取れませんでした。現在の設定は変更していません。"
+  ru: "Не удалось прочитать часть настроек. Текущие настройки не изменены."
+  fr: "Certains paramètres sont illisibles. Vos paramètres actuels sont inchangés."
+  ko: "일부 설정을 읽을 수 없습니다. 현재 설정은 변경되지 않았습니다."
+  th: "อ่านการตั้งค่าบางรายการไม่ได้ การตั้งค่าปัจจุบันยังคงเดิม"
+  vi: "Không thể đọc một số mục cài đặt. Các cài đặt hiện tại vẫn được giữ nguyên."
+  it: "Impossibile leggere alcune impostazioni. Le impostazioni attuali restano invariate."
+  pl: "Nie udało się odczytać części ustawień. Bieżące ustawienia pozostały bez zmian."
+  uk: "Не вдалося прочитати деякі налаштування. Поточні налаштування не змінено."
+settings.import_blocked:
+  en: "General settings cannot be saved right now. No changes were applied."
+  zh-TW: "目前無法儲存一般設定。未套用任何變更。"
+  zh-CN: "当前无法保存常规设置。未应用任何更改。"
+  de: "Allgemeine Einstellungen können derzeit nicht gespeichert werden. Es wurden keine Änderungen übernommen."
+  es: "En este momento no se pueden guardar los ajustes generales. No se aplicaron cambios."
+  pt-BR: "Não é possível salvar as configurações gerais agora. Nenhuma alteração foi aplicada."
+  ja: "現在、全体設定を保存できないため、変更を適用しませんでした。"
+  ru: "Сейчас нельзя сохранить общие настройки. Изменения не применены."
+  fr: "Impossible d’enregistrer les paramètres généraux pour le moment. Aucune modification n’a été appliquée."
+  ko: "지금은 일반 설정을 저장할 수 없어 변경 사항을 적용하지 않았습니다."
+  th: "ขณะนี้บันทึกการตั้งค่าทั่วไปไม่ได้ จึงไม่ได้ใช้การเปลี่ยนแปลง"
+  vi: "Hiện không thể lưu cài đặt chung. Chưa áp dụng thay đổi nào."
+  it: "Al momento non è possibile salvare le impostazioni generali. Nessuna modifica è stata applicata."
+  pl: "Obecnie nie można zapisać ustawień ogólnych. Nie zastosowano zmian."
+  uk: "Зараз неможливо зберегти загальні налаштування. Зміни не застосовано."
+settings.protected_settings:
+  en: "Some settings could not be read. Saving general settings is paused to protect the original file."
+  zh-TW: "無法完整讀取設定。為保護原始檔案，已暫停儲存一般設定。"
+  zh-CN: "未能完整读取设置。为保护原文件，已暂停保存常规设置。"
+  de: "Einige Einstellungen konnten nicht gelesen werden. Zum Schutz der Originaldatei werden allgemeine Einstellungen vorerst nicht gespeichert."
+  es: "No se pudieron leer todos los ajustes. Se ha suspendido el guardado de los ajustes generales para proteger el archivo original."
+  pt-BR: "Não foi possível ler todas as configurações. Para proteger o arquivo original, as configurações gerais não serão salvas por enquanto."
+  ja: "設定をすべて読み込めなかったため、元のファイルを保護しています。全体設定の変更は保存されません。"
+  ru: "Часть настроек не удалось прочитать. Сохранение общих настроек приостановлено для защиты исходного файла."
+  fr: "Certains paramètres sont illisibles. L’enregistrement des paramètres généraux est suspendu pour protéger le fichier d’origine."
+  ko: "일부 설정을 읽지 못했습니다. 원본 파일을 보호하기 위해 일반 설정 저장을 일시 중지했습니다."
+  th: "อ่านการตั้งค่าได้ไม่ครบ จึงระงับการบันทึกการตั้งค่าทั่วไปชั่วคราวเพื่อปกป้องไฟล์ต้นฉบับ"
+  vi: "Không đọc được toàn bộ cài đặt. Đã tạm dừng lưu cài đặt chung để bảo vệ tệp gốc."
+  it: "Impossibile leggere tutte le impostazioni. Il salvataggio delle impostazioni generali è sospeso per proteggere il file originale."
+  pl: "Nie udało się odczytać wszystkich ustawień. Wstrzymano zapisywanie ustawień ogólnych, aby chronić oryginalny plik."
+  uk: "Не вдалося прочитати всі налаштування. Збереження загальних налаштувань призупинено для захисту початкового файлу."
+settings.protected_views:
+  en: "To protect the original file, changes to per-folder settings won’t be saved during this session."
+  zh-TW: "為保護原始檔案，本次使用期間不會儲存個別資料夾設定的變更。"
+  zh-CN: "为保护原文件，本次使用期间不会保存对各文件夹设置的更改。"
+  de: "Zum Schutz der Originaldatei werden Änderungen an den Ordnereinstellungen in dieser Sitzung nicht gespeichert."
+  es: "Para proteger el archivo original, los cambios en los ajustes de cada carpeta no se guardarán durante esta sesión."
+  pt-BR: "Para proteger o arquivo original, as alterações nas configurações por pasta não serão salvas nesta sessão."
+  ja: "元のファイルを保護するため、今回はフォルダー別の表示や設定の変更を保存しません。"
+  ru: "Для защиты исходного файла изменения настроек отдельных папок в этом сеансе не сохраняются."
+  fr: "Pour protéger le fichier d’origine, les modifications des paramètres par dossier ne seront pas enregistrées pendant cette session."
+  ko: "원본 파일을 보호하기 위해 이번 세션에서는 폴더별 설정 변경 사항을 저장하지 않습니다."
+  th: "เพื่อปกป้องไฟล์ต้นฉบับ จะไม่บันทึกการเปลี่ยนแปลงการตั้งค่ารายโฟลเดอร์ในเซสชันนี้"
+  vi: "Để bảo vệ tệp gốc, các thay đổi cài đặt theo thư mục sẽ không được lưu trong phiên này."
+  it: "Per proteggere il file originale, le modifiche alle impostazioni delle singole cartelle non verranno salvate in questa sessione."
+  pl: "Aby chronić oryginalny plik, w tej sesji zmiany ustawień poszczególnych folderów nie będą zapisywane."
+  uk: "Для захисту початкового файлу зміни налаштувань окремих папок у цьому сеансі не зберігатимуться."
+settings.save_failed:
+  en: "Some changes could not be saved. Check write access and free space. Flutto will try again on exit."
+  zh-TW: "無法儲存部分變更。請檢查寫入權限和可用空間。Flutto 將在結束時重試。"
+  zh-CN: "部分更改未能保存。请检查写入权限和可用空间。Flutto 将在退出时重试。"
+  de: "Einige Änderungen konnten nicht gespeichert werden. Prüfen Sie Schreibrechte und freien Speicherplatz. Flutto versucht es beim Beenden erneut."
+  es: "No se pudieron guardar algunos cambios. Comprueba los permisos de escritura y el espacio libre. Flutto volverá a intentarlo al salir."
+  pt-BR: "Não foi possível salvar algumas alterações. Verifique as permissões de gravação e o espaço livre. O Flutto tentará novamente ao sair."
+  ja: "設定の変更を保存できませんでした。書き込み権限と空き容量をご確認ください。終了時に再試行します。"
+  ru: "Не удалось сохранить часть изменений. Проверьте права на запись и свободное место. Flutto повторит попытку при выходе."
+  fr: "Certaines modifications n’ont pas pu être enregistrées. Vérifiez les droits d’écriture et l’espace libre. Flutto réessaiera à la fermeture."
+  ko: "일부 변경 사항을 저장하지 못했습니다. 쓰기 권한과 여유 공간을 확인하세요. 종료할 때 다시 시도합니다."
+  th: "บันทึกการเปลี่ยนแปลงบางส่วนไม่ได้ โปรดตรวจสอบสิทธิ์ในการเขียนและพื้นที่ว่าง Flutto จะลองอีกครั้งเมื่อออก"
+  vi: "Không thể lưu một số thay đổi. Hãy kiểm tra quyền ghi và dung lượng trống. Flutto sẽ thử lại khi thoát."
+  it: "Impossibile salvare alcune modifiche. Verificare i permessi di scrittura e lo spazio libero. Flutto riproverà alla chiusura."
+  pl: "Nie udało się zapisać części zmian. Sprawdź uprawnienia do zapisu i wolne miejsce. Flutto ponowi próbę przy zamykaniu."
+  uk: "Не вдалося зберегти частину змін. Перевірте права на запис і вільне місце. Flutto повторить спробу під час виходу."
+settings.last_save_failed:
+  en: "Some settings could not be saved when Flutto last closed. Check your settings."
+  zh-TW: "上次結束 Flutto 時未能儲存部分設定。請檢查設定。"
+  zh-CN: "上次退出 Flutto 时未能保存部分设置。请检查设置。"
+  de: "Beim letzten Beenden von Flutto konnten einige Einstellungen nicht gespeichert werden. Prüfen Sie Ihre Einstellungen."
+  es: "No se pudieron guardar algunos ajustes la última vez que se cerró Flutto. Revisa tus ajustes."
+  pt-BR: "Algumas configurações não foram salvas na última vez que o Flutto foi fechado. Confira suas configurações."
+  ja: "前回の終了時に一部の設定を保存できませんでした。設定内容をご確認ください。"
+  ru: "При прошлом выходе из Flutto не удалось сохранить часть настроек. Проверьте настройки."
+  fr: "Certains paramètres n’ont pas pu être enregistrés à la dernière fermeture de Flutto. Vérifiez vos paramètres."
+  ko: "지난번 Flutto 종료 시 일부 설정을 저장하지 못했습니다. 설정을 확인하세요."
+  th: "บันทึกการตั้งค่าบางส่วนไม่ได้เมื่อออกจาก Flutto ครั้งก่อน โปรดตรวจสอบการตั้งค่า"
+  vi: "Không thể lưu một số cài đặt khi thoát Flutto lần trước. Hãy kiểm tra lại cài đặt."
+  it: "Alla chiusura precedente di Flutto non è stato possibile salvare alcune impostazioni. Controllare le impostazioni."
+  pl: "Przy ostatnim zamknięciu Flutto nie udało się zapisać części ustawień. Sprawdź ustawienia."
+  uk: "Під час попереднього виходу з Flutto не вдалося зберегти частину налаштувань. Перевірте налаштування."
 settings.unsaved_note:
   en: "The settings file can't be read right now, so changes to the settings aren't being saved."
   zh-TW: "目前無法讀取設定檔，因此設定的變更不會儲存。"
@@ -9765,21 +9861,21 @@ settings.zip_cover_only:
   pl: "Tylko okładka"
   uk: "Лише обкладинка"
 settings.file_style:
-  en: "File icon style"
-  zh-TW: "檔案圖示樣式"
-  zh-CN: "文件图标样式"
-  de: "Dateisymbole"
-  es: "Estilo de iconos de archivo"
-  pt-BR: "Estilo dos ícones de arquivo"
-  ja: "ファイルアイコンのスタイル"
-  ru: "Стиль значков файлов"
-  fr: "Style des icônes de fichiers"
-  ko: "파일 아이콘 스타일"
-  th: "รูปแบบไอคอนไฟล์"
-  vi: "Kiểu biểu tượng tệp"
-  it: "Stile icone dei file"
-  pl: "Styl ikon plików"
-  uk: "Стиль піктограм файлів"
+  en: "Icons by file type"
+  zh-TW: "依檔案類型顯示圖示"
+  zh-CN: "按文件类型显示图标"
+  de: "Symbole nach Dateityp"
+  es: "Iconos por tipo de archivo"
+  pt-BR: "Ícones por tipo de arquivo"
+  ja: "ファイルの種類別アイコン"
+  ru: "Значки по типу файла"
+  fr: "Icônes par type de fichier"
+  ko: "파일 형식별 아이콘"
+  th: "ไอคอนตามประเภทไฟล์"
+  vi: "Biểu tượng theo loại tệp"
+  it: "Icone per tipo di file"
+  pl: "Ikony według typu pliku"
+  uk: "Піктограми за типом файлу"
 settings.win_icons:
   en: "Windows file types"
   zh-TW: "Windows 檔案類型"
@@ -9892,3 +9988,20 @@ settings.tab_minimum:
   it: "Larghezza minima scheda"
   pl: "Minimalna szerokość karty"
   uk: "Мінімальна ширина вкладки"
+
+prefs.values_pair:
+  en: "Default: %{before} · Current: %{after}"
+  zh-TW: "預設：%{before} · 目前：%{after}"
+  zh-CN: "默认：%{before} · 当前：%{after}"
+  de: "Standard: %{before} · Aktuell: %{after}"
+  es: "Predeterminado: %{before} · Actual: %{after}"
+  pt-BR: "Padrão: %{before} · Atual: %{after}"
+  ja: "既定値：%{before}　現在値：%{after}"
+  ru: "По умолчанию: %{before} · Сейчас: %{after}"
+  fr: "Par défaut : %{before} · Actuel : %{after}"
+  ko: "기본값: %{before} · 현재: %{after}"
+  th: "ค่าเริ่มต้น: %{before} · ปัจจุบัน: %{after}"
+  vi: "Mặc định: %{before} · Hiện tại: %{after}"
+  it: "Predefinito: %{before} · Attuale: %{after}"
+  pl: "Domyślnie: %{before} · Teraz: %{after}"
+  uk: "Типово: %{before} · Зараз: %{after}"

@@ -1792,16 +1792,39 @@ impl Workspace {
 
     /// Says that changes aren't saved while the settings file can't be read, until it is or the
     /// note's × is clicked. It goes before the other notes in its corner.
-    pub(super) fn render_unsaved_note(cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !SettingsStore::global(cx).read(cx).unsaved_note {
-            return None;
+    pub(super) fn render_unsaved_note(
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let settings = SettingsStore::global(cx);
+        let store = settings.read(cx);
+        let waiting = store.unsaved_note;
+        let text = if waiting {
+            t!("settings.unsaved_note").into_owned()
+        } else {
+            store.save_notices.message()?
+        };
+        if !waiting && store.save_notices.awaiting_display() && window.is_visible() {
+            let weak = settings.downgrade();
+            // Run after the current render, even if this is the last frame before idle.
+            window.defer(cx, move |window, cx| {
+                if window.is_visible() {
+                    let _ = weak.update(cx, |s, cx| s.save_notices.shown(cx));
+                }
+            });
         }
         Some(corner_note(
             "unsaved-note",
-            t!("settings.unsaved_note").into_owned(),
-            |_, _, cx| {
+            text,
+            move |_, _, cx| {
                 SettingsStore::global(cx).update(cx, |store, cx| {
-                    store.unsaved_note = false;
+                    // A late click on the loading note must not dismiss a new warning.
+                    if waiting {
+                        store.unsaved_note = false;
+                    } else {
+                        store.save_notices.shown(cx);
+                        store.save_notices.dismiss();
+                    }
                     cx.notify();
                 });
             },

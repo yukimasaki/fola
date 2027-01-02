@@ -190,7 +190,7 @@ fn landing(sources: &[PathBuf], dest: &Path) -> Vec<PathBuf> {
 
 /// Whether `a` and `b` are on one volume, as far as their paths tell: a move between them is a
 /// rename. Unknown (a Recycle Bin item's parsing name) counts as the same.
-fn same_volume(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_volume(a: &Path, b: &Path) -> bool {
     use arke_core::watches::volume_key;
     match (volume_key(a), volume_key(b)) {
         (Some(a), Some(b)) => a == b,

@@ -463,6 +463,7 @@ pub(crate) enum ErrorAction {
     /// Run this file operation again: the items of a failed one that are worth retrying (a
     /// program had them open, say).
     RetryOp(Box<crate::shell::FileOp>),
+    RetryTransfer(u64),
     /// Open this archive with the app Windows has for it: Arke can't read how it is compressed
     /// (#341).
     OpenDefault(PathBuf),
@@ -558,6 +559,7 @@ pub(crate) enum AppEvent {
     /// Some items of a delete don't fit the Recycle Bin, and it waits for the user to say what to
     /// do before anything moves (`bin_ask.rs`, `confirm.rs`).
     BinAsk(Box<bin_ask::Ask>),
+    SafetyAsk(Box<confirm::SafetyAsk>),
     /// A command of Windows' own menu ended: it may have pinned a folder to Quick Access (#1735).
     ShellCommandDone,
     /// Status bar message (Ok) or error (Err), already as display text.
@@ -607,7 +609,7 @@ pub(crate) enum AppEvent {
     },
     /// One subfolder's size finished (None if unreadable).
     FolderSize {
-        dir: PathBuf,
+        queue: std::sync::Weak<sizes::SizeQueue>,
         name: Arc<str>,
         bytes: Option<u64>,
     },
@@ -1315,6 +1317,12 @@ pub(crate) struct Explorer {
     pub(crate) view_cue: crate::motion::Cue,
     /// Space-bar Quick Look, open or fading out (`preview.rs` keeps it).
     pub(crate) quick_look: preview::QuickLook,
+    #[cfg(windows)]
+    pins_open: bool,
+    text_comparison: Option<preview::comparison::Comparison>,
+    #[cfg(windows)]
+    pins: Vec<preview::floating::Pin>,
+    preview_subscription: Subscription,
     /// The external preview program's preview, as Arke believes it to be (`preview.rs` keeps it).
     pub(crate) external_look: preview::ExternalLook,
     /// Tests: how many times the pane rendered (a playing video's frames must not add to it).
@@ -1385,6 +1393,8 @@ pub(crate) struct Explorer {
     pub(crate) ring: std::rc::Rc<op_view::RingState>,
     /// Error banner button (server unreachable: retry; login needed: log in).
     pub(crate) error_action: Option<ErrorAction>,
+    /// Only dismiss an undo error when this job and its displayed text match.
+    rename_failure: Option<(u64, String)>,
     /// The full list of failed items behind an operation's error toast, with the toast's text it
     /// belongs to (it only shows while that text does, #575).
     pub(crate) error_failures: Option<(String, crate::shell::FailureList)>,
@@ -1435,6 +1445,8 @@ pub(crate) struct DisplayPrefs {
     pub(crate) group: groups::Grouping,
     /// Show thumbnails in the grid (settings).
     pub(crate) show_thumbnails: bool,
+    pub(super) compute_sizes: bool,
+    folder_context: bool,
     /// Read images and exe icons on network locations too (settings, off by default).
     pub(crate) network_thumbnails: bool,
     /// Mark what Git, Subversion and other programs say of an item (settings).
@@ -1466,6 +1478,8 @@ impl DisplayPrefs {
             status_chip: settings.status_chip,
             group: settings.default_grouping(),
             show_thumbnails: settings.show_thumbnails,
+            compute_sizes: settings.folder_sizes,
+            folder_context: false,
             network_thumbnails: settings.network_thumbnails,
             status_marks: settings.status_marks,
             place_names: settings.place_names.clone(),
@@ -1483,13 +1497,10 @@ impl DisplayPrefs {
     /// Takes over what `settings` say of what only has to be drawn again. Changes that need more
     /// than that are made where they are found (`on_settings_changed`).
     fn follow(&mut self, settings: &crate::settings::Settings) {
-        self.density = settings.density;
         self.preview_pane = settings.preview_pane;
         self.search_in_path = top_bar::tabs_in_title_bar_of(settings);
-        self.show_extensions = settings.show_extensions;
         self.show_checkboxes = settings.show_checkboxes;
         self.status_chip = settings.status_chip;
-        self.show_thumbnails = settings.show_thumbnails;
         self.network_thumbnails = settings.network_thumbnails;
         self.status_marks = settings.status_marks;
         if self.place_names != settings.place_names {
@@ -1616,8 +1627,8 @@ impl Explorer {
         let folder_views = crate::folder_views::FolderViewStore::global(cx);
         let preview =
             cx.new(|cx| preview::PreviewPane::new(services.clone(), events_tx.clone(), cx));
+        let preview_subscription = cx.subscribe_in(&preview, window, Self::on_preview_event);
         let mut subscriptions = vec![
-            cx.subscribe_in(&preview, window, Self::on_preview_event),
             cx.observe(&media, |_, _, cx| cx.notify()),
             cx.observe(&settings, Self::on_settings_changed),
             cx.observe(&folder_views, Self::on_folder_views_changed),
@@ -1777,6 +1788,12 @@ impl Explorer {
             preview_cue: crate::motion::Cue::default(),
             view_cue: crate::motion::Cue::default(),
             quick_look: preview::QuickLook::default(),
+            #[cfg(windows)]
+            pins_open:false,
+            text_comparison: None,
+            #[cfg(windows)]
+            pins: Vec::new(),
+            preview_subscription,
             external_look: preview::ExternalLook::default(),
             #[cfg(test)]
             renders: 0,
@@ -1808,6 +1825,7 @@ impl Explorer {
             hscrollbar_drag: crate::scrollbar::ScrollbarDrag::default(),
             ring: std::rc::Rc::default(),
             error_action: None,
+            rename_failure: None,
             error_failures: None,
             error_keys: view::toasts::ErrorKeys::new(cx),
             failed_keys: std::array::from_fn(|_| cx.focus_handle()),
@@ -1868,7 +1886,25 @@ impl Explorer {
             let _ = this.update(cx, Self::take_ahead);
             while let Ok(event) = events_rx.recv_async().await {
                 if this
-                    .update(cx, |this, cx| this.handle_event(event, cx))
+                    .update(cx, |this, cx| {
+                        if let AppEvent::Tree { node, rel, event } = event {
+                            // One flatten, cursor resolution and anchor restoration for
+                            // consecutive child updates. Never reorder another event.
+                            let mut batch = vec![(node, rel, event)];
+                            let mut next = None;
+                            while batch.len() < 64 {
+                                match events_rx.try_recv() {
+                                    Ok(AppEvent::Tree { node, rel, event }) => batch.push((node, rel, event)),
+                                    Ok(other) => { next = Some(other); break; }
+                                    Err(_) => break,
+                                }
+                            }
+                            this.handle_tree_batch(batch.into_iter(), cx);
+                            if let Some(other) = next { this.handle_event(other, cx); }
+                        } else {
+                            this.handle_event(event, cx);
+                        }
+                    })
                     .is_err()
                 {
                     break;
@@ -1904,7 +1940,7 @@ impl Explorer {
                 self.preview_cue.fire();
             }
             self.display.follow(settings);
-            self.tree_setting(settings.details_tree);
+            self.sync_local_options(settings);
             (
                 crate::layout::Bar::of(settings),
                 settings.default_grouping(),
@@ -2008,7 +2044,35 @@ impl Explorer {
             self.tree_relist();
             self.levels_relist();
         }
+        self.sync_popup_options(cx);
         cx.notify();
+    }
+
+    fn sync_local_options(&mut self, settings: &crate::settings::Settings) {
+        let dir = self.options_path();
+        let local = settings.options_at(dir);
+        self.display.folder_context = dir.is_some();
+        self.display.density = local.density.unwrap_or(settings.density);
+        let rows = local.rows(settings);
+        self.display.show_extensions = rows.extensions;
+        self.display.show_thumbnails = rows.thumbnails;
+        let changed = self.display.compute_sizes != rows.sizes;
+        self.display.compute_sizes = rows.sizes;
+        self.tree_setting(local.tree.unwrap_or(settings.details_tree));
+        self.sync_tree_options(settings);
+        if changed {
+            self.folder_sizes.clear();
+        }
+    }
+
+    fn refresh_local_options(&mut self, cx: &gpui::App) {
+        if let Some(store) = crate::settings::SettingsStore::try_global(cx) {
+            self.sync_local_options(&store.read(cx).settings);
+        }
+    }
+
+    fn options_path(&self) -> Option<&std::path::Path> {
+        self.display_path().filter(|_| !self.search.mode)
     }
 
     /// Whether `dir` is on a local disk, whatever the setting for network locations says: for

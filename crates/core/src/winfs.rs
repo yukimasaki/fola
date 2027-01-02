@@ -323,6 +323,8 @@ enum Command {
     },
     /// Stop the watch with this key.
     Stop(usize),
+    /// Final process shutdown only. No new network listings will be needed.
+    Shutdown(flume::Sender<()>),
 }
 
 /// A completion port, and the thread that waits on it and reads every watch's changes.
@@ -331,11 +333,24 @@ struct Port {
     commands: flume::Sender<Command>,
 }
 
+static NETWORK: Mutex<Option<Arc<Port>>> = Mutex::new(None);
+
+/// Called only after the UI event loop and normal saves have finished. A process
+/// exiting with many outstanding SMB notifications makes Windows tear them down
+/// one by one. Issue the cancellations together while the IOCP still runs.
+/// Never wait for an unresponsive server beyond the ordinary watch close budget.
+pub fn finish_network_watches() {
+    let Some(port) = NETWORK.try_lock().and_then(|p| p.clone()) else { return };
+    // The channel disconnects once the port and all closing tasks let go.
+    let (done, wait) = flume::bounded(0);
+    port.send(Command::Shutdown(done));
+    let _ = wait.recv_timeout(CLOSE_WAIT);
+}
+
 impl Port {
     /// The port for local folders or the one for folders on file servers, made on first use.
     fn get(network: bool) -> io::Result<Arc<Self>> {
         static LOCAL: Mutex<Option<Arc<Port>>> = Mutex::new(None);
-        static NETWORK: Mutex<Option<Arc<Port>>> = Mutex::new(None);
         let which = if network { &NETWORK } else { &LOCAL };
         let mut slot = which.lock();
         if let Some(port) = slot.as_ref() {
@@ -407,12 +422,18 @@ fn run_port(port: &Handle, commands: &flume::Receiver<Command>) {
             log::error!("folder watch port failed: {waited:?}");
             return;
         }
+        if watches.slots.is_empty() && watches.shutdown.is_some() {
+            return;
+        }
     }
 }
 
 /// The watches of one port, by completion key.
 #[derive(Default)]
-struct Watches(HashMap<usize, Slot>);
+struct Watches {
+    slots: HashMap<usize, Slot>,
+    shutdown: Option<(rayon_core::ThreadPool, flume::Sender<()>)>,
+}
 
 impl Watches {
     fn command(&mut self, command: Command) {
@@ -422,37 +443,74 @@ impl Watches {
                 mut slot,
                 ready,
             } => {
+                if self.shutdown.is_some() {
+                    let _ = ready.send(Err(io::ErrorKind::Interrupted.into()));
+                    return;
+                }
                 let started = slot.start();
                 let ok = started.is_ok();
                 let _ = ready.send(started);
                 if ok {
-                    self.0.insert(key, *slot);
+                    self.slots.insert(key, *slot);
+                }
+            }
+            Command::Shutdown(done) => {
+                // Small sets already close quickly. Spawning workers or waiting
+                // for a single stalled share would slow down ordinary quits.
+                if self.slots.len() < 128 {
+                    return;
+                }
+                let Ok(pool) = rayon_core::ThreadPoolBuilder::new()
+                    .num_threads(12)
+                    .thread_name(|i| format!("watch-close-{i}"))
+                    .build()
+                else {
+                    return;
+                };
+                self.shutdown = Some((pool, done));
+                let keys = self.slots.keys().copied().collect::<Vec<_>>();
+                for key in keys {
+                    self.command(Command::Stop(key));
                 }
             }
             Command::Stop(key) => {
-                let Some(slot) = self.0.get_mut(&key) else {
+                let Some(slot) = self.slots.get_mut(&key) else {
                     return;
                 };
                 if slot.pending {
                     // Closed once the cancelled read comes back: until then the kernel may still
                     // write to its buffer.
-                    slot.cancel();
-                } else if let Some(slot) = self.0.remove(&key) {
-                    slot.finish();
+                    if !slot.stopping { slot.cancel(); }
+                } else if let Some(slot) = self.slots.remove(&key) {
+                    self.finish(slot);
                 }
             }
         }
     }
 
+    // Called only after the overlapped I/O is complete. Do not block the
+    // completion port on serial SMB closes during a large final teardown.
+    fn finish(&self, slot: Slot) {
+        if let Some((pool, barrier)) = &self.shutdown {
+            let pending = barrier.clone();
+            pool.spawn(move || {
+                slot.finish();
+                drop(pending);
+            });
+        } else {
+            slot.finish();
+        }
+    }
+
     fn completed(&mut self, key: usize, port: &Handle) {
-        let Some(slot) = self.0.get_mut(&key) else {
+        let Some(slot) = self.slots.get_mut(&key) else {
             return;
         };
         slot.pending = false;
         if (slot.stopping || !slot.completed(port))
-            && let Some(slot) = self.0.remove(&key)
+            && let Some(slot) = self.slots.remove(&key)
         {
-            slot.finish();
+            self.finish(slot);
         }
     }
 }
@@ -460,7 +518,7 @@ impl Watches {
 impl Drop for Watches {
     fn drop(&mut self) {
         // Only if the thread ends: a read still pending may be written to, so its buffer leaks.
-        for (_, slot) in self.0.drain() {
+        for (_, slot) in self.slots.drain() {
             if slot.pending {
                 std::mem::forget(slot);
             }
@@ -617,6 +675,9 @@ impl Slot {
             self.deliver(read);
             if let Err(err) = &switched {
                 log::info!("stopped watching {}: {err}", self.root.display());
+                if is_network(&self.root) {
+                    self.deliver(Read::Rescan);
+                }
             }
             return switched.is_ok();
         }
@@ -650,6 +711,9 @@ impl Slot {
         log::info!("stopped watching {}: {err}", self.root.display());
         if there == Some(false) {
             log::info!("{} is being deleted", self.root.display());
+        }
+        // Network services may carry an active watch across refreshes.
+        if there == Some(false) || is_network(&self.root) {
             self.deliver(Read::Rescan);
         }
         false

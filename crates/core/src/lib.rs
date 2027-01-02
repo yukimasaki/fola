@@ -174,6 +174,8 @@ mod wide;
 pub mod wildcard;
 #[cfg(windows)]
 mod winfs;
+#[cfg(windows)]
+pub use winfs::finish_network_watches;
 
 pub use entry::{Entry, EntryKind};
 pub use fs::{Fs, RealFs};

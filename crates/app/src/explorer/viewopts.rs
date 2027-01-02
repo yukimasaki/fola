@@ -9,15 +9,16 @@
 //! - the layout (Details, List, Icons, Columns, Photos);
 //! - Icons: the icon size slider, any size from small to 256 px (`explorer/icons.rs`); Photos:
 //!   the same slider sizes the pictures (`explorer/photos.rs`);
-//!   Details and List: row density (not in split panes, whose rows are tighter unless compact);
-//! - switches for grouping, the Details tree, hidden items and file name extensions. Grouping is
-//!   the folder's own (#478; "Group by" in the sort flyout says by what); the others are the same
-//!   settings as in Settings, so every tab follows.
+//!   Details and List: row density, with a tighter scale in split panes;
+//! - switches for grouping, the Details tree, hidden items and file name extensions;
+//! - an in-place submenu for independent folder overrides and their inheritance.
 //!
 //! Clicking outside or Esc closes it. Opened with the mouse, nothing here takes focus away from the
 //! list, so the keyboard keeps working while it is open; opened from the keyboard or by a screen
 //! reader, it takes the keyboard itself, as `explorer/toolbar.rs` says (#322).
 
+pub(super) mod local;
+use local::Action;
 use std::rc::Rc;
 
 use gpui::{
@@ -61,6 +62,10 @@ const DENSITIES: [Density; 3] = [Density::Compact, Density::Standard, Density::C
 /// and tests see it fading.
 pub(crate) struct ViewOptions {
     open: bool,
+    pub(super) local: bool,
+    pub(super) local_scroll: gpui::ScrollHandle,
+    field: Option<local::Field>,
+    managed: Option<local::Manager>,
     /// Just closed and fading out.
     pub(crate) closing: Option<crate::motion::Leaving<()>>,
     /// The icon size slider is being dragged.
@@ -71,6 +76,10 @@ impl ViewOptions {
     pub(super) fn new() -> Self {
         Self {
             open: false,
+            local: false,
+            local_scroll: gpui::ScrollHandle::new(),
+            field: None,
+            managed: None,
             closing: None,
             slider_drag: Rc::default(),
         }
@@ -95,18 +104,21 @@ impl Explorer {
     }
 
     /// The flyout's choices in order: the layouts, then the icon size (Icons) or the row density
-    /// (Details and List, not in split panes, whose rows are tighter unless compact), then the
+    /// (Details and List, including split panes), then the
     /// switches.
     pub(super) fn view_choices(&self, cx: &App) -> Vec<Choice> {
+        if self.view_options.local && self.options_path().is_some() {
+            return self.local_choices(cx);
+        }
         let mode = self.view_mode;
         let mut choices: Vec<Choice> = LAYOUTS.into_iter().map(Choice::Layout).collect();
         match mode {
             // The photo wall's picture size is the icon size's slider (#289).
             ViewMode::Icons | ViewMode::Photos => choices.push(Choice::IconSize),
-            ViewMode::Details | ViewMode::List if !self.pane.split => {
+            ViewMode::Details | ViewMode::List => {
                 choices.extend(DENSITIES.map(Choice::Density));
             }
-            ViewMode::Details | ViewMode::List | ViewMode::Columns => {}
+            ViewMode::Columns => {}
         }
         // The photo wall has its timeline instead of groups; the List view runs through the
         // list's order, without groups.
@@ -117,15 +129,9 @@ impl Explorer {
             choices.push(Choice::Switch(ViewSwitch::DetailsTree));
         }
         choices.push(Choice::Switch(ViewSwitch::ShowHidden));
-        if crate::plugins::HIDDEN_SCOPE.active(cx) && self.display_path().is_some() {
-            choices.extend([Choice::HiddenScope(false), Choice::HiddenScope(true)]);
-        }
         choices.push(Choice::Switch(ViewSwitch::ShowExtensions));
-        if self.display_path().is_some()
-            && !self.search.mode
-            && !matches!(mode, ViewMode::Columns | ViewMode::Photos)
-        {
-            choices.extend([3, 0, 1, 2].map(Choice::Markers));
+        if self.options_path().is_some() {
+            choices.push(Choice::Folder(Action::Open));
         }
         choices
     }
@@ -136,6 +142,9 @@ impl Explorer {
             // One flyout at a time.
             self.close_sort_options(cx);
             self.view_options.open = true;
+            self.view_options.local = false;
+            self.view_options.field = None;
+            self.view_options.managed = None;
             self.view_options.closing = None;
             cx.notify();
         }
@@ -146,6 +155,7 @@ impl Explorer {
         if !std::mem::take(&mut self.view_options.open) {
             return false;
         }
+        self.view_options.managed = None;
         crate::motion::Leaving::start(self, (), |this| &mut this.view_options.closing, cx);
         cx.notify();
         true
@@ -283,10 +293,8 @@ impl Explorer {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let mode = self.view_mode;
-        let settings = crate::settings::SettingsStore::global(cx)
-            .read(cx)
-            .settings
-            .clone();
+        let store = crate::settings::SettingsStore::global(cx);
+        let local = self.view_options.local && self.options_path().is_some();
         let choices = self.view_choices(cx);
         let mark =
             |choice: Choice| self.flyout_mark(choices.iter().position(|c| *c == choice), window);
@@ -331,105 +339,44 @@ impl Explorer {
             Some(self.icon_size_block(mark(Choice::IconSize), cx))
         } else if choices.contains(&Choice::Density(Density::Standard)) {
             Some(density_block(
-                settings.density,
+                self.display.density,
+                local::Field::Density.scope(&store.read(cx).settings, self.options_path()),
+                cx.entity().downgrade(),
                 DENSITIES.map(|d| mark(Choice::Density(d))),
             ))
         } else {
             None
         };
+        let settings = &store.read(cx).settings;
         let grouped = self.group_choice().on;
         let this = cx.entity().downgrade();
+        let key = self
+            .options_path()
+            .map(crate::folder_views::folder_key)
+            .unwrap_or_default();
         let toggles: Vec<AnyElement> = choices
             .iter()
             .filter_map(|&choice| match choice {
-                Choice::Markers(3) => {
-                    let picked = self
-                        .display_path()
-                        .and_then(|p| {
-                            settings
-                                .marker_modes
-                                .get(&crate::folder_views::folder_key(p))
-                        })
-                        .copied()
-                        .unwrap_or(3);
-                    let option = |n: u8, id: &'static str, label| {
-                        let weak = this.clone();
-                        text_segment(
-                            (id.into(), id.to_owned(), label),
-                            picked == n,
-                            mark(Choice::Markers(n)),
-                            segment_h(),
-                            move |_, _, cx| {
-                                let _ = weak.update(cx, |v, cx| v.choose_markers(n, cx));
-                            },
-                        )
-                    };
-                    Some(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(theme::s_4())
-                            .px(theme::s_8())
-                            .child(
-                                div()
-                                    .text_size(theme::fs_12())
-                                    .text_color(theme::text_subtle())
-                                    .child(t!("jump.here").into_owned()),
-                            )
-                            .child(
-                                crate::components::Segmented::new()
-                                    .into_div()
-                                    .child(option(3, "vo-mark-default", t!("xt2.auto")))
-                                    .child(option(0, "vo-mark-off", t!("onboarding.off")))
-                                    .child(option(1, "vo-mark-dir", t!("jump.split")))
-                                    .child(option(2, "vo-mark-all", t!("jump.all"))),
-                            )
-                            .into_any_element(),
-                    )
-                }
-                Choice::HiddenScope(false) => {
-                    let local = settings.hidden_override(self.display_path()).is_some();
-                    let option = |value: bool, id: &'static str, label| {
-                        let weak = this.clone();
-                        text_segment(
-                            (id.into(), id.to_owned(), label),
-                            local == value,
-                            mark(Choice::HiddenScope(value)),
-                            segment_h(),
-                            move |_, _, cx| {
-                                let _ = weak.update(cx, |v, cx| v.choose_hidden_scope(value, cx));
-                            },
-                        )
-                    };
-                    Some(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(theme::s_4())
-                            .px(theme::s_8())
-                            .child(
-                                div()
-                                    .text_size(theme::fs_12())
-                                    .text_color(theme::text_subtle())
-                                    .child(t!("view.hidden_scope").into_owned()),
-                            )
-                            .child(
-                                crate::components::Segmented::new()
-                                    .into_div()
-                                    .child(option(false, "vo-hidden-all", t!("view.hidden_all")))
-                                    .child(option(true, "vo-hidden-here", t!("view.hidden_here"))),
-                            )
-                            .into_any_element(),
-                    )
-                }
+                Choice::Folder(a) => Some(self.local_row(a, settings, &key, mark(choice), cx)),
                 Choice::Switch(switch) => Some(toggle_row(
                     switch,
-                    if switch == ViewSwitch::ShowHidden {
-                        settings.hidden_for(self.display_path())
-                    } else {
-                        switch.on(&settings, grouped)
+                    match switch {
+                        ViewSwitch::ShowHidden => settings.hidden_for(self.display_path()),
+                        ViewSwitch::ShowExtensions => self.display.show_extensions,
+                        ViewSwitch::DetailsTree => settings
+                            .options_at(self.options_path())
+                            .tree
+                            .unwrap_or(settings.details_tree),
+                        _ => switch.on(settings, grouped),
                     },
                     this.clone(),
+                    if switch == ViewSwitch::ShowHidden {
+                        self.display_path()
+                    } else {
+                        self.options_path()
+                    }
+                    .map(std::path::Path::to_owned),
+                    settings,
                     mark(choice),
                     cx,
                 )),
@@ -437,10 +384,22 @@ impl Explorer {
             })
             .collect();
         div()
-            .id("view-options-panel")
+            .id(if local {
+                "folder-options-panel"
+            } else {
+                "view-options-panel"
+            })
             .max_h(window.viewport_size().height - theme::s_16())
             .overflow_y_scroll()
-            .a11y(gpui::Role::Dialog, t!("view.options"))
+            .when(local, |d| d.track_scroll(&self.view_options.local_scroll))
+            .a11y(
+                gpui::Role::Dialog,
+                if local {
+                    t!("folder.options")
+                } else {
+                    t!("view.options")
+                },
+            )
             .map(|d| self.flyout_keys(self.view_options.open, d, window, cx))
             .occlude()
             .w(panel_w())
@@ -453,11 +412,26 @@ impl Explorer {
             .shadow(theme::elev_3())
             .text_size(theme::fs_14())
             .text_color(theme::text())
-            .child(section_label(t!("view.layout")))
-            .child(layouts)
-            .children(size_block)
-            .child(div().my(theme::s_4()).h(px(1.)).bg(theme::line()))
+            .when(!local, |d| {
+                d.child(section_label(t!("view.layout")))
+                    .child(layouts)
+                    .children(size_block)
+                    .child(div().my(theme::s_4()).h(px(1.)).bg(theme::line()))
+            })
             .children(toggles)
+            .when(
+                local && self.view_options.field.is_none() && self.view_options.managed.is_none(),
+                |d| {
+                    d.child(
+                        div()
+                            .px(theme::s_8())
+                            .flex_none()
+                            .text_size(theme::fs_12())
+                            .text_color(theme::text_subtle())
+                            .child(t!("folder.inherit_hint").into_owned()),
+                    )
+                },
+            )
     }
 
     /// Icons: label with the current size, and the slider between a small and a large grid glyph.
@@ -655,14 +629,20 @@ pub(super) fn text_segment(
         .on_click(on_click)
 }
 
-/// Details: row density as three text segments (the same setting as in Settings). `marks`: where
+/// Details: row density as three text segments, respecting local overrides. `marks`: where
 /// the keyboard is, as [`DENSITIES`].
-fn density_block(density: Density, marks: [Mark; 3]) -> AnyElement {
+fn density_block(
+    density: Density,
+    scope: String,
+    this: gpui::WeakEntity<Explorer>,
+    marks: [Mark; 3],
+) -> AnyElement {
     let option = |value: Density, label: std::borrow::Cow<'static, str>| {
         let mark = DENSITIES
             .iter()
             .position(|d| *d == value)
             .map_or((false, false), |ix| marks[ix]);
+        let this = this.clone();
         text_segment(
             (
                 ("vo-density", value as usize).into(),
@@ -672,7 +652,9 @@ fn density_block(density: Density, marks: [Mark; 3]) -> AnyElement {
             value == density,
             mark,
             segment_h(),
-            move |_, _, cx| set(cx, |st| st.density = value),
+            move |_, _, cx| {
+                let _ = this.update(cx, |this, cx| this.pick_density(value, cx));
+            },
         )
     };
     div()
@@ -683,7 +665,10 @@ fn density_block(density: Density, marks: [Mark; 3]) -> AnyElement {
         .child(
             div()
                 .px(theme::s_8())
-                .child(t!("view.density").into_owned()),
+                .flex()
+                .justify_between()
+                .child(t!("view.density").into_owned())
+                .child(scope_text(scope)),
         )
         .child(
             crate::components::Segmented::new()
@@ -702,9 +687,14 @@ fn toggle_row(
     switch: ViewSwitch,
     on: bool,
     this: gpui::WeakEntity<Explorer>,
+    path: Option<std::path::PathBuf>,
+    settings: &Settings,
     (claim, ring): Mark,
     cx: &App,
 ) -> AnyElement {
+    let scope = switch
+        .field()
+        .map(|field| field.scope(settings, path.as_deref()));
     let (id, label, desc, shortcut) = match switch {
         ViewSwitch::GroupRows => ("vo-group-rows", t!("settings.group_rows"), None, None),
         ViewSwitch::DetailsTree => (
@@ -728,9 +718,11 @@ fn toggle_row(
     };
     // The switch is named after the row for screen readers (#322).
     let a11y = crate::a11y::active();
-    let spoken = desc
-        .as_ref()
-        .map(|d| gpui::SharedString::from(d.to_string()));
+    let spoken = match (scope.as_deref(), desc.as_deref()) {
+        (Some(scope), Some(detail)) => Some(format!("{scope} · {detail}")),
+        (scope, detail) => scope.or(detail).map(str::to_owned),
+    }
+    .map(gpui::SharedString::from);
     div()
         .flex()
         .items_center()
@@ -760,25 +752,35 @@ fn toggle_row(
                         .child(desc.into_owned())
                 })),
         )
+        .children(scope.map(scope_text))
         .children(shortcut.map(crate::components::Keycap::new))
-        .child(
-            div().flex_none().child(match switch {
-                // The folder's own (#478), not a setting.
-                ViewSwitch::GroupRows | ViewSwitch::ShowHidden => {
-                    crate::components::Switch::new(id, on)
-                        .claim(claim)
-                        .on_toggle(move |_, _, cx| {
-                            let _ = this.update(cx, |this, cx| this.flip_view_switch(switch, cx));
-                        })
-                        .into_any_element()
-                }
-                _ => crate::workspace::flyout_switch(id, on, move |s| switch.flip(s), claim),
-            }),
-        )
+        .child(div().flex_none().child(if switch == ViewSwitch::GroupRows {
+            crate::components::Switch::new(id, on)
+                .claim(claim)
+                .on_toggle(move |_, _, cx| {
+                    let _ = this.update(cx, |this, cx| this.flip_view_switch(switch, cx));
+                })
+                .into_any_element()
+        } else {
+            crate::workspace::flyout_switch(
+                id,
+                on,
+                move |s| switch.flip_for(s, path.as_deref()),
+                claim,
+            )
+        }))
         .when(a11y, |d| d.child(crate::a11y::end_label_scope()))
         .into_any_element()
 }
 
 fn set(cx: &mut App, f: impl FnOnce(&mut Settings)) {
     crate::settings::SettingsStore::global(cx).update(cx, |s, cx| s.update(f, cx));
+}
+
+fn scope_text(text: String) -> impl IntoElement {
+    div()
+        .text_size(theme::fs_12())
+        .text_color(theme::text_subtle())
+        .max_w(panel_w() * 0.34)
+        .child(text)
 }

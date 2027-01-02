@@ -214,7 +214,7 @@ impl Explorer {
     /// Dragged from hit `ix`: the selection if `ix` is in it, else just that hit.
     pub(crate) fn search_drag_items(&self, ix: usize) -> Vec<(PathBuf, bool)> {
         if self.hit_ix_selected(ix) {
-            self.selected_hit_items()
+            self.operation_items()
         } else {
             self.path_at(ix).into_iter().collect()
         }

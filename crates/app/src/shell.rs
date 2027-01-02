@@ -521,6 +521,7 @@ pub(crate) fn failure_text(failure: &ItemFailure) -> String {
         FailReason::InUse => t!("fail.in_use", name = name),
         FailReason::AccessDenied => t!("fail.access_denied", name = name),
         FailReason::StillBusy => t!("fail.still_busy", name = name),
+        FailReason::Verification => t!("fail.verification", name = name),
         FailReason::ReadOnly => t!("fail.read_only", name = name),
         FailReason::PathTooLong => t!("fail.too_long", name = name),
         FailReason::NameTooLong => t!("fail.name_too_long", name = name),
@@ -708,6 +709,7 @@ fn failures_summary_text(summary: &FailureSummary) -> String {
         FailReason::InUse => t!("fail.why_in_use").into_owned(),
         FailReason::AccessDenied => t!("fail.why_denied").into_owned(),
         FailReason::StillBusy => t!("fail.why_still_busy").into_owned(),
+        FailReason::Verification => t!("fail.why_verification").into_owned(),
         FailReason::ReadOnly => t!("fail.why_read_only").into_owned(),
         FailReason::PathTooLong => t!("fail.why_too_long").into_owned(),
         FailReason::NameTooLong => t!("fail.why_name_too_long").into_owned(),
@@ -1751,6 +1753,11 @@ pub(crate) trait Shell: Send + Sync + 'static {
     /// its drive. Background thread.
     fn file_id(&self, path: &Path) -> Option<FileId> {
         let _ = path;
+        None
+    }
+
+    /// A definitive negative is scoped to this directory and this operation.
+    fn folder_file_ids(&self, _folder: &Path) -> Option<bool> {
         None
     }
 

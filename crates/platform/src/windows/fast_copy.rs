@@ -1952,9 +1952,8 @@ pub(crate) fn copy_one(
     // query is necessary on the local hot path.
     if matches!(dst.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::VerbatimUNC(..)))
     {
-        return super::fileops::share::copy(dst, size, chunks.progress, |temp| {
-            copy_with_retry(src, temp, size, extra, chunks, refused)
-        });
+        copy_with_retry(src, dst, size, extra, chunks, refused)?;
+        return super::fileops::share::check_target(dst, Some(size), chunks.progress);
     }
     copy_with_retry(src, dst, size, extra, chunks, refused)
 }

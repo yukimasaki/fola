@@ -692,4 +692,11 @@ fn preview_and_help_navigation(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(cx.debug_bounds("diagnostic-summary").is_some());
     assert!(cx.debug_bounds("show-logs").is_some());
+    assert!(cx.debug_bounds("usage-body").is_none());
+    click_drawn(cx, "usage-guide");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("usage-body").is_some());
+    click_drawn(cx, "usage-guide");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("usage-body").is_none());
 }

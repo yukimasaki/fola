@@ -38,6 +38,14 @@ fn bounds(cx: &mut VisualTestContext, id: &'static str) -> Bounds<Pixels> {
 /// order. A row is read as one line, "Size: 12 B".
 pub(super) fn info_rows(cx: &mut VisualTestContext) -> Vec<(String, String)> {
     screen::connect(cx);
+    if let Some(button)=cx.debug_bounds("details-collapsed"){
+        cx.simulate_click(button.center(),gpui::Modifiers::none());
+        cx.run_until_parked();
+    }
+    visible_info_rows(cx)
+}
+
+fn visible_info_rows(cx:&mut VisualTestContext)->Vec<(String,String)> {
     screen::Screen::read(cx)
         .in_order()
         .into_iter()
@@ -86,13 +94,17 @@ fn narrow_preview_pane_shows_every_detail_in_full(cx: &mut TestAppContext) {
     wait_until_app(cx, &view, "previewed", previewed);
     cx.run_until_parked();
     assert_eq!(view.update(cx, |v, _| v.fit_for_test()), (true, 220.));
+    screen::connect(cx);
+    let compact=visible_info_rows(cx);
+    assert_eq!(labels(&compact),[t!("col.type"),t!("col.modified")]);
+    assert!(compact[0].1.contains(&arke_core::format::format_size(1536)));
 
     let rows = info_rows(cx);
     assert_eq!(
         labels(&rows),
         [
             t!("col.type"),
-            t!("col.size"),
+            t!("preview.file_bytes"),
             t!("col.created"),
             t!("col.modified"),
             t!("col.location"),
@@ -890,11 +902,12 @@ fn a_previewed_folder_lists_its_total_size(cx: &mut TestAppContext) {
     wait_info(cx, &size, &t!("props.calculating"));
     // Another item is selected: its own size shows, and the walk for the folder is dropped.
     cx.simulate_keystrokes("down");
-    wait_info(cx, &size, &arke_core::format::format_size(7));
+    let file_size=t!("preview.file_bytes").to_string();
+    wait_info(cx, &file_size, &arke_core::format::format_size(7));
     fs.release(&sub);
     cx.run_until_parked();
     assert_eq!(
-        info_value(cx, &size).as_deref(),
+        info_value(cx, &file_size).as_deref(),
         Some(arke_core::format::format_size(7).as_str()),
         "the folder's late result doesn't land on the file"
     );

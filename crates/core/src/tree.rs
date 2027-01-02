@@ -63,9 +63,28 @@ pub fn parent(name: &str) -> Option<&str> {
 /// Name of `leaf` inside the row named `parent` (`None`: inside the folder shown).
 pub fn join(parent: Option<&str>, leaf: &str) -> Arc<str> {
     match parent {
-        Some(parent) => format!("{parent}{SEP}{leaf}").into(),
+        Some(parent) => {
+            let mut path = String::with_capacity(parent.len() + 1 + leaf.len());
+            path.push_str(parent);
+            path.push(SEP);
+            path.push_str(leaf);
+            path.into()
+        }
         None => leaf.into(),
     }
+}
+
+/// First enclosing row that matches, ignoring equal prefixes like "a" and "ab".
+pub fn ancestor(name: &str, mut matches: impl FnMut(&str) -> bool) -> Option<&str> {
+    std::iter::successors(parent(name), |n| parent(n)).find(|n| matches(n))
+}
+
+#[test]
+fn selected_ancestors_follow_component_boundaries() {
+    let nested = join(Some(&join(Some("a"), "b")), "c");
+    assert_eq!(ancestor(&nested, |n| n == "a"), Some("a"));
+    assert_eq!(ancestor(&join(Some("abc"), "b"), |n| n == "a"), None);
+    assert_eq!(ancestor("a", |_| true), None);
 }
 
 /// Whether the row named `name` lies somewhere below the row named `ancestor`.
@@ -82,9 +101,17 @@ pub fn depth_of(name: &str) -> usize {
 
 /// `child` renamed to its path relative to the folder shown, given its parent row.
 pub fn nested(parent: &Entry, child: &Entry) -> Entry {
+    let name = join(Some(&parent.name), &child.name);
+    let sort_key = if Arc::ptr_eq(&parent.name, &parent.sort_key)
+        && Arc::ptr_eq(&child.name, &child.sort_key)
+    {
+        Arc::clone(&name)
+    } else {
+        join(Some(&parent.sort_key), &child.sort_key)
+    };
     Entry {
-        name: format!("{}{SEP}{}", parent.name, child.name).into(),
-        sort_key: format!("{}{SEP}{}", parent.sort_key, child.sort_key).into(),
+        name,
+        sort_key,
         collation: std::sync::OnceLock::new(),
         // A nested row sorts by its path; only the folder shown is named from desktop.ini.
         shown: None,
@@ -99,13 +126,40 @@ pub fn flatten<'a>(top: &[Entry], expansion: impl Fn(&str) -> Expansion<'a>) -> 
         entries: Vec::with_capacity(top.len()),
         rows: Vec::with_capacity(top.len()),
     };
+    let mut size = FlatSize { total: top.len(), first: true };
     for entry in top {
-        push(&mut flat, entry.clone(), 0, &expansion);
+        push(&mut flat, &mut size, entry.clone(), 0, &expansion);
     }
     flat
 }
 
-fn push<'a>(flat: &mut Flat, entry: Entry, depth: u16, expansion: &impl Fn(&str) -> Expansion<'a>) {
+// Count only reachable expansions. Reserve the first batch exactly so opening
+// a small folder in a large listing won't double both vectors. Leave some
+// headroom for further batches to avoid reallocating for every open folder.
+struct FlatSize {
+    total: usize,
+    first: bool,
+}
+
+impl FlatSize {
+    fn include(&mut self, flat: &mut Flat, children: usize) {
+        self.total += children;
+        if self.total > flat.entries.capacity() {
+            let target = self.total + if self.first { 0 } else { self.total / 8 };
+            flat.entries.reserve_exact(target - flat.entries.len());
+            flat.rows.reserve_exact(target - flat.rows.len());
+            self.first = false;
+        }
+    }
+}
+
+fn push<'a>(
+    flat: &mut Flat,
+    size: &mut FlatSize,
+    entry: Entry,
+    depth: u16,
+    expansion: &impl Fn(&str) -> Expansion<'a>,
+) {
     let state = if entry.is_dir_like() {
         expansion(&entry.name)
     } else {
@@ -121,12 +175,15 @@ fn push<'a>(flat: &mut Flat, entry: Entry, depth: u16, expansion: &impl Fn(&str)
         flat.entries.push(entry);
         return;
     };
-    let parent = entry.clone();
+    size.include(flat, children.len());
+    let parent_ix = flat.entries.len();
     flat.entries.push(entry);
     for child in children {
+        let row = nested(&flat.entries[parent_ix], child);
         push(
             flat,
-            nested(&parent, child),
+            size,
+            row,
             depth.saturating_add(1),
             expansion,
         );
@@ -155,6 +212,25 @@ mod tests {
     use super::*;
     use crate::entry::EntryKind;
     use std::collections::HashMap;
+
+    #[test]
+    fn flat_reserves_only_visible_children_and_shares_unchanged_keys() {
+        let mut top = vec![file("foo"); 10_000];
+        top.push(dir("資料"));
+        let kids = [file("図.png"), file("Mix.TXT"), dir("closed")];
+        let flat = flatten(&top, |name| match name {
+            "資料" => Expansion::Open(&kids),
+            _ => Expansion::Collapsed,
+        });
+        assert_eq!(flat.entries.len(), top.len() + kids.len());
+        assert_eq!(flat.rows.len(), flat.entries.len());
+        assert!(flat.entries.capacity() < 11_000 && flat.rows.capacity() < 11_000);
+        let first = &flat.entries[top.len()];
+        assert!(Arc::ptr_eq(&first.name, &first.sort_key));
+        let second = &flat.entries[top.len() + 1];
+        assert_eq!(&*second.sort_key, second.name.to_lowercase());
+        assert_eq!(flat.rows.last().unwrap().depth, 1);
+    }
 
     fn dir(name: &str) -> Entry {
         Entry::new(name, EntryKind::Dir, 0, None, 0)

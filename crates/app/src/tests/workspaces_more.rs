@@ -139,6 +139,26 @@ fn sep(parts: &[&str]) -> String {
     parts.join(&arke_core::tree::SEP.to_string())
 }
 
+#[cfg(windows)]
+#[gpui::test]
+fn tree_picker_open_save_and_activation_preserve_the_selected_path(cx: &mut TestAppContext) {
+    let fs = tree_fs();
+    fs.add_file(Path::new(r"C:\t"), "a1.txt", 7);
+    let (ws, cx) = window(cx, fs, r"C:\t");
+    cx.update(|_, cx| {
+        SettingsStore::global(cx).update(cx, |s, cx| s.update(|st| st.details_tree = true, cx));
+    });
+    cx.run_until_parked();
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    view.update_in(cx, |v, window, cx| {
+        window.focus(&gpui::Focusable::focus_handle(v, cx), cx);
+    });
+    cx.simulate_keystrokes("home right");
+    wait_until(cx, &view, "child", |v| view_names(v).contains(&sep(&["alpha", "a1.txt"])));
+    cx.simulate_keystrokes("down down");
+    ws.update_in(cx, |ws, win, cx| ws.check_tree_picker(win, cx));
+}
+
 /// The folders expanded in the Details list are saved with the workspace and expanded again when
 /// it opens, the nested one once its folder is listed (#760). The last session doesn't keep them.
 #[gpui::test]

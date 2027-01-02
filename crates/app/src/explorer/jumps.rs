@@ -13,11 +13,7 @@ use std::{
 
 impl crate::settings::Settings {
     pub(crate) fn jumps_for(&self, path: Option<&Path>) -> u8 {
-        path.filter(|_| !self.marker_modes.is_empty())
-            .and_then(|p| self.marker_modes.get(&crate::folder_views::folder_key(p)))
-            .copied()
-            .unwrap_or(self.scroll_markers)
-            .min(2)
+        self.options_at(path).marker_mode(self)
     }
 }
 
@@ -120,6 +116,21 @@ pub(super) fn sections(
         .collect()
 }
 
+/// The primary marker comes first, even if earlier groups exist. Remap
+/// the bounded set of markers in a single scan without copying any entries.
+fn project_roots(points: &mut [Section], rows: &[arke_core::tree::TreeRow]) {
+    if points.is_empty() { return; }
+    let mut targets: Vec<_> = points.iter_mut().collect();
+    targets.sort_unstable_by_key(|p| p.0);
+    let mut roots = rows.iter().enumerate().filter(|(_, row)| row.depth == 0);
+    let mut next = 0;
+    for target in targets {
+        let Some((row, _)) = roots.nth(target.0 - next) else { break };
+        next = target.0 + 1;
+        target.0 = row;
+    }
+}
+
 impl Explorer {
     pub(super) fn jump_positions(
         &self,
@@ -145,12 +156,23 @@ impl Explorer {
                 && c.column == self.sort.column
                 && c.mixed == self.sort.mixed
         }) {
-            let points = sections(
-                &items,
-                self.sort,
-                mode,
-                super::groups::day_buckets(self.services.shell.as_ref()),
-            );
+            let days = super::groups::day_buckets(self.services.shell.as_ref());
+            let points = if let Some((flat, rows)) = self.tree_flat()
+                && Arc::ptr_eq(&flat, &items)
+                && let Some(model) = &self.model
+            {
+                // The order belongs to the parent. An expanded subtree can contain
+                // any combination of files and directories; it is not another group.
+                let mut root = Arc::clone(&model.entries);
+                if let Some(filter) = &self.picker_filter {
+                    root = filter.apply(root);
+                }
+                let mut points = sections(&root, self.sort, mode, days);
+                project_roots(&mut points, &rows);
+                points
+            } else {
+                sections(&items, self.sort, mode, days)
+            };
             *cache = Some(Snapshot {
                 entries: key,
                 mode,
@@ -164,6 +186,27 @@ impl Explorer {
             .flat_map(|s| s.points.iter())
             .map(|(i, primary, tip)| (at(*i), *primary, tip.clone()))
             .collect()
+    }
+}
+
+#[test]
+fn tree_jump_uses_root_counts_and_flat_positions() {
+    use arke_core::{EntryKind::{Dir, File}, tree::{flatten, Expansion}};
+    let entry = |name: &str, kind| Entry::new(name, kind, 0, None, 0);
+    let child = [entry("nested", Dir), entry("first.txt", File), entry("last.txt", File)];
+    let days = arke_core::DayBuckets { day: 0, offset: 0 };
+    for count in [15, 28] {
+        let mut root = vec![entry("a", Dir), entry("b", Dir)];
+        root.extend((0..count).map(|i| entry(&format!("file{i}"), File)));
+        let flat = flatten(&root, |n| if n == "a" { Expansion::Open(&child) } else { Expansion::Collapsed });
+        for mode in [1, 2] {
+            let mut points = sections(&root, SortSpec::by(SortColumn::Name, true, false), mode, days);
+            project_roots(&mut points, &flat.rows);
+            let (ix, _, tip) = points.iter().find(|p| p.1).unwrap();
+            assert_eq!(flat.entries[*ix].name.as_ref(), "file0");
+            assert!(tip.ends_with(&format!("({count})")));
+            assert!(points.iter().all(|p| flat.rows[p.0].depth == 0));
+        }
     }
 }
 
@@ -200,9 +243,13 @@ fn per_folder_overrides_are_exact_and_optional() {
     let mut settings = crate::settings::Settings::default();
     let path = Path::new(r"C:\images");
     settings.scroll_markers = 2;
-    settings
-        .marker_modes
-        .insert(crate::folder_views::folder_key(path), 0);
+    settings.set_folder_options(
+        crate::folder_views::folder_key(path),
+        crate::folder_options::FolderOptions {
+            markers: Some(0),
+            ..Default::default()
+        },
+    );
     assert_eq!(settings.jumps_for(Some(path)), 0);
     assert_eq!(settings.jumps_for(Some(&path.join("child"))), 2);
 }

@@ -462,6 +462,7 @@ impl Explorer {
             .read(cx)
             .settings
             .hidden_for(self.current_path());
+        self.refresh_local_options(cx);
         if let Some(before) = pending.before {
             let state = &mut self.folder_view;
             state.applied = before.applied;

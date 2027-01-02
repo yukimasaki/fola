@@ -109,7 +109,7 @@ impl PanePages {
 
 /// A page rendered for the pane's list, on its way to the UI thread.
 pub(crate) struct RenderedPage {
-    generation: u64,
+    pub(super) generation: u64,
     page: u32,
     /// Box it was rendered for
     target: (u32, u32),

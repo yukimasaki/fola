@@ -611,6 +611,8 @@ static partial class Program
         "session.json",
         "tags.jsonl",
         "folder_views.json",
+        "settings-before-folder-merge.json",
+        "views-before-folder-merge.json",
         "workspaces.json",
         "tab-history.json",
         "search_history.json",

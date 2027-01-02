@@ -53,7 +53,7 @@ plugins! {
     HIDDEN_SCOPE: "folder-hidden", "folder_hidden", &[], &[];
     HISTORY: "history-menus", "history", &["history-limit"], &[];
     PREVIEW_OPEN: "preview-open", "preview_open", &[], &[];
-    HOVER: "hover-preview", "hover", &["hover-enabled","hover-name-only","hover-list","hover-icons","hover-photos","image-rtl","archive-rtl","hover-pin-button","hover-delay","hover-folders","hover-archive-pair","hover-tabs","tab-hover-delay","folder-close-delay","folder-menu-width","folder-menu-fit","folder-menu-max-width","hover-media-width","hover-inactive","hover-order","hover-reverse","hover-placement","hover-grid","hover-sidebar"], &[];
+    HOVER: "hover-preview", "hover", &["hover-enabled","hover-name-only","hover-list","hover-icons","hover-photos","image-rtl","archive-rtl","hover-pin-button","hover-delay","hover-folders","hover-archive-pair","hover-tabs","tab-hover-delay","folder-close-delay","folder-menu-width","folder-menu-fit","folder-menu-max-width","hover-media-width","hover-inactive","hover-order","hover-grid","hover-sidebar"], &[];
     ORGANIZER: "folder-organizer", "organizer", &["organizer-confirm"], &["folder_unwrap","folder_gather","folder_leaves"];
 }
 

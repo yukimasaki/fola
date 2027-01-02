@@ -104,6 +104,7 @@ struct Row {
     icon: Icon,
     title: TitleParts,
     detail: String,
+    target: Option<crate::op_center::TransferTarget>,
     state: JobState,
     fraction: Option<f32>,
     stopping: bool,
@@ -113,7 +114,7 @@ struct Row {
     /// Redo stack id, for a finished undo that can still be redone.
     redo: Option<u64>,
     /// A failed job that can be tried again on the failed items.
-    retry: bool,
+    retry: Option<bool>,
     /// Its card asks to run items as administrator, or waits on the system's prompt (#586).
     admin: Option<crate::op_center::AdminAsk>,
     /// A job that failed on several items: the list of every one, and whether it is open.
@@ -229,6 +230,7 @@ impl Explorer {
                 icon: crate::op_center::op_icon(job.verb),
                 title: job.title_parts(),
                 detail: job.detail(),
+                target: job.transfer_target.clone().filter(|_| !crate::masking::active(cx)),
                 state: job.state.clone(),
                 fraction: job.fraction(),
                 stopping: job.progress.cancel.load(Ordering::Relaxed),
@@ -239,7 +241,7 @@ impl Explorer {
                 redo: job
                     .redo
                     .filter(|id| crate::explorer::RedoStack::has(cx, *id)),
-                retry: job.retry.is_some(),
+                retry: job.retry.as_ref().map(|(_, guard)| guard.is_some()),
                 // Approved, it runs like any job.
                 admin: job.admin_shown().cloned(),
                 failures: job.failures.clone(),
@@ -550,7 +552,7 @@ fn job_row(ix: usize, mut row: Row, cx: &mut Context<Explorer>) -> AnyElement {
         ),
         // Failed on some items: Retry those (what was done, if anything, stays undoable via
         // Ctrl+Z).
-        JobState::Failed(_) if row.retry => Some(retry_button(ix, row.id, cx)),
+        JobState::Failed(_) if row.retry.is_some() => row.retry.map(|transfer| retry_button(ix, row.id, transfer, cx)),
         // Finished and still undoable: Undo, the same as Ctrl+Z but for this operation.
         _ if row.undo.is_some() => row.undo.map(|undo| undo_button(ix, row.id, undo, cx)),
         // A finished undo that can still be redone: Redo, the same as Ctrl+Y.
@@ -565,7 +567,8 @@ fn job_row(ix: usize, mut row: Row, cx: &mut Context<Explorer>) -> AnyElement {
         ),
         _ => None,
     };
-    let tint = if failed {
+    let warning = row.state == JobState::StopUnconfirmed;
+    let tint = if failed || warning {
         theme::danger()
     } else {
         theme::text_muted()
@@ -576,7 +579,11 @@ fn job_row(ix: usize, mut row: Row, cx: &mut Context<Explorer>) -> AnyElement {
         .id(("op-center-job", usize::try_from(row.id).unwrap_or(0)))
         .debug_selector(move || format!("op-center-row-{ix}"))
         .a11y_lazy(gpui::Role::ListItem, || {
-            crate::a11y::item_label(&row.title.text(), &[&row.detail])
+            let target = row.target.as_ref().map(|target| {
+                let (kind, path) = target.parts();
+                format!("{kind}  {path}")
+            });
+            crate::a11y::item_label(&row.title.text(), &[&row.detail, target.as_deref().unwrap_or("")])
         })
         .flex_none()
         .px(theme::s_8())
@@ -606,10 +613,33 @@ fn job_row(ix: usize, mut row: Row, cx: &mut Context<Explorer>) -> AnyElement {
                 .child(
                     div()
                         .text_size(theme::fs_12())
-                        .line_clamp(3)
+                        .when(!warning, |d| d.line_clamp(3))
                         .text_color(tint)
                         .child(row.detail),
                 )
+                .when_some(row.target, |d, target| {
+                    let (kind, target) = target.parts();
+                    let tip = format!("{kind}\n{target}");
+                    // Keep the end of the actual name, including a collision
+                    // suffix such as " (2)". Only elide at the leading edge.
+                    let label = target.to_owned();
+                    d.child(
+                        div()
+                            .id(("op-network-target", job))
+                            .debug_selector(move || format!("op-network-target-{ix}"))
+                            .text_size(theme::fs_12())
+                            .text_color(tint)
+                            .min_w_0()
+                            .overflow_hidden()
+                            .flex()
+                            .gap(theme::s_4())
+                            .tooltip_below(tip)
+                            // Keep "planned" visible even if the path is long.
+                            .child(div().flex_none().child(kind))
+                            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap()
+                                .text_ellipsis_start().child(label)),
+                    )
+                })
                 .when_some(failures, |d, list| {
                     d.child(failures_toggle(ix, job, &list, cx))
                         .when(list.open, |d| d.child(failures_list(job, &list)))
@@ -815,19 +845,18 @@ fn pause_job_button(ix: usize, row: &Row, paused: bool, cx: &mut Context<Explore
 }
 
 /// "Retry" on a failed row: runs the operation again on the items that failed.
-fn retry_button(ix: usize, row: u64, cx: &mut Context<Explorer>) -> AnyElement {
+fn retry_button(ix: usize, row: u64, transfer: bool, cx: &mut Context<Explorer>) -> AnyElement {
+    let label = if transfer { t!("toast.retry_transfer") } else { t!("toast.retry") };
     text_button(
         ("op-center-retry", usize::try_from(row).unwrap_or(0)),
-        t!("toast.retry").into_owned(),
+        label.to_string(),
         true,
         cx.listener(move |this, _: &ClickEvent, _, cx| {
-            if let Some(op) = OpCenter::take_retry(cx, row) {
-                this.retry_op(op, cx);
-            }
+            this.retry_job(row, cx);
         }),
     )
     .debug_selector(move || format!("op-center-action-{ix}"))
-    .a11y_button(t!("toast.retry"))
+    .a11y_button(label)
     .into_any_element()
 }
 

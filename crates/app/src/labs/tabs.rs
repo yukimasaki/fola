@@ -37,7 +37,7 @@ pub(crate) enum Accent {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Tone {
-    pub active: u8,
+    pub active: u16,
     pub inactive: u8,
     pub lift: u8,
     pub shadow: u8,
@@ -57,8 +57,14 @@ impl Default for Tone {
 }
 
 impl Tone {
+    pub(crate) const MAX_ACTIVE: u16 = 400;
+
+    fn active_fraction(&self) -> f32 {
+        f32::from(self.active) / 100.
+    }
+
     fn valid(&self) -> bool {
-        self.active <= 100
+        self.active <= Self::MAX_ACTIVE
             && self.inactive <= 100
             && self.lift <= 30
             && self.shadow <= 60
@@ -117,7 +123,8 @@ impl Default for Design {
 }
 
 impl Design {
-    // Shape presets change the silhouette only. Never reset colors, sizing or row order.
+    // Build legacy presets for compatibility tests without a shape editor.
+    #[cfg(test)]
     pub(crate) fn shape(&mut self, shape: Shape) {
         self.shape = shape;
         (self.top, self.bottom, self.edges, self.labs_tone.shadow) = match shape {
@@ -167,17 +174,43 @@ impl Design {
 #[serde(default)]
 pub(crate) struct ThemeState {
     pub enabled: bool,
+    pub window: WindowTint,
     pub draft: Design,
     pub slots: [Option<Design>; 3],
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 struct Book {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pin_limit: Option<u8>,
     light: ThemeState,
     dark: ThemeState,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct WindowTint {
+    pub enabled: bool,
+    pub opacity: Option<u8>,
+    pub inactive: Option<arke_core::tags::TagColor>,
+    pub percent: u8,
+}
+
+impl Default for WindowTint {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            opacity: None,
+            inactive: None,
+            percent: crate::plugins::title::INACTIVE_PERCENT,
+        }
+    }
+}
+
 impl Book {
+    fn pin_limit(&self) -> u8 {
+        self.pin_limit.unwrap_or(4).clamp(2, 8)
+    }
     fn mode(&mut self, dark: bool) -> &mut ThemeState {
         if dark {
             &mut self.dark
@@ -245,6 +278,26 @@ pub(super) fn init(cx: &mut App) {
     })
     .detach();
 }
+pub(crate) fn pin_limit(cx: &App) -> u8 {
+    cx.try_global::<Lab>().map_or(4, |lab| lab.book.pin_limit())
+}
+
+pub(crate) fn set_pin_limit(value: u8, cx: &mut App) {
+    cx.default_global::<Lab>().book.pin_limit = Some(value.clamp(2, 8));
+    flush(cx);
+}
+
+#[test]
+fn preview_pin_limits() {
+    let mut book: Book = serde_json::from_str("{}").unwrap();
+    assert_eq!(book.pin_limit(), 4);
+    for n in 0..=9 {
+        book.pin_limit = Some(n);
+        let saved = serde_json::to_value(&book).unwrap();
+        assert_eq!(serde_json::from_value::<Book>(saved).unwrap().pin_limit(), n.clamp(2, 8));
+    }
+}
+
 pub(crate) fn current(cx: &App) -> ThemeState {
     cx.try_global::<Lab>()
         .map_or_else(ThemeState::default, |s| {
@@ -282,7 +335,8 @@ pub(crate) fn change(cx: &mut App, edit: impl FnOnce(&mut ThemeState)) {
     if *state == before {
         return;
     }
-    let immediate = state.enabled != before.enabled || state.slots != before.slots;
+    let immediate = state.enabled != before.enabled || state.slots != before.slots
+        || state.window.enabled != before.window.enabled || state.window.inactive != before.window.inactive;
     lab.pending = None;
     if immediate {
         flush(cx);
@@ -316,6 +370,33 @@ impl Design {
         layer
     }
 
+    pub(crate) fn fill(&self, active: bool) -> gpui::Rgba {
+        let tone = self.tone();
+        let mut fill = theme::here_fill();
+        if active && tone.lift != 0 {
+            let a = fill.a;
+            fill = theme::blend(fill, theme::glass_highlight(), f32::from(tone.lift) / 100.);
+            fill.a = a;
+        }
+        fill.a = if active {
+            crate::plugins::tab_style::active_alpha(fill.a, tone.active)
+        } else if self.use_glass {
+            0.
+        } else {
+            fill.a * (0.65 * (f32::from(tone.inactive) / 100.))
+        };
+        fill
+    }
+
+    fn accent_ink(&self, surface: Option<gpui::Rgba>) -> Option<gpui::Rgba> {
+        match self.accent {
+            Accent::Bottom => Some(crate::plugins::tab_style::underline(surface)),
+            Accent::Top if self.use_glass => Some(crate::plugins::glass::blue()),
+            Accent::Top => Some(theme::signal()),
+            Accent::None => None,
+        }
+    }
+
     // Paint under badges, labels, the group underline and the tab's individual color.
     pub(crate) fn layer(
         self,
@@ -323,23 +404,12 @@ impl Design {
         horizontal: bool,
         grouped: bool,
         colored: bool,
+        fill: gpui::Rgba,
+        line_surface: Option<gpui::Rgba>,
     ) -> gpui::Div {
         use gpui::{div, point, prelude::*, px};
         let percent = |n| f32::from(n) / 100.;
         let tone = self.tone();
-        let mut fill = theme::here_fill();
-        if active && tone.lift != 0 {
-            let a = fill.a;
-            fill = theme::blend(fill, theme::glass_highlight(), percent(tone.lift));
-            fill.a = a;
-        }
-        fill.a *= if active {
-            0.9 * percent(tone.active)
-        } else if self.use_glass {
-            0.
-        } else {
-            0.65 * percent(tone.inactive)
-        };
         let mut border = if active {
             theme::signal()
         } else {
@@ -376,11 +446,13 @@ impl Design {
             }]);
         }
         let mut layer = div().absolute().inset_0();
-        if self.use_glass {
+        // The active gradient has already faded out at 100%. At maximum
+        // strength the fill can be opaque, so avoid dividing by zero here.
+        if self.use_glass && (!active || tone.active < 100) {
             use crate::plugins::glass;
             // Match the usual tab gradient, compensating for the active fill drawn over it.
             let weight = if active {
-                (1. - percent(tone.active)) / (1. - fill.a)
+                (1. - tone.active_fraction()) / (1. - fill.a)
             } else {
                 percent(tone.inactive)
             };
@@ -396,12 +468,7 @@ impl Design {
             }
         }
         layer = layer.child(base);
-        if active && self.accent != Accent::None {
-            let ink = if self.use_glass {
-                crate::plugins::glass::blue()
-            } else {
-                theme::signal()
-            };
+        if active && let Some(ink) = self.accent_ink(line_surface) {
             let line = div().absolute().rounded(theme::R_FULL).bg(ink);
             let thick = Self::px(self.thickness);
             let line = if !horizontal && self.accent == Accent::Top {
@@ -425,6 +492,22 @@ impl Design {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tab_lab_bottom_uses_the_accent_in_both_palettes() {
+        for use_glass in [false, true] {
+            let mut design = Design { use_glass, accent: Accent::Bottom, ..Design::default() };
+            let accent = theme::signal();
+            assert_eq!(design.accent_ink(None), Some(accent));
+            let surface = Some(accent);
+            assert_eq!(design.accent_ink(surface), Some(theme::title_tab_underline(accent, surface)));
+            design.accent = Accent::Top;
+            let top = if use_glass { crate::plugins::glass::blue() } else { accent };
+            assert_eq!(design.accent_ink(surface), Some(top));
+            design.accent = Accent::None;
+            assert_eq!(design.accent_ink(surface), None);
+        }
+    }
 
     #[test]
     fn tab_lab_legacy_palette_round_trip() {
@@ -464,6 +547,27 @@ mod tests {
     }
 
     #[test]
+    fn tab_lab_higher_strength_preserves_previous_fill_and_stays_bounded() {
+        for base in [0.1_f32, 0.5, 0.8, 1.] {
+            let mut prev = 0.;
+            for active in 0..=Tone::MAX_ACTIVE {
+                let alpha = crate::plugins::tab_style::active_alpha(base, active);
+                if active <= 100 {
+                    assert_eq!(alpha, base * (0.9 * (f32::from(active) / 100.)));
+                } else if active <= 200 {
+                    let normal = base * 0.9;
+                    let extra = f32::from(active - 100) / 100.;
+                    assert_eq!(alpha, normal + extra * normal.min(1. - normal));
+                }
+                assert!((0.0..=1.0).contains(&alpha));
+                assert!(active == 0 || alpha > prev || (prev == 1. && alpha == prev));
+                prev = alpha;
+            }
+            assert!((prev - (base * 3.6).min(1.)).abs() < f32::EPSILON);
+        }
+    }
+
+    #[test]
     fn tab_lab_save_is_profile_local_and_checks_bounds() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("tab-design.json");
@@ -483,6 +587,19 @@ mod tests {
         book.write(&path).unwrap();
         assert_eq!(Book::load(&path).unwrap(), book);
         assert_eq!(book.dark.slots, [None; 3]);
+        book.dark.draft.labs_tone.active = Tone::MAX_ACTIVE;
+        book.dark.draft.glass_tone.active = 300;
+        book.dark.slots[0] = Some(book.dark.draft);
+        book.write(&path).unwrap();
+        assert_eq!(Book::load(&path).unwrap(), book);
+        book.dark.draft.labs_tone.active = Tone::MAX_ACTIVE + 1;
+        book.write(&path).unwrap();
+        assert!(Book::load(&path).is_err());
+        book.dark.draft.labs_tone.active = 200;
+        book.dark.slots[0].as_mut().unwrap().glass_tone.active = 401;
+        book.write(&path).unwrap();
+        assert!(Book::load(&path).is_err());
+        book.dark.slots[0] = None;
         book.light.draft.height = 0;
         book.write(&path).unwrap();
         assert!(Book::load(&path).is_err());

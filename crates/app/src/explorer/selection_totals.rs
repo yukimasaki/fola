@@ -69,6 +69,8 @@ struct Counted {
     bytes: u64,
     /// The selected folders: their sizes come from elsewhere, later.
     dirs: Vec<Arc<str>>,
+    // File bytes already counted beneath each enclosing row, only for nested files.
+    covered: std::collections::HashMap<Arc<str>, u64>,
     modified: Option<(SystemTime, SystemTime)>,
     created: Option<SystemTime>,
 }
@@ -79,6 +81,7 @@ impl Counted {
             files: 0,
             bytes: 0,
             dirs: Vec::new(),
+            covered: Default::default(),
             modified: None,
             created: None,
         };
@@ -88,6 +91,17 @@ impl Counted {
             } else {
                 counted.files += 1;
                 counted.bytes += entry.size;
+                if !counted.dirs.is_empty() {
+                    let mut parent = arke_core::tree::parent(&entry.name);
+                    while let Some(name) = parent {
+                        if let Some(bytes) = counted.covered.get_mut(name) {
+                            *bytes += entry.size;
+                        } else {
+                            counted.covered.insert(Arc::from(name), entry.size);
+                        }
+                        parent = arke_core::tree::parent(name);
+                    }
+                }
             }
             if let Some(time) = entry.modified {
                 counted.modified = Some(match counted.modified {
@@ -319,11 +333,18 @@ impl Explorer {
             .model
             .as_ref()
             .is_some_and(|m| !self.folder_sizes.of(&m.path));
+        let mut included = std::collections::HashSet::new();
         for name in &counted.dirs {
+            if arke_core::tree::ancestor(name, |n| included.contains(n)).is_some() {
+                continue;
+            }
             // Folders count once their size is known.
             match self.folder_size(name) {
                 FolderSize::Known { bytes, .. } => {
-                    size += bytes;
+                    size += bytes.saturating_sub(counted.covered.get(name).copied().unwrap_or(0));
+                    if self.tree_expanding() {
+                        included.insert(name.as_ref());
+                    }
                     any_size = true;
                     continue;
                 }
@@ -380,6 +401,20 @@ mod tests {
     use arke_core::EntryKind;
 
     use super::*;
+
+    #[test]
+    fn selected_child_bytes_are_covered_by_every_ancestor() {
+        let child = arke_core::tree::join(Some("dir"), "sub");
+        let file = arke_core::tree::join(Some(&child), "item");
+        let entries = [
+            Entry::new("dir", EntryKind::Dir, 0, None, 0),
+            Entry::new(file, EntryKind::File, 18, None, 0),
+        ];
+        let count = Counted::of(entries.iter());
+        assert_eq!((count.files, count.dirs.len(), count.bytes), (1, 1, 18));
+        assert_eq!(count.covered["dir"], 18);
+        assert_eq!(count.covered[child.as_ref()], 18);
+    }
 
     #[test]
     fn a_label_made_per_extension_counts_like_one_made_per_item() {

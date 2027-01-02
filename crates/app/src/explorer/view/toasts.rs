@@ -437,8 +437,9 @@ impl Explorer {
         if let Some(error) = &self.error {
             let action: Option<(_, Listener)> = self.error_action.as_ref().map(|a| {
                 let label = match a {
-                    ErrorAction::Retry(_)
-                    | ErrorAction::RetryOp(_)
+                    ErrorAction::Retry(_) => t!("toast.reload_folder"),
+                    ErrorAction::RetryTransfer(_) => t!("toast.retry_transfer"),
+                    ErrorAction::RetryOp(_)
                     | ErrorAction::BrokenDrive(_)
                     | ErrorAction::UnlistedDisc(_) => t!("toast.retry"),
                     ErrorAction::Login(_) => t!("toast.login"),

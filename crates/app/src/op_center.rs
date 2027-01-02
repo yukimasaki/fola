@@ -100,8 +100,24 @@ const ETA_MIN_ELAPSED: Duration = Duration::from_secs(3);
 pub(crate) enum JobState {
     Running,
     Done { took: Duration },
+    StopUnconfirmed,
     Cancelled,
     Failed(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum TransferTarget {
+    Planned(Arc<str>),
+    Actual(Arc<str>),
+}
+
+impl TransferTarget {
+    pub(crate) fn parts(&self) -> (String, &str) {
+        match self {
+            Self::Planned(path) => (t!("ops.planned_target").into_owned(), path),
+            Self::Actual(path) => (t!("ops.actual_target").into_owned(), path),
+        }
+    }
 }
 
 pub(crate) struct Job {
@@ -118,12 +134,14 @@ pub(crate) struct Job {
     /// For a finished undo: redo stack id, for its "Redo" button (see `explorer_ops::RedoStack`).
     pub(crate) redo: Option<u64>,
     /// For a failed job: the operation that tries the failed items again ("Retry").
-    pub(crate) retry: Option<crate::shell::FileOp>,
+    pub(crate) retry: Option<(crate::shell::FileOp, Option<crate::explorer::ops::RetrySource>)>,
     pub(crate) route: Option<Arc<std::sync::OnceLock<crate::tab_transfer::Route>>>,
     /// Stopped on items only an administrator may change: its card asks to run them so (#586).
     pub(crate) admin: Option<AdminAsk>,
     /// For a job that failed on several items: every one of them, behind the summary (#575).
     pub(crate) failures: Option<crate::shell::FailureList>,
+    /// Display only. Never use a planned name for retry, deletion or a filesystem probe.
+    pub(crate) transfer_target: Option<TransferTarget>,
     /// What the user chose about the names taken in its destination, with each conflict as it
     /// was: run again as administrator, it settles the same conflicts the same way instead of
     /// asking again (#586).
@@ -546,6 +564,10 @@ impl Job {
                 }
             }
             JobState::Running => return self.pace(tn!("ops.state_running", items).into_owned()),
+            JobState::StopUnconfirmed => t!("ops.stop_unconfirmed").into_owned(),
+            JobState::Done { .. } if self.stopping_since.is_some() => t!("ops.transfer_done").into_owned(),
+            JobState::Cancelled if self.stopping_since.is_some() => t!("ops.transfer_cancelled").into_owned(),
+            JobState::Failed(why) if self.stopping_since.is_some() => t!("ops.transfer_failed", error = why).into_owned(),
             JobState::Done { took } => {
                 tn!("ops.state_done", items, time = duration_text(*took)).into_owned()
             }
@@ -765,6 +787,7 @@ impl OpCenter {
             retry: None,
             admin: None,
             failures: None,
+            transfer_target: None,
             answers: Vec::new(),
             was_queued: false,
             pace_from: Instant::now(),
@@ -873,9 +896,12 @@ impl OpCenter {
         // Tests have no window on the desktop to be in front.
         let in_front = cfg!(test) || crate::platform::sys::owns_foreground();
         let away = cx.active_window().is_none() || !in_front;
-        cx.update_global::<Self, _>(|center, _| {
+        cx.update_global::<Self, _>(|center, cx| {
             for (title, text) in std::mem::take(&mut center.ended) {
                 if away {
+                    // A tray notification bypasses GPUI's display-label filter.
+                    let title = crate::masking::title(title, cx);
+                    let text = crate::masking::title(text, cx);
                     crate::platform::tray::notify(&title, &text);
                     #[cfg(test)]
                     center.notified.push((title, text));
@@ -898,6 +924,17 @@ impl OpCenter {
         id: u64,
         verb: &'static str,
         result: &Result<OpOutcome, E>,
+    ) {
+        Self::finish_with_op(cx, id, verb, result, None, None);
+    }
+
+    pub(crate) fn finish_with_op<E: std::fmt::Display>(
+        cx: &mut App,
+        id: u64,
+        verb: &'static str,
+        result: &Result<OpOutcome, E>,
+        op: Option<&crate::shell::FileOp>,
+        undo: Option<&crate::shell::Undo>,
     ) {
         if !cx.has_global::<Self>() {
             return;
@@ -924,15 +961,14 @@ impl OpCenter {
             // What the operation did, from the platform layer: one line, for the copies, moves and
             // deletes that leave one (`arke_platform::op_summary`).
             let summary = job.progress.log.take_line();
-            // Let go while stuck (`tick`): it stays cancelled, as its card has said since.
-            if !job.running() && job.stopping_since.is_some() {
-                log::info!(
-                    "op {id} ({verb}): let go before, came back at last: {outcome}{after_cancel}"
-                );
-                if let Some(summary) = summary {
-                    log::info!("op {id} ({verb}): {summary}");
-                }
+            // Only the original worker, identified by this job id, can settle
+            // a timed-out transfer. Never turn a second delivery into another result.
+            let late = job.state == JobState::StopUnconfirmed;
+            if !late && !job.running() && job.stopping_since.is_some() {
                 return;
+            }
+            if !late {
+                job.stopping_since = None;
             }
             log::info!(
                 "op {id} ({verb}): {outcome} in {:?}{after_cancel}",
@@ -942,6 +978,10 @@ impl OpCenter {
                 log::info!("op {id} ({verb}): {summary}");
             }
             job.verb = verb;
+            let planned = job.transfer_target.take();
+            job.transfer_target = op.and_then(|op| {
+                crate::explorer::ops::history_target(op, undo, matches!(result, Ok(OpOutcome::Done)), late)
+            }).or_else(|| if late { planned } else { None });
             // Run as administrator: the card is answered, whatever came of it.
             if !job.asks_admin() {
                 job.admin = None;
@@ -1007,13 +1047,13 @@ impl OpCenter {
     }
 
     /// The failed job can be retried with this operation.
-    pub(crate) fn set_retry(cx: &mut App, id: u64, op: crate::shell::FileOp) {
+    pub(crate) fn set_retry(cx: &mut App, id: u64, op: crate::shell::FileOp, source: Option<crate::explorer::ops::RetrySource>) {
         if !cx.has_global::<Self>() {
             return;
         }
         cx.update_global::<Self, _>(|center, _| {
             if let Some(job) = center.jobs.iter_mut().find(|job| job.id == id) {
-                job.retry = Some(op);
+                job.retry = Some((op, source));
             }
         });
     }
@@ -1218,7 +1258,7 @@ impl OpCenter {
     }
 
     /// Takes the job's retry operation (once: the retry runs as a new job).
-    pub(crate) fn take_retry(cx: &mut App, id: u64) -> Option<crate::shell::FileOp> {
+    pub(crate) fn take_retry(cx: &mut App, id: u64) -> Option<(crate::shell::FileOp, Option<crate::explorer::ops::RetrySource>)> {
         if !cx.has_global::<Self>() {
             return None;
         }
@@ -1286,7 +1326,10 @@ impl OpCenter {
         for job in self.jobs.iter_mut().filter(|job| job.running()) {
             // The progress writer and its tab are both gone (tab closed), so nobody will report a
             // result: treat it as finished.
-            if Arc::strong_count(&job.progress) == 1 {
+            let transfer = matches!(job.verb, "op.copy" | "op.move" | "op.paste")
+                || job.route.as_ref().is_some_and(|slot| slot.get().is_some());
+            let cancelling_transfer = transfer && job.progress.cancel.load(Ordering::Relaxed);
+            if Arc::strong_count(&job.progress) == 1 && !cancelling_transfer {
                 job.progress.finish_work();
                 job.state = JobState::Done {
                     took: job.started.elapsed(),
@@ -1295,14 +1338,13 @@ impl OpCenter {
                 self.ended.extend(job.notice());
                 continue;
             }
-            // Cancelled, and not stopped a while later: it is stuck in Windows (a drive that
-            // doesn't answer), which may never return. The card says it is cancelled and the
-            // jobs behind it on its drives go on; its thread stays until Windows lets go.
+            // Release the queue as before. The shell worker can still report
+            // completion, cancellation or failure after the UI stops polling.
             if job.progress.cancel.load(Ordering::Relaxed) {
                 let id = job.id;
                 let since = *job.stopping_since.get_or_insert_with(|| {
                     log::info!("op {id}: cancel asked");
-                    now
+                    job.progress.cancelled_at().unwrap_or(now)
                 });
                 if now.duration_since(since) >= LET_GO_AFTER {
                     log::warn!(
@@ -1311,7 +1353,15 @@ impl OpCenter {
                         now.duration_since(since)
                     );
                     crate::op_queue::let_go(&job.progress);
-                    job.state = JobState::Cancelled;
+                    if transfer {
+                        job.state = JobState::StopUnconfirmed;
+                        job.transfer_target = job.route.as_ref().and_then(|slot| slot.get())
+                            .map(|route| TransferTarget::Planned(route.planned.clone()));
+                        self.unseen = Some(true);
+                        self.ended.push((job.title_parts().text(), job.detail()));
+                    } else {
+                        job.state = JobState::Cancelled;
+                    }
                     continue;
                 }
             }
@@ -1388,6 +1438,15 @@ impl OpCenter {
             } else {
                 true
             }
+        });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn simulate_stop_wait(cx: &mut App, id: u64, elapsed: Duration) {
+        cx.update_global::<Self, _>(|center, _| {
+            let job = center.jobs.iter_mut().find(|j| j.id == id).unwrap();
+            job.stopping_since = Instant::now().checked_sub(elapsed);
+            center.tick();
         });
     }
 
@@ -1543,6 +1602,7 @@ mod tests {
             retry: None,
             admin: None,
             failures: None,
+            transfer_target: None,
             answers: Vec::new(),
             was_queued: false,
             pace_from: Instant::now(),
@@ -1582,6 +1642,7 @@ mod tests {
             retry: None,
             admin: None,
             failures: None,
+            transfer_target: None,
             answers: Vec::new(),
             was_queued: false,
             pace_from: Instant::now(),
@@ -1624,6 +1685,7 @@ mod tests {
             retry: None,
             admin: None,
             failures: None,
+            transfer_target: None,
             answers: Vec::new(),
             was_queued: false,
             pace_from: Instant::now(),
@@ -1656,6 +1718,7 @@ mod tests {
             retry: None,
             admin: None,
             failures: None,
+            transfer_target: None,
             answers: Vec::new(),
             was_queued: false,
             pace_from: now.checked_sub(Duration::from_secs(20)).unwrap(),
@@ -1763,6 +1826,7 @@ mod tests {
             retry: None,
             admin: None,
             failures: None,
+            transfer_target: None,
             answers: Vec::new(),
             was_queued: false,
             pace_from: Instant::now(),
@@ -1782,7 +1846,7 @@ mod tests {
     }
 
     /// A cancelled job that doesn't stop (stuck in Windows) is let go after a few seconds: its card
-    /// says cancelled and it no longer counts as running (a quit waits no more); one that stops in
+    /// reports uncertainty and no longer counts as running (quit waits no more); one that stops in
     /// time isn't.
     #[test]
     fn a_cancelled_job_stuck_in_windows_is_let_go() {
@@ -1801,6 +1865,7 @@ mod tests {
             retry: None,
             admin: None,
             failures: None,
+            transfer_target: None,
             answers: Vec::new(),
             was_queued: false,
             pace_from: Instant::now(),
@@ -1816,7 +1881,8 @@ mod tests {
         assert!(center.jobs[0].stopping_since.is_some());
         center.jobs[0].stopping_since = Instant::now().checked_sub(LET_GO_AFTER);
         assert!(!center.tick(), "nothing runs once it is let go");
-        assert_eq!(center.jobs[0].state, JobState::Cancelled);
+        assert_eq!(center.jobs[0].state, JobState::StopUnconfirmed);
+        assert_eq!(center.unseen, Some(true));
     }
 
     /// Time spent waiting in the queue doesn't count toward the job's duration or speed.
@@ -1839,6 +1905,7 @@ mod tests {
             retry: None,
             admin: None,
             failures: None,
+            transfer_target: None,
             answers: Vec::new(),
             was_queued: false,
             pace_from: Instant::now(),
@@ -1881,6 +1948,7 @@ mod tests {
             retry: None,
             admin: None,
             failures: None,
+            transfer_target: None,
             answers: Vec::new(),
             was_queued: false,
             pace_from: long_ago,
@@ -1935,6 +2003,7 @@ mod tests {
             retry: None,
             admin: None,
             failures: None,
+            transfer_target: None,
             answers: Vec::new(),
             was_queued: false,
             pace_from: start.checked_sub(Duration::from_secs(60)).unwrap(),
@@ -2012,6 +2081,7 @@ mod tests {
             retry: None,
             admin: None,
             failures: None,
+            transfer_target: None,
             answers: Vec::new(),
             was_queued: false,
             pace_from: long_ago,
@@ -2093,6 +2163,7 @@ mod tests {
             retry: None,
             admin: None,
             failures: None,
+            transfer_target: None,
             answers: Vec::new(),
             was_queued: false,
             pace_from: Instant::now(),
@@ -2129,6 +2200,7 @@ mod tests {
             retry: None,
             admin: None,
             failures: None,
+            transfer_target: None,
             answers: Vec::new(),
             was_queued: false,
             pace_from: Instant::now(),
@@ -2175,6 +2247,7 @@ mod tests {
                 retry: None,
                 admin: None,
                 failures: None,
+                transfer_target: None,
                 answers: Vec::new(),
                 was_queued: false,
                 pace_from: Instant::now(),

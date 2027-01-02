@@ -299,6 +299,14 @@ pub fn over_max_path(path: &Path) -> bool {
         .is_some()
 }
 
+/// Looks like an 8.3 short name (`REPORT~1.DOC`), which can be another long name's second name
+/// on the drive.
+pub(crate) fn short_name_like(name: &str) -> bool {
+    name.as_bytes()
+        .windows(2)
+        .any(|pair| pair[0] == b'~' && pair[1].is_ascii_digit())
+}
+
 /// UNC path (network share).
 pub fn is_unc(path: &Path) -> bool {
     matches!(
@@ -482,7 +490,11 @@ pub fn child_key(folder: &str, name: &str) -> String {
 fn local_key(text: &str) -> String {
     // Lowercase before taking the prefix off, so `\\?\unc\` (in keys saved by older versions, and
     // accepted by Windows) goes too.
-    let lower = text.replace('/', "\\").to_lowercase();
+    let lower = if text.contains('/') {
+        text.replace('/', "\\").to_lowercase()
+    } else {
+        text.to_lowercase()
+    };
     let mut key = if let Some(rest) = lower.strip_prefix(r"\\?\unc\") {
         format!(r"\\{rest}")
     } else if let Some(rest) = lower.strip_prefix(r"\\?\") {

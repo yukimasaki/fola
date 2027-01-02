@@ -222,6 +222,8 @@ impl IconButton {
         } else {
             icon_color.unwrap_or_else(theme::text_muted)
         };
+        let color = if enabled { theme::title_icon(color) } else { color };
+        let lit = if danger { lit } else { theme::title_icon(lit) };
         let mut el = div()
             .id(id)
             .debug_selector(move || selector)

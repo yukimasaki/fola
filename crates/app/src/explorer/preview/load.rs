@@ -1254,7 +1254,7 @@ impl PreviewPane {
                     }
                     photo.map_or_else(
                         || windows_picture(fs.as_ref(), shell.as_ref(), &file, &target),
-                        photo_data,
+                        super::fast_picture::HoverPhoto::into_preview,
                     )
                 } else {
                     load(
@@ -1377,6 +1377,10 @@ impl PreviewPane {
     /// Replace the preview and drop the old image from the GPU atlas so memory doesn't grow while
     /// browsing images.
     pub(super) fn set_preview(&mut self, preview: Option<Preview>, cx: &mut Context<Self>) {
+        self.reset_turn(cx);
+        if self.previewer.pane_movie.as_ref() != preview.as_ref().map(|p| &p.path) {
+            self.previewer.pane_movie = None;
+        }
         if self.preview.as_ref().map(|p| &p.path) != preview.as_ref().map(|p| &p.path) {
             self.order_menu = None;
         }

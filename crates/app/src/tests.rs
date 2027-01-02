@@ -2854,7 +2854,7 @@ fn setup<'a>(
 
 fn setup_with_shell<'a>(
     cx: &'a mut TestAppContext,
-    fs: Arc<FakeFs>,
+    fs: Arc<dyn arke_core::Fs>,
     shell: Arc<dyn crate::shell::Shell>,
     start: &str,
 ) -> (Entity<Explorer>, &'a mut VisualTestContext) {

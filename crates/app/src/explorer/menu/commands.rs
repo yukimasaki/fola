@@ -14,15 +14,44 @@ use arke_core::site::{Site, off_disk, site_of};
 use gpui::{Context, Window};
 use rust_i18n::t;
 
-use super::archive::is_archive;
 use super::{MenuCommand, open_with_list};
 use crate::explorer::ops::{
     CutFiles, DeleteFiles, DeletePermanently, NewFolder, PasteFiles, PasteShortcut, RenameFile,
 };
 use crate::explorer::preview::PreviewPane;
 use crate::explorer::{AppEvent, Explorer, ExplorerEvent, Refresh, ViewDetails, spawn_thread};
-use crate::settings::SettingsStore;
+use crate::settings::{CopyPathStyle, SettingsStore};
 use crate::shell::{PIN_TO_START_VERB, SHARE_VERB, Shell, ShellError};
+
+fn paths_text(style: CopyPathStyle, targets: &[(PathBuf, bool)], folder: Option<&Path>) -> String {
+    let mut text = String::with_capacity(
+        targets.iter().map(|(p, _)| p.as_os_str().len() + 4).sum(),
+    );
+    if targets.is_empty() {
+        if let Some(p) = folder {
+            style.append_to(&mut text, &shown(p).to_string_lossy());
+        }
+    } else {
+        for (i, (p, _)) in targets.iter().enumerate() {
+            if i != 0 {
+                text.push_str("\r\n");
+            }
+            style.append_to(&mut text, &shown(p).to_string_lossy());
+        }
+    }
+    text
+}
+
+#[test]
+fn copying_paths_preserves_styles_separators_and_current_folder() {
+    use CopyPathStyle::{Plain, Quoted, Slash};
+    let paths = [(PathBuf::from(r"\\host\資料\a b.txt"), false), (PathBuf::from(r"D:\"), true)];
+    assert_eq!(paths_text(Quoted, &paths, None), "\"\\\\host\\資料\\a b.txt\"\r\n\"D:\\\"");
+    assert_eq!(paths_text(Plain, &paths, None), "\\\\host\\資料\\a b.txt\r\nD:\\");
+    assert_eq!(paths_text(Slash, &paths, None), "//host/資料/a b.txt\r\nD:/");
+    assert_eq!(paths_text(Slash, &[], Some(&paths[0].0)), "//host/資料/a b.txt");
+    assert_eq!(paths_text(Quoted, &[], None), "");
+}
 
 impl Explorer {
     #[expect(
@@ -102,7 +131,21 @@ impl Explorer {
                 .is_some_and(|verb| verb.eq_ignore_ascii_case(known))
         };
         let (shares, starts) = (is_verb(SHARE_VERB), is_verb(PIN_TO_START_VERB));
-        let targets = menu.targets;
+        let targets = if menu.preview_items
+            && matches!(
+                command,
+                C::Cut
+                    | C::Copy
+                    | C::Delete
+                    | C::DeleteForever
+                    | C::MoveToNewFolder
+                    | C::CopyToPeer
+                    | C::MoveToPeer
+            ) {
+            crate::explorer::ops::operation_roots(menu.targets, |_| false)
+        } else {
+            menu.targets
+        };
         let pending_drop = self.pending_drop.take();
         match command {
             C::DropMove | C::DropCopy => {
@@ -162,12 +205,7 @@ impl Explorer {
             }
             C::ExtractAll => self.extract_all(cx),
             C::ExtractToFolder | C::ExtractHere => {
-                // Several selected: each in turn, in the order of the selection (#407).
-                for (path, dir) in &targets {
-                    if !dir && is_archive(path) {
-                        self.extract_archive(path.clone(), command == C::ExtractHere, None, cx);
-                    }
-                }
+                self.extract_selection(&targets, command == C::ExtractHere, menu.preview_items, cx);
             }
             C::ExtractToPeer => self.extract_to_peer(&targets, cx),
             C::CompressToPeer => self.compress_to_peer(&targets, cx),
@@ -523,16 +561,7 @@ impl Explorer {
     pub(crate) fn copy_paths(&self, targets: &[(PathBuf, bool)], cx: &gpui::App) {
         let style =
             SettingsStore::try_global(cx).map_or_default(|s| s.read(cx).settings.copy_path_style);
-        let text = if targets.is_empty() {
-            self.current_path()
-                .map_or_default(|p| style.format(&shown_text(p)))
-        } else {
-            targets
-                .iter()
-                .map(|(p, _)| style.format(&shown_text(p)))
-                .collect::<Vec<_>>()
-                .join("\r\n")
-        };
+        let text = paths_text(style, targets, self.current_path());
         let count = targets.len().max(1);
         let shell = Arc::clone(&self.services.shell);
         let tx = self.events_tx.clone();

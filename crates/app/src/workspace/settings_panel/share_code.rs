@@ -31,6 +31,7 @@ enum Note {
     Copied,
     Invalid,
     CannotGenerate,
+    Blocked,
     Unchanged(Scope),
     Review { plan: Plan, names: String },
     Applied(Plan),
@@ -134,6 +135,11 @@ impl SettingsPanel {
                 return;
             }
         };
+        if !undo && SettingsStore::global(cx).read(cx).import_blocked() {
+            self.share_code.note = Some(Note::Blocked);
+            cx.notify();
+            return;
+        }
         let mut ok = false;
         rows::set(cx, |st| ok = plan.apply(st, undo).is_ok());
         self.share_code.note = Some(if !ok {
@@ -192,6 +198,7 @@ fn note_line(note: &Note, cx: &mut Context<SettingsPanel>) -> AnyElement {
     let text = match note {
         Note::Copied => t!("sharecode.copied"),
         Note::Invalid => t!("sharecode.invalid"),
+        Note::Blocked => t!("settings.import_blocked"),
         Note::CannotGenerate => t!("sharecode.unsupported"),
         Note::Unchanged(s) => t!("sharecode.same", scope = label(*s)),
         Note::Review { plan, .. } => t!(
@@ -204,7 +211,7 @@ fn note_line(note: &Note, cx: &mut Context<SettingsPanel>) -> AnyElement {
         Note::Undone => t!("backup.undone"),
     }
     .into_owned();
-    let error = matches!(note, Note::Invalid | Note::CannotGenerate | Note::Stale);
+    let error = matches!(note, Note::Invalid | Note::CannotGenerate | Note::Blocked | Note::Stale);
     let text = SharedString::from(text);
     let mut line = div()
         .id("share-code-note")

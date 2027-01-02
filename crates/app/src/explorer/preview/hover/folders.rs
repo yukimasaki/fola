@@ -50,6 +50,9 @@ use crate::explorer::dnd::{DraggedFiles, DragPreview, TakesDrops};
 const TAB_ROOT: usize = usize::MAX - 2;
 
 mod gallery;
+mod options;
+mod pictures;
+use options::MenuOptions;
 mod transfer;
 pub(in crate::explorer::preview) use gallery::Pages;
 // Preserve priority for the folder/file split. Cluster secondary boundaries
@@ -89,6 +92,8 @@ struct Level {
     points: Vec<crate::explorer::jumps::Section>,
     sorting: bool,
     sort_tip: String,
+    order: arke_core::SortSpec,
+    options: MenuOptions,
     order_scroll: gpui::ScrollHandle,
     order_drag: crate::scrollbar::ScrollbarDrag,
     // The background sort temporarily owns the entries. Keep the same row count meanwhile.
@@ -100,6 +105,7 @@ struct Level {
     failed: bool,
     width: Pixels,
     read: Option<Task<()>>,
+    pictures: pictures::Viewport,
 }
 impl Level {
     fn icon(&self) -> Pixels {
@@ -189,7 +195,7 @@ impl MenuMeasure {
             },
         }
     }
-    fn measure(&self, entries: &[Entry], cancelled: impl Fn() -> bool) -> Pixels {
+    fn measure(&self, entries: &[Entry], options: MenuOptions, cancelled: impl Fn() -> bool) -> Pixels {
         let mut width = self.base;
         if self.cap <= width {
             return width;
@@ -201,8 +207,9 @@ impl MenuMeasure {
             }
             let metrics = gpui::WindowTextSystem::new(self.text.clone());
             for entry in batch {
+                let name = options.name(entry);
                 let run = gpui::TextRun {
-                    len: entry.name.len(),
+                    len: name.len(),
                     font: self.font.clone(),
                     color: gpui::Hsla::default(),
                     background_color: None,
@@ -210,12 +217,7 @@ impl MenuMeasure {
                     strikethrough: None,
                 };
                 let text = metrics
-                    .shape_line(
-                        gpui::SharedString::from(entry.name.clone()),
-                        self.size,
-                        &[run],
-                        None,
-                    )
+                    .shape_line(name, self.size, &[run], None)
                     .width;
                 let extra = if entry.is_dir_like() {
                     self.arrow
@@ -624,7 +626,7 @@ impl Explorer {
         let prefs = SettingsStore::global(cx);
         let settings = &prefs.read(cx).settings;
         let sort_tip = sort.tip();
-        let mode = sort.marker_mode(settings.jumps_for(Some(&dir)));
+        let options = MenuOptions::read(settings, &dir);
         let style = settings.hover_grid.min(3);
         let days = crate::explorer::groups::day_buckets(self.services.shell.as_ref());
         let measure = MenuMeasure::new(cx);
@@ -649,8 +651,8 @@ impl Explorer {
                 }
             }
             sort.apply(&mut items);
-            let width = measure.measure(&items, || tx.is_disconnected());
-            let points = crate::explorer::jumps::sections(&items, sort.0, mode, days);
+            let width = measure.measure(&items, options, || tx.is_disconnected());
+            let points = crate::explorer::jumps::sections(&items, sort.0, options.markers, days);
             let _ = tx.send((items, width, points));
         });
         let read = cx.spawn(async move |this, cx| {
@@ -664,14 +666,18 @@ impl Explorer {
                 {
                     level.selection = Default::default();
                     level.sorting_len = 0;
+                    level.pictures = Default::default();
                     level.failed = entries.is_none();
                     if level.failed { level.entries = None; }
                     if let Some((items, width, points)) = entries {
                         level.points = points;
                         level.entries = Some(std::sync::Arc::new(items));
                         level.width = width;
+                        level.options = options;
+                        level.order = sort.0;
                     }
                     level.read = None;
+                    this.sync_popup_options(cx);
                     this.offer_cover(depth, cx);
                     cx.notify();
                 }
@@ -691,6 +697,8 @@ impl Explorer {
             points: vec![],
             sorting: false,
             sort_tip,
+            order: sort.0,
+            options,
             order_scroll: Default::default(),
             order_drag: Default::default(),
             sorting_len: 0,
@@ -704,6 +712,7 @@ impl Explorer {
             failed: false,
             width: base,
             read: Some(read),
+            pictures: Default::default(),
         });
         cx.notify();
     }
@@ -1203,6 +1212,7 @@ impl Explorer {
         &self,
         d: usize,
         range: Range<usize>,
+        pictures: &mut impl Iterator<Item = Option<crate::media::ItemPicture>>,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let Some(c) = &self.quick_look.folders else {
@@ -1214,7 +1224,7 @@ impl Explorer {
         let Some(entries) = &level.entries else {
             return vec![];
         };
-        let numbers = crate::masking::active(cx).then(|| self.label_numbers(entries, cx));
+        let numbers = level.options.numbers(entries, cx);
         range
             .filter_map(|i| {
                 let entry = entries.get(i)?;
@@ -1231,6 +1241,7 @@ impl Explorer {
                             || super::super::hover_archive(&path)
                                 .is_some_and(|a| a.to_path() == l.dir)
                     });
+                let name = level.options.name(entry);
                 let marked = level.selection.indices.contains(&i);
                 let selectable = !arke_core::site::off_disk(&path) && self.picker.is_none();
                 let middle = path.clone();
@@ -1288,15 +1299,20 @@ impl Explorer {
                             div().absolute().top_0().left_0().text_size(theme::fs_12()).child("✓")
                         ))
                         .hover(|el| el.bg(theme::wash_strong()))
-                        .child(kind_icon(icon, level.icon()))
+                        .child(match pictures.next().flatten() {
+                            Some(image) => crate::explorer::view::cells::entry_visual(
+                                entry, Some(image), level.icon(), level.icon(), self.measured.ui_scale,
+                            ),
+                            None => kind_icon(icon, level.icon()),
+                        })
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
                                 .child(match numbers.as_ref().and_then(|map| map.get(&i)) {
-                                    Some(n) => format!("{}  ({n})", entry.name),
-                                    None => entry.name.to_string(),
+                                    Some(n) => gpui::SharedString::from(format!("{name}  ({n})")),
+                                    None => name,
                                 }),
                         )
                         .when(
@@ -1503,12 +1519,23 @@ impl Explorer {
                     let base = l.scroll.0.borrow().base_handle.clone();
                     let jumps =
                         menu_markers(&l.points, cols, rows, h - title_height - extra - theme::s_8());
+                    let viewport = h - title_height - extra - theme::s_8();
+                    let scroll = base.clone();
                     let list = uniform_list(
                         ("cascade-list", d),
                         rows,
                         cx.processor(move |this, r: Range<usize>, _, cx| {
+                            // GPUI also asks for row zero to measure layout. Never
+                            // let that off-screen probe reset a pending scroll timer.
+                            let measuring = r == (0..1) && rows > 1
+                                && (viewport > pitch || -scroll.offset().y >= pitch);
+                            let mut images = if measuring {
+                                Vec::new()
+                            } else {
+                                this.popup_pictures(d, r.start * cols..(r.end * cols).min(len), cx)
+                            }.into_iter();
                             if cols == 1 {
-                                return this.folder_rows(d, r, cx);
+                                return this.folder_rows(d, r, &mut images, cx);
                             }
                             r.map(|row| {
                                 let start = row * cols;
@@ -1517,7 +1544,7 @@ impl Explorer {
                                     .flex()
                                     .w_full()
                                     .h(pitch)
-                                    .children(this.folder_rows(d, start..end, cx))
+                                    .children(this.folder_rows(d, start..end, &mut images, cx))
                                     .children((end..start + cols).map(|_| div().flex_1()))
                                     .into_any_element()
                             })
@@ -1706,18 +1733,6 @@ impl Explorer {
 
 use super::super::folder_order::Listing as MenuSort;
 impl MenuSort {
-    fn marker_mode(&self, mode: u8) -> u8 {
-        if mode != 0
-            && matches!(
-                self.0.column,
-                arke_core::SortColumn::Type | arke_core::SortColumn::Extension
-            )
-        {
-            2
-        } else {
-            mode
-        }
-    }
     fn for_hover(mut spec: arke_core::SortSpec, s: &crate::settings::Settings) -> Self {
         use arke_core::SortColumn::*;
         spec.sections = None;
@@ -1822,12 +1837,7 @@ impl Explorer {
             l.sorting = false;
             let sort = self.menu_sort(&l.dir, cx);
             l.sort_tip = sort.tip();
-            let mode = sort.marker_mode(
-                SettingsStore::global(cx)
-                    .read(cx)
-                    .settings
-                    .jumps_for(Some(&l.dir)),
-            );
+            let mode = SettingsStore::global(cx).read(cx).settings.jumps_for(Some(&l.dir));
             let days = crate::explorer::groups::day_buckets(self.services.shell.as_ref());
             if let Some(entries) = l.entries.take() {
                 l.sorting_len = entries.len();
@@ -1850,7 +1860,11 @@ impl Explorer {
                             level.sorting_len = 0;
                             level.entries = Some(std::sync::Arc::new(items));
                             level.points = points;
+                            level.order = sort.0;
+                            level.options.markers = mode;
                             level.scroll = Default::default();
+                            level.read = None;
+                            this.sync_popup_options(cx);
                             cx.notify();
                         }
                     });

@@ -73,6 +73,31 @@ fn open_list(cx: &mut VisualTestContext, view: &Entity<Explorer>) {
     );
 }
 
+#[cfg(windows)]
+#[gpui::test]
+fn network_target_is_only_shown_for_unfinished_transfers(cx: &mut TestAppContext) {
+    let (view, cx) = pane(cx, 900., 720.);
+    let op = crate::shell::FileOp::Copy {
+        sources: vec![std::path::PathBuf::from(r"C:\o\a.txt")],
+        dest: std::path::PathBuf::from(r"\\nas\folder\incoming"),
+    };
+    cx.update(|_, cx| {
+        for result in [Ok(OpOutcome::Done), Ok(OpOutcome::Cancelled), Err("busy")] {
+            let (id, _progress) = OpCenter::begin(cx, "op.copy", Some(("a.txt".into(), 1)));
+            OpCenter::finish_with_op(cx, id, "op.copy", &result, Some(&op), None);
+            let job = OpCenter::jobs(cx).iter().find(|j| j.id == id).unwrap();
+            assert_eq!(
+                job.transfer_target.as_ref().map(|t| t.parts().1),
+                (!matches!(result, Ok(OpOutcome::Done))).then_some(r"\\nas\folder\incoming\a.txt")
+            );
+        }
+    });
+    open_list(cx, &view);
+    assert!(drawn(cx, "op-network-target-0"));
+    assert!(drawn(cx, "op-network-target-1"));
+    assert!(!drawn(cx, "op-network-target-2"));
+}
+
 /// A copy that took a while is said to be done in a status line, which a screen reader reads
 /// without the keyboard going there; a short one isn't.
 #[gpui::test]
@@ -300,4 +325,110 @@ fn a_finished_job_always_shows_complete(cx: &mut TestAppContext) {
     assert!(short_progress.work().is_complete());
     assert_eq!(short_progress.work().fraction(), Some(1.0));
     assert_eq!(stopped_progress.work().fraction(), Some(0.25));
+}
+
+#[cfg(windows)]
+#[gpui::test]
+fn transfer_timeout_reconciles_only_its_own_history(cx: &mut TestAppContext) {
+    use crate::op_center::{JobState, TransferTarget};
+    use crate::shell::{FileOp, Undo};
+    use std::time::Duration;
+    let (view, cx) = pane(cx, 850., 650.);
+    cx.update(|_, cx| {
+        for dir in [r"C:\target", r"E:\usb", r"\\nas\share\incoming"] {
+            for copying in [true, false] {
+                for result in [Ok(OpOutcome::Done), Ok(OpOutcome::Cancelled), Err("file busy")] {
+                    let sources = vec![PathBuf::from(r"C:\original\report.txt")];
+                    let dest = PathBuf::from(dir);
+                    let renamed = dest.join("report (2).txt");
+                    let op = if copying { FileOp::Copy { sources, dest } } else { FileOp::Move { sources, dest } };
+                    let verb = op.verb();
+                    let (id, progress) = OpCenter::begin(cx, verb, None);
+                    OpCenter::track_route(cx, Some(id), &op);
+                    progress.request_cancel();
+                    OpCenter::simulate_stop_wait(cx, id, Duration::from_millis(2500));
+                    assert!(OpCenter::jobs(cx).last().unwrap().running());
+                    OpCenter::simulate_stop_wait(cx, id, Duration::from_secs(3));
+                    let job = OpCenter::jobs(cx).last().unwrap();
+                    assert_eq!(job.state, JobState::StopUnconfirmed);
+                    assert!(job.detail().contains('⚠'));
+                    assert_eq!(job.transfer_target.as_ref().unwrap().parts().1, PathBuf::from(dir).join("report.txt").to_str().unwrap());
+                    let (retry, _keep) = OpCenter::begin(cx, verb, None);
+                    let undo = if copying {
+                        Undo::Remove(vec![renamed.clone()])
+                    } else {
+                        Undo::PutBack(vec![crate::shell::PutBack {
+                            parent: PathBuf::from(r"C:\original"), name: "report.txt".into(),
+                            now: renamed.to_str().unwrap().into(),
+                        }])
+                    };
+                    OpCenter::finish_with_op(cx, id, verb, &result, Some(&op), Some(&undo));
+                    let jobs = OpCenter::jobs(cx);
+                    assert_eq!(jobs.iter().filter(|j| j.id == id).count(), 1);
+                    let job = jobs.iter().find(|j| j.id == id).unwrap();
+                    match result {
+                        Ok(OpOutcome::Done) => assert!(matches!(job.state, JobState::Done {..})),
+                        Ok(OpOutcome::Cancelled) => assert_eq!(job.state, JobState::Cancelled),
+                        Err(why) => assert!(job.detail().contains(why)),
+                    }
+                    assert_eq!(job.transfer_target, Some(TransferTarget::Actual(renamed.to_str().unwrap().into())));
+                    assert!(jobs.iter().find(|j| j.id == retry).unwrap().running());
+                    let settled = job.state.clone();
+                    OpCenter::finish(cx, id, verb, &Err::<OpOutcome, _>("duplicate"));
+                    assert_eq!(OpCenter::jobs(cx).iter().find(|j| j.id == id).unwrap().state, settled);
+                    OpCenter::finish(cx, retry, verb, &Ok::<_, &str>(OpOutcome::Cancelled));
+                }
+            }
+        }
+        let (id, progress) = OpCenter::begin(cx, "op.paste", None);
+        progress.request_cancel();
+        OpCenter::simulate_stop_wait(cx, id, Duration::from_secs(4));
+        drop(progress);
+        assert_eq!(OpCenter::jobs(cx).last().unwrap().state, JobState::StopUnconfirmed);
+    });
+    open_list(cx, &view);
+    assert!(drawn(cx, "op-center-row-0"));
+}
+
+#[gpui::test]
+fn transfer_warning_obeys_masking_and_early_finish(cx: &mut TestAppContext) {
+    use crate::op_center::JobState;
+    use std::time::Duration;
+    let (view, cx) = pane(cx, 850., 650.);
+    let (id, _hold) = cx.update(|_, cx| {
+        let op = crate::shell::FileOp::Copy {
+            sources: vec![PathBuf::from(r"C:\work\a.jpg")],
+            dest: PathBuf::from(r"E:\private"),
+        };
+        let (early, p) = OpCenter::begin(cx, op.verb(), None);
+        p.request_cancel();
+        OpCenter::simulate_stop_wait(cx, early, Duration::from_millis(2999));
+        OpCenter::finish(cx, early, op.verb(), &Ok::<_, &str>(OpOutcome::Cancelled));
+        let (id, hold) = OpCenter::begin(cx, op.verb(), None);
+        OpCenter::track_route(cx, Some(id), &op);
+        hold.request_cancel();
+        OpCenter::simulate_stop_wait(cx, id, Duration::from_millis(3001));
+        let jobs = OpCenter::jobs(cx);
+        assert_eq!(jobs.iter().find(|j| j.id == early).unwrap().state, JobState::Cancelled);
+        (id, hold)
+    });
+    open_list(cx, &view);
+    assert!(drawn(cx, "op-network-target-0"));
+    cx.update(|w, cx| {
+        crate::masking::install(&crate::masking::Config { enabled: true, ..Default::default() }, cx);
+        w.refresh();
+    });
+    cx.run_until_parked();
+    assert!(!drawn(cx, "op-network-target-0"));
+    cx.update(|_, cx| {
+        OpCenter::finish(cx, id, "op.copy", &Ok::<_, &str>(OpOutcome::Done));
+    });
+    cx.run_until_parked();
+    assert!(!drawn(cx, "op-network-target-0"));
+    cx.update(|w, cx| {
+        crate::masking::install(&crate::masking::Config::default(), cx);
+        w.refresh();
+    });
+    cx.run_until_parked();
+    assert!(drawn(cx, "op-network-target-0"));
 }

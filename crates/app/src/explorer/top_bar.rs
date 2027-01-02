@@ -228,6 +228,7 @@ fn path_min_split() -> gpui::Pixels {
 /// window keeps one, since whichever pane is active draws the row.
 #[derive(Clone, Default)]
 pub(crate) struct TitleLayout {
+    pub(crate) tint: Option<crate::plugins::title::Tint>,
     row: Rc<Cell<Bounds<Pixels>>>,
     middle: Rc<Cell<Bounds<Pixels>>>,
 }
@@ -474,7 +475,7 @@ impl Explorer {
                     Some(lead) => Self::title_drag("search-lead", cx).w(lead),
                     None => Self::title_drag("search-lead", cx).flex_1(),
                 })
-                .child(self.render_search(state, width, window, cx))
+                .child(self.render_search(state, width, title, window, cx))
                 .child(Self::title_drag("search-trail", cx).flex_1())
                 .into_any_element(),
         );
@@ -510,7 +511,9 @@ impl Explorer {
                 .debug_selector(|| "caption-lead".to_owned())
                 .w(theme::s_8()),
         )
-        .child(super::view::buttons::caption_group(window, Some(cx)))
+        .child(theme::with_title_icons(title.tint.and_then(|t| t.backdrop(true)), || {
+            super::view::buttons::caption_group(window, Some(cx))
+        }))
         .child(Self::title_drag("title-end", cx).w(theme::s_8()))
         .into_any_element()
     }
@@ -536,6 +539,7 @@ impl Explorer {
         &mut self,
         state: SearchBox,
         width: Pixels,
+        title: &TitleLayout,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -544,7 +548,7 @@ impl Explorer {
             .key_context("Explorer")
             .map(|d| Self::root_actions(d, cx))
             .flex_none()
-            .child(self.render_filter_box(state, width, false, window, cx))
+            .child(self.render_filter_box(state, width, Some(title), window, cx))
             .into_any_element()
     }
 

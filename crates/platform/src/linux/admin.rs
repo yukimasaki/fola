@@ -361,7 +361,7 @@ impl Outcome {
 }
 
 /// Every [`FailReason`], for [`reason_of`]; in step with [`reason_name`]'s match.
-const REASONS: [FailReason; 18] = [
+const REASONS: [FailReason; 19] = [
     FailReason::InUse,
     FailReason::AccessDenied,
     FailReason::ReadOnly,
@@ -379,6 +379,7 @@ const REASONS: [FailReason; 18] = [
     FailReason::NameTaken,
     FailReason::PropertiesLost,
     FailReason::StillBusy,
+    FailReason::Verification,
     FailReason::Other,
 ];
 
@@ -401,6 +402,7 @@ const fn reason_name(reason: FailReason) -> &'static str {
         FailReason::NameTaken => "name_taken",
         FailReason::PropertiesLost => "properties_lost",
         FailReason::StillBusy => "still_busy",
+        FailReason::Verification => "verification",
         FailReason::Other => "other",
     }
 }

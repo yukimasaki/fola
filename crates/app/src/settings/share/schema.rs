@@ -268,7 +268,7 @@ local_only [
     font_fallback, font_weight, text_size, background_image, background_opacity,
     background_transparent, background_tolerance, background_edges,
     background_anchor, background_scale, ui_scale, sidebar_width, sidebar_split, show_hidden,
-    marker_modes, folder_hidden, child_sorts, start_location, start_folder, start_workspace,
+    folder_options, child_sorts, start_location, start_folder, start_workspace,
     show_extensions, network_thumbnails, tags, remember_folder_views, keep_running,
     open_folders_in_arke, win_e_opens_arke, autoplay_drives, autoplay_phones, autoplay_tabs,
     fast_recycle, fast_copy, language, drag_default, confirm_recycle, warn_extension_change,

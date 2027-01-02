@@ -962,6 +962,38 @@ fn group_tabs_lower_member_hover_stays_open(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn window_color_menu_is_independent_of_tabs_and_clears(cx: &mut TestAppContext) {
+    let (ws, cx) = window(cx, &[r"C:\a", r"C:\b"]);
+    cx.simulate_resize(size(px(1400.), px(800.)));
+    layout(cx, TabLayout::Horizontal);
+    side_menus::run_tab_menu(cx, 1, &t!("tg.tab_color"));
+    side_menus::pick(cx, &t!("accent.blue"));
+    let pick = |cx: &mut VisualTestContext, label: &str| {
+        ws.update_in(cx, |ws, w, cx| ws.open_window_menu(point(px(380.), px(8.)), w, cx));
+        cx.run_until_parked();
+        side_menus::pick(cx, &t!("window.color"));
+        assert_eq!(side_menus::labels(cx).unwrap().len(), 9);
+        side_menus::pick(cx, label);
+        ws.update(cx, |ws, cx| ws.session_snapshot(cx))
+    };
+    let search = ws.update(cx, |ws, cx| ws.active_view().read(cx).filter_input_for_test());
+    let strong_hint = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|_, cx| search.read(cx).strong_placeholder())
+    };
+    // A tab color alone must leave the title search unchanged.
+    assert!(!strong_hint(cx));
+    let saved = pick(cx, &t!("accent.red"));
+    assert!(strong_hint(cx));
+    assert_eq!(saved.other["flutto_window_color"], "red");
+    assert_eq!(saved.tabs[1].other["isark_tab_color"], "blue");
+    let saved = pick(cx, &t!("window.inherit_color"));
+    assert!(!strong_hint(cx));
+    assert!(!saved.other.contains_key("flutto_window_color"));
+    assert_eq!(saved.tabs[1].other["isark_tab_color"], "blue");
+}
+
+#[gpui::test]
 fn tab_color_menu_survives_reopen_and_clears(cx: &mut TestAppContext) {
     let (ws, cx) = window(cx, &[r"C:\a", r"C:\b"]);
     cx.simulate_resize(size(px(1400.), px(800.)));

@@ -44,6 +44,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::explorer::groups::Grouping;
 use crate::explorer::{IconSize, ViewMode};
+use crate::folder_options::Rules;
 use crate::json_store::{self, JsonFile, JsonStore, Parsed};
 use crate::prefs::FolderColumns;
 use crate::settings::{FolderOrder, SortBy};
@@ -100,15 +101,41 @@ pub(crate) fn folder_key(path: &Path) -> String {
     arke_core::path::key(&arke_core::path::normalize(Path::new(&key)))
 }
 
+/// Syntax only. Do not probe a disconnected drive or share.
+pub(crate) fn valid_folder_path(path: &Path) -> bool {
+    let bytes = path.as_os_str().as_encoded_bytes();
+    if bytes.is_empty() || bytes.contains(&0) {
+        return false;
+    }
+    #[cfg(windows)]
+    if !path.has_root() && !arke_core::site::off_disk(path) {
+        return matches!(bytes, [drive, b':'] if drive.is_ascii_alphabetic());
+    }
+    true
+}
+
+// The bin remembers its layout, but is not a target for regular folder options.
+fn valid_layout_path(path: &Path) -> bool {
+    valid_folder_path(path) || path.as_os_str() == crate::recycle_bin::VIEW_KEY
+}
+
+fn stored_path<'de, D: serde::Deserializer<'de>>(d: D) -> Result<PathBuf, D::Error> {
+    let path = PathBuf::deserialize(d)?;
+    valid_layout_path(&path)
+        .then_some(path)
+        .ok_or_else(|| serde::de::Error::custom("invalid folder path"))
+}
+
 /// One folder as stored in the file. The path is kept as the user last saw it (not the lowercase
 /// key) so the file stays readable.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct StoredFolder {
+    #[serde(deserialize_with = "stored_path")]
     path: PathBuf,
     view: ViewMode,
     /// Missing in files from before icon sizes, or unknown: large icons, as it always was. Explorer's
     /// four sizes are stored by name, sizes in between (the slider) as pixels.
-    #[serde(default, deserialize_with = "lenient")]
+    #[serde(default)]
     icons: IconSize,
     sort_by: SortBy,
     #[serde(default)]
@@ -118,33 +145,17 @@ struct StoredFolder {
     then_by: Vec<StoredKey>,
     /// "Also apply to subfolders" is checked here; left out when it isn't, as in files from
     /// before it. Older Arke ignores it.
-    #[serde(
-        default,
-        deserialize_with = "lenient",
-        skip_serializing_if = "std::ops::Not::not"
-    )]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     subfolders: bool,
     /// Grouping picked here; left out when none was. One that can't be read (a newer Arke's) is
     /// dropped, not the folder. Older Arke ignores these three.
-    #[serde(
-        default,
-        deserialize_with = "lenient",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     group: Option<StoredGroup>,
     /// Where folders go, picked here.
-    #[serde(
-        default,
-        deserialize_with = "lenient",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     folders: Option<FolderOrder>,
     /// Details columns set here.
-    #[serde(
-        default,
-        deserialize_with = "lenient",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     columns: Option<StoredColumns>,
 }
 
@@ -222,6 +233,14 @@ struct StoredColumns {
 }
 
 impl StoredColumns {
+    fn understood(&self) -> bool {
+        self.shown
+            .iter()
+            .chain(&self.order)
+            .chain(self.widths.keys())
+            .all(|key| crate::prefs::Col::from_key(key).is_some())
+    }
+
     fn from_columns(columns: &FolderColumns) -> Self {
         let (shown, order, widths) = columns.to_keys();
         Self {
@@ -248,17 +267,28 @@ impl StoredColumns {
     }
 }
 
-/// A value that can't be read (a newer Arke's, or a hand edit) falls back to the default rather
-/// than dropping the folder.
-fn lenient<'de, D, T>(d: D) -> Result<T, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: serde::de::DeserializeOwned + Default,
-{
-    let value = serde_json::Value::deserialize(d)?;
-    Ok(serde_json::from_value(value).unwrap_or_default())
+/// Only on the recovery path. Keep usable fields for display, never for saving.
+fn recover_layouts(
+    file: &mut serde_json::Map<String, serde_json::Value>,
+) -> Parsed<Vec<StoredFolder>> {
+    fn discard_invalid<T: serde::de::DeserializeOwned>(row: &mut serde_json::Value, key: &str) {
+        if let Some(map) = row.as_object_mut()
+            && map.get(key).is_some_and(|v| T::deserialize(v).is_err())
+        {
+            map.remove(key);
+        }
+    }
+    if let Some(serde_json::Value::Array(rows)) = file.get_mut("folders") {
+        for row in rows {
+            discard_invalid::<IconSize>(row, "icons");
+            discard_invalid::<bool>(row, "subfolders");
+            discard_invalid::<Option<StoredGroup>>(row, "group");
+            discard_invalid::<Option<FolderOrder>>(row, "folders");
+            discard_invalid::<Option<StoredColumns>>(row, "columns");
+        }
+    }
+    json_store::entries(file, "folders")
 }
-
 /// A further sort key as stored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct StoredKey {
@@ -301,8 +331,16 @@ fn then_keys(primary: SortColumn, stored: &[StoredKey]) -> [Option<SortKey>; MAX
 }
 
 /// The file: most recently used folder first.
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct StoredFile {
+    #[serde(
+        default,
+        skip_serializing_if = "Rules::is_empty",
+        with = "crate::folder_options::compact"
+    )]
+    options: Rules,
+    #[serde(default)]
     version: u32,
     folders: Vec<StoredFolder>,
 }
@@ -321,7 +359,7 @@ struct Slot {
 /// The remembered folders as they were, to be written: cheap to take on the UI thread, and made
 /// into the file's contents on the thread that writes it. The one used last comes first, as an
 /// Arke before 0.15.1 reads only the first 1000.
-pub(crate) struct Snapshot(Vec<Slot>);
+pub(crate) struct Snapshot(Vec<Slot>, Rules);
 
 impl Snapshot {
     fn to_file(&self) -> StoredFile {
@@ -329,6 +367,7 @@ impl Snapshot {
         slots.sort_by_key(|s| std::cmp::Reverse(s.used));
         StoredFile {
             version: FILE_VERSION,
+            options: self.1.clone(),
             folders: slots.into_iter().map(StoredFolder::of).collect(),
         }
     }
@@ -343,6 +382,7 @@ impl Serialize for Snapshot {
 /// The remembered views themselves, without GPUI or files: lookup and recording.
 #[derive(Default)]
 pub(crate) struct FolderViews {
+    pub(crate) options: Rules,
     slots: HashMap<String, Slot>,
     clock: u64,
 }
@@ -436,8 +476,48 @@ impl FolderViews {
         self.slots.clear();
     }
 
+    fn follow(
+        &mut self,
+        renames: &crate::workspace::Renames,
+        pairs: &[(PathBuf, PathBuf)],
+    ) -> bool {
+        if self.slots.is_empty() {
+            return false;
+        }
+        let single = (pairs.len() == 1).then(|| folder_key(&pairs[0].0));
+        let mut edits: Vec<_> = self
+            .slots
+            .iter()
+            .filter_map(|(key, slot)| {
+                if let Some(prefix) = &single
+                    && !key.starts_with(prefix)
+                {
+                    return None;
+                }
+                let new = renames.rebased(&slot.path)?;
+                (new.as_path() != slot.path.as_ref()).then(|| (key.clone(), new))
+            })
+            .collect();
+        if edits.is_empty() {
+            return false;
+        }
+        edits.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        let moved: Vec<_> = edits
+            .into_iter()
+            .filter_map(|(key, new)| {
+                let mut slot = self.slots.remove(&key)?;
+                slot.path = new.into();
+                Some(slot)
+            })
+            .collect();
+        for slot in moved {
+            self.slots.entry(folder_key(&slot.path)).or_insert(slot);
+        }
+        true
+    }
+
     fn snapshot(&self) -> Snapshot {
-        Snapshot(self.slots.values().cloned().collect())
+        Snapshot(self.slots.values().cloned().collect(), self.options.clone())
     }
 
     #[cfg(test)]
@@ -484,11 +564,95 @@ impl FolderViews {
 
 /// The views in the file as it is now, to only look at: nothing is copied aside or tried again,
 /// and a file that isn't there or can't be read has none.
+pub(crate) fn decode_views(bytes: &[u8], path: &Path) -> Option<Parsed<FolderViews>> {
+    // Deserialize straight into the indexed snapshot in the common case. Keep the
+    // existing per-entry recovery for files from older versions or broken layouts.
+    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+    if let Ok(file) = serde_json::from_slice::<StoredFile>(bytes) {
+        let whole = file.version <= FILE_VERSION
+            && file
+                .folders
+                .iter()
+                .all(|f| f.columns.as_ref().is_none_or(StoredColumns::understood));
+        let mut value = FolderViews::from_folders(file.folders);
+        value.options = file.options;
+        return Some(Parsed { value, whole });
+    }
+    json_store::object(bytes, path).map(FolderViewStore::parse)
+}
+
+/// Both profile files are read by the settings worker before either store starts writing.
+/// Keep the previous documents until the combined file has been read back. Repeating a
+/// partially completed migration merges missing values, leaving newer selections intact.
+pub(crate) fn read_profile_views(
+    path: &Path,
+    settings_path: &Path,
+    legacy: &Rules,
+    original: Option<&[u8]>,
+    source_complete: bool,
+) -> std::io::Result<json_store::Loaded<FolderViews>> {
+    let raw = json_store::bytes(path)?;
+    let mut read =
+        json_store::profile_document(path, raw.as_deref(), |bytes| decode_views(bytes, path));
+    // A partial migration can be displayed, but neither file may lose its old keys.
+    read.complete &= source_complete;
+    if legacy.is_empty() {
+        return Ok(read);
+    }
+    for (key, old) in legacy.iter() {
+        let mut current = read.value.options.get(key);
+        if !current.specified() {
+            current = old
+        } else {
+            current.merge(old)
+        }
+        read.value.options.set(key.to_string(), current);
+    }
+    if !read.complete {
+        return Ok(read);
+    }
+    let original =
+        original.ok_or_else(|| std::io::Error::other("missing profile for migration"))?;
+    let backup = |p: &Path, name: &str, data: &[u8]| -> std::io::Result<()> {
+        let dest = p.with_file_name(name);
+        if json_store::bytes(&dest)?.as_deref() != Some(data) {
+            json_store::write_bytes(&dest, data)?;
+        }
+        if json_store::bytes(&dest)?.as_deref() != Some(data) {
+            return Err(std::io::Error::other("folder backup verification failed"));
+        }
+        Ok(())
+    };
+    // A retry after the views were written must keep the *original* views backup.
+    let retry =
+        json_store::bytes(&settings_path.with_file_name("settings-before-folder-merge.json"))?
+            .as_deref()
+            == Some(original);
+    if let Some(bytes) = raw.as_deref()
+        && (!retry
+            || json_store::bytes(&path.with_file_name("views-before-folder-merge.json"))?.is_none())
+    {
+        backup(path, "views-before-folder-merge.json", bytes)?;
+    }
+    backup(settings_path, "settings-before-folder-merge.json", original)?;
+    let document = read.value.snapshot();
+    FolderViewStore::persist(path, &document)?;
+    let check = std::fs::read(path)?;
+    if !decode_views(&check, path)
+        .is_some_and(|v| v.whole && v.value.snapshot().to_file() == document.to_file())
+    {
+        return Err(std::io::Error::other(
+            "folder migration verification failed",
+        ));
+    }
+    Ok(read)
+}
+
 pub(crate) fn peek_file(path: &Path) -> FolderViews {
     std::fs::read(path)
         .ok()
-        .and_then(|bytes| json_store::object(&bytes, path))
-        .map_or_default(|file| FolderViewStore::parse(file).value)
+        .and_then(|bytes| decode_views(&bytes, path))
+        .map_or_default(|file| file.value)
 }
 
 /// `%APPDATA%\Arke\folder_views.json`, next to the settings (string work only).
@@ -510,18 +674,33 @@ impl Global for GlobalFolderViews {}
 
 impl JsonStore for FolderViewStore {
     const NAME: &'static str = "folder-views";
+    const PROTECT_PARTIAL: bool = true;
     const SAVE_DELAY: Option<Duration> = Some(SAVE_DELAY);
     /// The window already opens its folder the remembered way. A slow `%APPDATA%` doesn't hold it
     /// up: the views are applied once they arrive.
     const BEFORE_WINDOW: bool = true;
     type Read = FolderViews;
     type Written = Snapshot;
+    fn persist(path: &Path, document: &Snapshot) -> std::io::Result<()> {
+        let bytes = serde_json::to_vec(document).map_err(std::io::Error::other)?;
+        json_store::write_bytes(path, &bytes)
+    }
 
+    fn decode(bytes: &[u8], path: &Path) -> Option<Parsed<FolderViews>> {
+        decode_views(bytes, path)
+    }
+
+    // Only after strict decoding failed. A JSON object may already have lost duplicate keys.
     fn parse(mut file: serde_json::Map<String, serde_json::Value>) -> Parsed<FolderViews> {
-        let folders = json_store::entries(&mut file, "folders");
+        let mut value = FolderViews::from_folders(recover_layouts(&mut file).value);
+        if let Some(options) = file.remove("options")
+            && let Ok(rules) = crate::folder_options::compact::deserialize(options)
+        {
+            value.options = rules;
+        }
         Parsed {
-            value: FolderViews::from_folders(folders.value),
-            whole: folders.whole,
+            value,
+            whole: false,
         }
     }
 
@@ -536,6 +715,9 @@ impl JsonStore for FolderViewStore {
     /// Anything recorded in the meantime is newer and wins; a reset in the meantime means the user
     /// wanted none of the old ones.
     fn was_read(&mut self, mut read: FolderViews, cx: &mut Context<Self>) {
+        if self.resets != 0 {
+            self.views.options = read.options.clone();
+        }
         if self.resets == 0 {
             read.merge_newer(&self.views);
             self.views = read;
@@ -556,6 +738,38 @@ impl FolderViewStore {
         cx.set_global(GlobalFolderViews(store.clone()));
         json_store::open(&store, path, cx);
         store
+    }
+
+    /// Consume only confirmed rename pairs and actual move receipts, never
+    /// guessed destinations or missing paths. All open panes share one update.
+    pub(crate) fn follow(pairs: &[(PathBuf, PathBuf)], cx: &mut App) {
+        if pairs.is_empty() {
+            return;
+        }
+        let changes =
+            crate::workspace::Renames::new(pairs.iter().map(|(a, b)| (a.as_path(), b.as_path())));
+        if let Some(store) = crate::settings::SettingsStore::try_global(cx)
+            && !store.read(cx).settings.folder_options.is_empty()
+        {
+            store.update(cx, |store, cx| {
+                store.update(|s| s.folder_options.follow(pairs, &changes), cx)
+            });
+        }
+        if let Some(store) = cx.try_global::<GlobalFolderViews>().map(|g| g.0.clone()) {
+            store.update(cx, |store, cx| {
+                if store.views.follow(&changes, pairs) {
+                    json_store::changed(store, cx);
+                    cx.notify();
+                }
+            });
+        }
+    }
+
+    pub(crate) fn replace_options(&mut self, options: Rules, cx: &mut Context<Self>) {
+        if self.views.options != options {
+            self.views.options = options;
+            json_store::changed(self, cx);
+        }
     }
 
     /// The app-wide memory; created in memory only if nothing set it up (unit and GPUI tests).
@@ -599,8 +813,10 @@ impl FolderViewStore {
     /// soon. Doesn't notify, as [`Self::record`]: tabs in the folders inside change when they next
     /// open them.
     pub(crate) fn set_for_subfolders(&mut self, path: &Path, on: bool, cx: &mut Context<Self>) {
-        self.views.set_for_subfolders(path, on);
-        json_store::changed(self, cx);
+        if self.views.for_subfolders(path) != on {
+            self.views.set_for_subfolders(path, on);
+            json_store::changed(self, cx);
+        }
     }
 
     /// The remembered view for `path` without touching the order.
@@ -611,11 +827,13 @@ impl FolderViewStore {
     /// Remember `view` for `path` and save soon. Doesn't notify: open tabs don't change because
     /// another tab picked a view.
     pub(crate) fn record(&mut self, path: &Path, view: FolderView, cx: &mut Context<Self>) {
-        self.views.insert(path, view);
-        json_store::changed(self, cx);
+        if valid_layout_path(path) && self.views.peek(path) != Some(view) {
+            self.views.insert(path, view);
+            json_store::changed(self, cx);
+        }
     }
 
-    /// Forget every folder ("Reset folder views").
+    /// Reset remembered layouts without removing explicit per-folder choices.
     pub(crate) fn clear(&mut self, cx: &mut Context<Self>) {
         self.views.clear();
         self.resets += 1;
@@ -631,7 +849,57 @@ mod tests {
     /// The folders in a file's contents that can be read.
     fn parse(bytes: &[u8], path: &Path) -> Option<Vec<StoredFolder>> {
         let mut file = json_store::object(bytes, path)?;
-        Some(json_store::entries(&mut file, "folders").value)
+        Some(recover_layouts(&mut file).value)
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn recycle_bin_layout_survives_disk_round_trip_without_accepting_other_shell_paths() {
+        let bin = Path::new(crate::recycle_bin::VIEW_KEY);
+        assert!(!valid_folder_path(bin));
+        assert!(!valid_layout_path(Path::new("shell:Other")));
+        let mut views = FolderViews::default();
+        views.insert(bin, icons());
+        let bytes = serde_json::to_vec(&views.to_file()).unwrap();
+        let decoded = decode_views(&bytes, Path::new("folder_views.json")).unwrap();
+        assert!(decoded.whole);
+        assert_eq!(decoded.value.peek(bin), Some(icons()));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn strict_read_distinguishes_omitted_from_unreadable() {
+        let path = Path::new("folder_views.json");
+        let ok = br#"{"folders":[{"path":"C:\\A","view":"details","sort_by":"name"}]}"#;
+        let mut bom = b"\xef\xbb\xbf".to_vec();
+        bom.extend_from_slice(ok);
+        assert!(decode_views(&bom, path).unwrap().whole);
+        let good: serde_json::Value = serde_json::from_slice(ok).unwrap();
+        for (field, value) in [
+            ("icons", serde_json::json!("invalid")),
+            ("subfolders", serde_json::json!(1)),
+            ("columns", serde_json::json!({"widths":{"size":70000}})),
+            (
+                "columns",
+                serde_json::json!({"shown":["size", "new_column"]}),
+            ),
+            ("path", serde_json::json!("")),
+            ("path", serde_json::json!("relative")),
+            ("path", serde_json::json!("C:\\a\0b")),
+        ] {
+            let mut input = good.clone();
+            input["folders"][0][field] = value;
+            let parsed = decode_views(&serde_json::to_vec(&input).unwrap(), path).unwrap();
+            assert!(!parsed.whole, "{field}");
+            assert_eq!(parsed.value.len(), usize::from(field != "path"));
+        }
+        for bytes in [
+            r#"{"version":9,"folders":[]}"#,
+            r#"{"version":1,"folders":[],"options":{"C:\\a\u0000b":{"tree":true}}}"#,
+            r#"{"version":1,"folders":[],"options":{"format":2,"fields":["tree"],"rules":[[1]],"groups":[["",["bad"],[0]]]}}"#,
+        ] {
+            assert!(!decode_views(bytes.as_bytes(), path).unwrap().whole);
+        }
     }
 
     fn fv(view: ViewMode, column: SortColumn, ascending: bool) -> FolderView {
@@ -1041,5 +1309,24 @@ mod tests {
         let columns = view.picked.columns.unwrap();
         assert!(columns.shown(Col::Size) && !columns.shown(Col::Type));
         assert_eq!(columns.order(), Col::MOVABLE, "no order: the default one");
+    }
+    #[test]
+    #[cfg(windows)]
+    fn actual_receipts_relocate_layout_and_preserve_destination() {
+        let mut views = FolderViews::default();
+        let root = Path::new(r"C:\Work");
+        let dest = Path::new(r"D:\Saved");
+        views.insert(root, icons());
+        views.insert(&root.join("child"), icons());
+        views.set_for_subfolders(&root.join("child"), true);
+        let existing = fv(ViewMode::List, SortColumn::Name, false);
+        views.insert(dest, existing);
+        let pairs = [(root.to_path_buf(), dest.to_path_buf())];
+        let rename = crate::workspace::Renames::new([(root, dest)]);
+        assert!(views.follow(&rename, &pairs));
+        assert_eq!(views.peek(root), None);
+        assert_eq!(views.peek(dest), Some(existing));
+        assert_eq!(views.resolve(&dest.join(r"child\leaf")), Some(icons()));
+        assert!(!views.follow(&rename, &pairs));
     }
 }

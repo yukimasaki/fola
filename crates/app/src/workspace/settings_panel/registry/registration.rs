@@ -155,27 +155,6 @@ pub(super) const TAB_PARENT_WIDTH: Row = Row::new(
     s.tab_parent_width
 ))));
 
-pub(super) const TAB_PARENT_SCALE: Row = Row::new(
-    (P::TabsWindows, G::Tabs, 21),
-    "tab-parent-scale",
-    "settings.tab_parent_scale",
-    tab_layout::tab_parent_scale,
-)
-.words(&["parent", "duplicate", "settings.tab_parents"])
-.holds(plain!(tab_parent_scale, |s| Cow::Owned(format!(
-    "{}%",
-    s.tab_parent_scale
-))));
-
-pub(super) const TAB_PARENT_SMART: Row = Row::new(
-    (P::TabsWindows, G::Tabs, 22),
-    "tab-parent-smart",
-    "settings.tab_parent_smart",
-    tab_layout::tab_parent_smart,
-)
-.words(&["parent", "duplicate", "settings.tab_parents"])
-.holds(on_off!(tab_parent_smart));
-
 pub(super) const TAB_PARENT_GROW: Row = Row::new(
     (P::TabsWindows, G::Tabs, 23),
     "tab-parent-grow",
@@ -183,6 +162,7 @@ pub(super) const TAB_PARENT_GROW: Row = Row::new(
     tab_layout::tab_parent_grow,
 )
 .words(&["parent", "duplicate", "settings.tab_parents"])
+.when(|p| p.s.tab_parents && p.s.fit_tab_titles && p.s.tab_layout == crate::settings::TabLayout::Horizontal)
 .holds(on_off!(tab_parent_grow));
 
 pub(super) const MIDDLE: Row = Row::new(
@@ -565,21 +545,7 @@ pub(super) const HISTORY_LIMIT: Row = Row::new(
     (P::Browsing, G::Clicking, 102),
     "history-limit",
     "hist.limit",
-    |p, _| {
-        use super::super::rows::{card, choice};
-        card(
-            Icon::History,
-            t!("hist.limit"),
-            Some(t!("hist.limit_desc")),
-            choice(
-                "history-limit",
-                &[10, 20, 30, 50].map(|n| (n, Cow::Owned(n.to_string()))),
-                p.s.history_limit,
-                |s, v| s.history_limit = v,
-                p.ui,
-            ),
-        )
-    },
+    super::history_metadata,
 )
 .holds(plain!(history_limit, |s| Cow::Owned(
     s.history_limit.to_string()
@@ -613,14 +579,15 @@ pub(super) const TAB_PROGRESS: Row = Row::new(
     "xt.tab_progress",
     tab_actions::tab_progress,
 )
-.holds(on_off!(tab_progress));
-pub(super) const TAB_FLOW: Row = Row::new(
-    (P::TabsWindows, G::Tabs, 63),
-    "tab-flow",
-    "xt.tab_flow",
-    tab_actions::tab_flow,
-)
-.holds(on_off!(tab_flow));
+.words(&["xt.tab_flow", "xt.level", "xt.level_motion"])
+.holds(Holds::Value(Value {
+    differs: |s,d| tab_actions::progress_mode(s) != tab_actions::progress_mode(d),
+    copy: |s,d| {
+        s.tab_progress = d.tab_progress;
+        s.tab_flow = d.tab_flow;
+    },
+    words: |s| label_of(&tab_actions::progress_options(), &tab_actions::progress_mode(s)),
+}));
 pub(super) const TAB_MRU: Row = Row::new(
     (P::TabsWindows, G::Tabs, 64),
     "tab-mru",
@@ -869,106 +836,47 @@ pub(super) const HOVER_INACTIVE: Row = Row::new(
 .sub()
 .holds(on_off!(hover_inactive));
 
+fn hover_order_summary(s: &Settings) -> Cow<'static, str> {
+    let mut parts = vec![match s.hover_order {
+        1 => t!("col.name"),
+        2 => t!("col.modified"),
+        3 => t!("col.type"),
+        4 => t!("col.size"),
+        _ => t!("hover.follow"),
+    }];
+    if s.hover_order != 0 {
+        parts.push(if s.hover_reverse { t!("settings.descending") } else { t!("settings.ascending") });
+    }
+    parts.push(match s.hover_placement {
+        1 => t!("settings.folders_always_first"),
+        2 => t!("hover.last"),
+        3 => t!("settings.folders_mixed"),
+        _ => t!("hover.follow_placement"),
+    });
+    Cow::Owned(parts.join(" · "))
+}
+
 pub(super) const HOVER_ORDER: Row = Row::new(
     (P::Browsing, G::HoverFolders, 97),
     "hover-order",
     "hover.order",
-    |p, _| {
-        use super::super::rows::{choice, sub_row};
-        sub_row(
-            t!("hover.order"),
-            choice(
-                "hover-order",
-                &[
-                    (0, t!("hover.follow")),
-                    (1, t!("col.name")),
-                    (2, t!("col.modified")),
-                    (3, t!("col.type")),
-                    (4, t!("col.size")),
-                ],
-                p.s.hover_order,
-                |s, v| s.hover_order = v,
-                p.ui,
-            ),
-        )
-    },
+    |p, _| super::super::rows::sub_row_with(
+        t!("hover.order"),
+        Some(Cow::Owned(format!("{}\n{}", hover_order_summary(p.s), t!("folder.sort_hint")))),
+        div().into_any_element(),
+    ),
 )
 .sub()
-.holds(plain!(hover_order, |s| label_of(
-    &[
-        (0, t!("hover.follow")),
-        (1, t!("col.name")),
-        (2, t!("col.modified")),
-        (3, t!("col.type")),
-        (4, t!("col.size"))
-    ],
-    &s.hover_order
-)));
-
-pub(super) const HOVER_REVERSE: Row = Row::new(
-    (P::Browsing, G::HoverFolders, 98),
-    "hover-reverse",
-    "settings.sort_direction",
-    |p, _| {
-        use super::super::rows::{choice, sub_row};
-        sub_row(
-            t!("settings.sort_direction"),
-            choice(
-                "hover-reverse",
-                &[
-                    (false, t!("settings.ascending")),
-                    (true, t!("settings.descending")),
-                ],
-                p.s.hover_reverse,
-                |s, v| s.hover_reverse = v,
-                p.ui,
-            ),
-        )
+.words(&["settings.sort_direction", "hover.placement"])
+.holds(Holds::Value(Value {
+    differs: |s,d| (s.hover_order,s.hover_reverse,s.hover_placement) != (d.hover_order,d.hover_reverse,d.hover_placement),
+    copy: |s,d| {
+        s.hover_order=d.hover_order;
+        s.hover_reverse=d.hover_reverse;
+        s.hover_placement=d.hover_placement;
     },
-)
-.sub()
-.when(|s| s.s.hover_order != 0)
-.holds(plain!(hover_reverse, |s| label_of(
-    &[
-        (false, t!("settings.ascending")),
-        (true, t!("settings.descending"))
-    ],
-    &s.hover_reverse
-)));
-
-pub(super) const HOVER_PLACEMENT: Row = Row::new(
-    (P::Browsing, G::HoverFolders, 99),
-    "hover-placement",
-    "hover.placement",
-    |p, _| {
-        use super::super::rows::{choice, sub_row};
-        sub_row(
-            t!("hover.placement"),
-            choice(
-                "hover-placement",
-                &[
-                    (0, t!("hover.follow_placement")),
-                    (1, t!("settings.folders_always_first")),
-                    (2, t!("hover.last")),
-                    (3, t!("settings.folders_mixed")),
-                ],
-                p.s.hover_placement,
-                |s, v| s.hover_placement = v,
-                p.ui,
-            ),
-        )
-    },
-)
-.sub()
-.holds(plain!(hover_placement, |s| label_of(
-    &[
-        (0, t!("hover.follow_placement")),
-        (1, t!("settings.folders_always_first")),
-        (2, t!("hover.last")),
-        (3, t!("settings.folders_mixed"))
-    ],
-    &s.hover_placement
-)));
+    words: hover_order_summary,
+}));
 
 pub(super) const HOVER_SIDEBAR: Row = Row::new(
     (P::Browsing, G::HoverFolders, 100),

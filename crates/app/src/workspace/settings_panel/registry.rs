@@ -8,7 +8,7 @@
 //! copy the values through it (`reset.rs`), and it says which rows hold the user's own data
 //! (favorites, the context menu, shortcuts, search exclusions), which "Reset all" leaves alone.
 //!
-//! The defaults are one `Settings::default()`, made once per thread ([`with_defaults`]); comparing
+//! The defaults are one `fresh_profile_settings()`, made once per thread ([`with_defaults`]); comparing
 //! a row is one field compare, so drawing a page costs microseconds more than before.
 
 use std::borrow::Cow;
@@ -489,6 +489,13 @@ impl Row {
     }
 
     /// Whether its setting in `s` differs from the default.
+    fn user_changeable(&self) -> bool {
+        !crate::paths::is_portable() || !matches!(self.key,
+                "autostart" | "keep-running" | "tray-icon" | "plugin-PICKER" | "picker-exclude"
+                | "takeover" | "win-e" | "autoplay-drives" | "autoplay-phones" | "autoplay-tabs"
+                | "start-menu" | "jump-explorer")
+    }
+
     pub(super) fn modified(&self, s: &Settings) -> bool {
         self.value()
             .is_some_and(|v| with_defaults(|d| (v.differs)(s, d)))
@@ -555,6 +562,11 @@ fn command_words(line: &str) -> Cow<'static, str> {
 }
 
 mod registration;
+
+// These two values are rendered by history_cards; retain their metadata for reset.
+fn history_metadata(_: &Page<'_>, _: &mut Context<SettingsPanel>) -> AnyElement {
+    div().into_any_element()
+}
 
 /// Native and plugin settings share one immutable table, ordered by group and position.
 pub(super) static ROWS: &[Row] = &[
@@ -1101,8 +1113,6 @@ pub(super) static ROWS: &[Row] = &[
     registration::FOLDER_MENU_FIT,
     registration::FOLDER_MENU_MAX_WIDTH,
     registration::HOVER_ORDER,
-    registration::HOVER_REVERSE,
-    registration::HOVER_PLACEMENT,
     registration::HOVER_SIDEBAR,
     registration::HOVER_GRID,
     Row::new(
@@ -1240,16 +1250,12 @@ pub(super) static ROWS: &[Row] = &[
             to.decimal_sizes = from.decimal_sizes;
             to.kb_sizes = from.kb_sizes
         },
-        words: |s| label_of(&sorting::size_units_options(), &s.decimal_sizes),
+        words: |s| {
+            let units = label_of(&sorting::size_units_options(), &s.decimal_sizes);
+            if s.kb_sizes { Cow::Owned(format!("{} · {units}", t!("settings.kb_sizes"))) }
+            else { units }
+        },
     })),
-    Row::new(
-        (P::Browsing, G::Details, 35),
-        "kb-sizes",
-        "settings.kb_sizes",
-        sorting::kb_sizes,
-    )
-    .words(&["kb", "kilobytes", "explorer"])
-    .holds(on_off!(kb_sizes)),
     Row::new(
         (P::Browsing, G::Details, 40),
         "group-rows",
@@ -1318,8 +1324,6 @@ pub(super) static ROWS: &[Row] = &[
     registration::FIT,
     registration::TAB_PARENTS,
     registration::TAB_PARENT_WIDTH,
-    registration::TAB_PARENT_SCALE,
-    registration::TAB_PARENT_SMART,
     registration::TAB_PARENT_GROW,
     registration::MIDDLE,
     Row::new(
@@ -1376,7 +1380,6 @@ pub(super) static ROWS: &[Row] = &[
     registration::TAB_ROWS,
     registration::TAB_ICONS,
     registration::TAB_PROGRESS,
-    registration::TAB_FLOW,
     registration::TAB_MRU,
     registration::TAB_INSERT,
     registration::TAB_AFTER,
@@ -1648,7 +1651,7 @@ pub(super) static ROWS: &[Row] = &[
         (P::Search, G::Ranking, 20),
         "remember-folders",
         "settings.remember_folders",
-        search_page::remember_folders,
+        history_metadata,
     )
     .sub()
     .words(&["history", "recent", "privacy"])
@@ -1882,13 +1885,11 @@ pub(super) static ROWS: &[Row] = &[
     )
     .sub(),
     Row::new(
-        (P::About, G::AboutRows, 30),
-        "whats-new-auto",
-        "whats_new.auto",
-        about::whats_new_auto,
-    )
-    .sub()
-    .holds(on_off!(whats_new_auto)),
+        (P::About, G::AboutRows, 35),
+        "usage-guide",
+        "usage.title",
+        about::usage_guide,
+    ),
     Row::new(
         (P::About, G::AboutRows, 40),
         "setup-guide",
@@ -1938,8 +1939,8 @@ pub(super) static ROWS: &[Row] = &[
 ];
 
 thread_local! {
-    /// `Settings::default()`, made once: every row compares with it and resets to it.
-    static DEFAULTS: Settings = Settings::default();
+    /// `fresh_profile_settings()`, made once: every row compares with it and resets to it.
+    static DEFAULTS: Settings = crate::settings::fresh_profile_settings();
 }
 
 /// Runs `f` with the default settings.
@@ -1960,14 +1961,15 @@ pub(super) fn changed(s: &Settings, page: Option<PageId>) -> Vec<&'static Row> {
             .filter(|r| {
                 !r.key.starts_with("plugin-") || matches!(r.key, "plugin-RATINGS" | "plugin-PICKER")
             })
-            .filter(|r| !crate::paths::is_portable() || !matches!(r.key,
-                "autostart" | "keep-running" | "tray-icon" | "plugin-PICKER" | "picker-exclude"
-                | "takeover" | "win-e" | "autoplay-drives" | "autoplay-phones" | "autoplay-tabs"
-                | "start-menu" | "jump-explorer"))
+            .filter(|r| r.user_changeable())
             .filter(|r| crate::plugins::row_visible(r.key, s))
             .filter(|r| {
                 page.map_or(!r.windows, |p| {
-                    super::sections::destination(r.key).is_some_and(|d| d.0 == p)
+                    if matches!(r.key, "remember-folders" | "history-limit") {
+                        p == PageId::History
+                    } else {
+                        super::sections::destination(r.key).is_some_and(|d| d.0 == p)
+                    }
                 })
             })
             .filter(|r| r.value().is_some_and(|v| (v.differs)(s, d)))
@@ -2130,14 +2132,21 @@ pub(super) fn draw_row(
     {
         return None;
     }
+    let modified = row.modified(p.s);
     let mark = row
         .value()
-        .map(|_| reset::Mark::new(row, row.modified(p.s), p.panel, cx));
+        .map(|_| reset::Mark::new(row, modified, p.panel, cx));
     let keywords = if row.key == "background" && !crate::plugins::BACKGROUND.enabled(p.s) {
         &["wallpaper", "opacity"][..]
     } else {
         row.keywords
     };
+    search::modified(modified && row.user_changeable(), || {
+        let value = row.value()?;
+        let default=with_defaults(|d|(value.words)(d));
+        let current=(value.words)(p.s);
+        Some(t!("prefs.values_pair", before=default, after=current).into_owned())
+    });
     search::keywords(keywords);
     reset::begin(mark.clone());
     rows::begin_texts(row.key);
@@ -2149,6 +2158,7 @@ pub(super) fn draw_row(
     };
     rows::end_texts();
     reset::end();
+    search::modified(false,||None);
     search::keywords(&[]);
     Some(match mark {
         Some(mark) => reset::wrap(drawn, &mark, p.panel, cx),
@@ -2207,7 +2217,7 @@ mod tests {
         let by_key = |key: &str| find(key).expect("the row exists");
         assert!(!by_key("status-chip").sub);
         assert_eq!(by_key("status-chip").group, by_key("show-checkboxes").group);
-        assert!(by_key("whats-new").sub && by_key("whats-new-auto").sub);
+        assert!(by_key("whats-new").sub && find("whats-new-auto").is_none());
         assert_eq!(by_key("whats-new").group, by_key("update").group);
         for key in ["update-route", "settings-file", "uninstall"] {
             assert_eq!(by_key(key).group, GroupId::AboutAdvanced, "{key}");
@@ -2218,8 +2228,22 @@ mod tests {
     /// Nothing differs from the defaults in the defaults, and copying the defaults into changed
     /// settings makes each row equal again.
     #[test]
+    fn fresh_profile_reset_and_kb_count() {
+        let mut s = crate::settings::fresh_profile_settings();
+        assert!(changed(&s, None).is_empty());
+        s.kb_sizes = true;
+        let rows = changed(&s, None);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].key, "size-units");
+        let mut legacy = Settings::default();
+        let rows = changed(&legacy, None);
+        with_defaults(|d| copy_rows(&rows, &mut legacy, d));
+        assert_eq!(legacy, crate::settings::fresh_profile_settings());
+    }
+
+    #[test]
     fn a_reset_puts_every_value_back() {
-        let defaults = Settings::default();
+        let defaults = crate::settings::fresh_profile_settings();
         assert!(changed(&defaults, None).is_empty());
         let mut s = Settings {
             show_hidden: true,
@@ -2227,7 +2251,7 @@ mod tests {
             theme: crate::settings::ThemeMode::Dark,
             show_created: true,
             external_copy: "copy.exe".to_owned(),
-            ..Settings::default()
+            ..crate::settings::fresh_profile_settings()
         };
         let rows = changed(&s, None);
         let keys: Vec<&str> = rows.iter().map(|r| r.key).collect();
@@ -2257,11 +2281,11 @@ mod tests {
     #[test]
     fn theme_and_dark_style_reset_apart() {
         use crate::settings::{DarkShade, ThemeMode};
-        let defaults = Settings::default();
+        let defaults = crate::settings::fresh_profile_settings();
         let mut s = Settings {
             theme: ThemeMode::Dark,
             dark_shade: DarkShade::Gray,
-            ..Settings::default()
+            ..crate::settings::fresh_profile_settings()
         };
         let keys = |s: &Settings| {
             changed(s, Some(PageId::Appearance))
@@ -2281,8 +2305,8 @@ mod tests {
     /// the sidebar hides isn't a change in Home's rows, and the recent files keep their switch.
     #[test]
     fn home_parts_reset_on_their_own() {
-        let defaults = Settings::default();
-        let mut s = Settings::default();
+        let defaults = crate::settings::fresh_profile_settings();
+        let mut s = crate::settings::fresh_profile_settings();
         s.set_home_shows(HomePart::Drives, false);
         s.set_home_shows(HomePart::Recent, false);
         s.set_hidden(crate::settings::SidebarSection::Favorites, true);
@@ -2330,7 +2354,7 @@ mod tests {
     /// starting at sign-in, running in the background); "Reset this page" on their page doesn't.
     #[test]
     fn reset_all_leaves_windows_integration() {
-        let defaults = Settings::default();
+        let defaults = crate::settings::fresh_profile_settings();
         let s = Settings {
             open_folders_in_arke: !defaults.open_folders_in_arke,
             win_e_opens_arke: !defaults.win_e_opens_arke,
@@ -2338,7 +2362,7 @@ mod tests {
             autostart: !defaults.autostart,
             keep_running: !defaults.keep_running,
             show_hidden: !defaults.show_hidden,
-            ..Settings::default()
+            ..crate::settings::fresh_profile_settings()
         };
         let keys = |rows: Vec<&'static Row>| rows.iter().map(|r| r.key).collect::<Vec<_>>();
         assert_eq!(keys(changed(&s, None)), ["show-hidden"]);
@@ -2353,7 +2377,7 @@ mod tests {
     /// pane bar's and the navigation group's buttons, `layout.rs`) aren't settings of any row.
     #[test]
     fn user_data_is_no_setting() {
-        let defaults = Settings::default();
+        let defaults = crate::settings::fresh_profile_settings();
         let mut s = Settings {
             favorites: Some(vec![std::path::PathBuf::from(r"C:\w")]),
             menu_hidden: vec!["copy-path".to_owned()],
@@ -2364,7 +2388,7 @@ mod tests {
             pane_bar_order: vec!["delete".to_owned()],
             pane_bar_hidden: vec!["cut".to_owned()],
             nav_hidden: vec!["refresh".to_owned()],
-            ..Settings::default()
+            ..crate::settings::fresh_profile_settings()
         };
         s.shortcuts
             .insert("go_up".to_owned(), vec!["alt-u".to_owned()]);

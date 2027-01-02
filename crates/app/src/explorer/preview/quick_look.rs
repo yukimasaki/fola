@@ -504,6 +504,16 @@ impl PreviewPane {
                                     }),
                                 ))
                         ))
+                        .when(pinned && self.props.file_owner.is_some() && !preview.entry.is_dir_like()
+                            && !arke_core::archive_path::in_archive(&preview.path)
+                            && !arke_core::site::off_disk(&preview.path), |d| {
+                            let path = preview.path.clone();
+                            d.child(super::pane::quiet_button("hover-recycle", crate::assets::Icon::Trash, true,
+                                t!("sel.delete"), cx.listener(move |_, _: &ClickEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    cx.emit(PreviewEvent::RecycleShown(path.clone()));
+                                })))
+                        })
                         .child(super::pane::quiet_button(
                             "hover-close", crate::assets::Icon::Close, true,
                             t!("toast.close"),
@@ -515,6 +525,12 @@ impl PreviewPane {
                 )
                 .child(self.quick_look_middle(preview, window, cx));
             let card = card.children(self.hover_footer(w, window.scale_factor(), cx));
+            let card = card.when(!pinned && self.pin_notice.as_ref()
+                .is_some_and(|(id, _)| *id == self.previewer.generation), |card| {
+                card.child(div().absolute().top(theme::h_ctl()).left(theme::s_8()).right(theme::s_8())
+                    .p(theme::s_8()).rounded(theme::r_4()).bg(theme::overlay())
+                    .shadow(theme::elev_3()).child(t!("hover.pin_limit").into_owned()))
+            });
             #[cfg(windows)]
             let card = card.when(!window.is_maximized() || !floating, |mut card| {
                 use gpui::CursorStyle::*;
@@ -1944,7 +1960,7 @@ impl PreviewPane {
                         // closes with it).
                         Some(cx),
                     ),
-                    _ => Self::preview_body(
+                    _ => Self::preview_body(None,
                         preview,
                         &self.previewer.look_scroll,
                         (
@@ -2128,7 +2144,7 @@ impl PreviewPane {
             .relative()
             .size_full()
             .child(stage)
-            .when(self.hover_image().is_none(), |d| {
+            .when(self.hover_image().is_none() && !self.dock_video(), |d| {
                 d.when(image.frame_count()>1, |d| d.child(div().absolute().top(theme::s_8())
                     .right(theme::s_8()).rounded(theme::r_8()).bg(theme::overlay().opacity(0.8))
                     .child(self.motion_button(cx))))

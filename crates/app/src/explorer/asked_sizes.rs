@@ -32,6 +32,7 @@ pub(super) struct AskedSizes {
     dir: Option<PathBuf>,
     /// By name: being worked out, known, or unreadable.
     sizes: HashMap<Arc<str>, Total>,
+    changed: std::collections::HashSet<Arc<str>>,
     /// Stops the walks when dropped.
     walks: Vec<TotalWalk>,
     /// Bumped whenever `sizes` changes (the selection's totals are kept until it does).
@@ -46,6 +47,7 @@ impl AskedSizes {
     /// Forgets them and stops the walks.
     fn clear(&mut self) {
         self.walks.clear();
+        self.changed.clear();
         self.dir = None;
         if !self.sizes.is_empty() {
             self.sizes.clear();
@@ -101,6 +103,26 @@ impl Explorer {
         if names.is_empty() {
             return;
         }
+        self.ask_named_sizes(dir, names, cx);
+    }
+
+    pub(super) fn recheck_asked_ancestors(&mut self, rel: &str, cx: &mut Context<Self>) {
+        if self.asked_sizes.sizes.is_empty() { return; }
+        let Some(dir) = self.asked_sizes.dir.clone() else { return };
+        let mut names = Vec::new();
+        let mut at = Some(rel);
+        while let Some(name) = at {
+            match self.asked_sizes.sizes.get(name) {
+                Some(Total::Calculating) => { self.asked_sizes.changed.insert(Arc::from(name)); }
+                Some(_) => names.push(Arc::from(name)),
+                None => {}
+            }
+            at = arke_core::tree::parent(name);
+        }
+        if !names.is_empty() { self.ask_named_sizes(dir, names, cx); }
+    }
+
+    fn ask_named_sizes(&mut self, dir: PathBuf, names: Vec<Arc<str>>, cx: &mut Context<Self>) {
         if self.asked_sizes.dir.as_ref() != Some(&dir) {
             self.asked_sizes.clear();
             self.asked_sizes.dir = Some(dir.clone());
@@ -141,6 +163,10 @@ impl Explorer {
         cx: &mut Context<Self>,
     ) {
         if self.asked_sizes.dir.as_deref() != Some(dir) {
+            return;
+        }
+        if self.asked_sizes.changed.remove(&name) {
+            self.ask_named_sizes(dir.to_path_buf(), vec![name], cx);
             return;
         }
         if let Some(bytes) = bytes {

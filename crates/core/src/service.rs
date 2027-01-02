@@ -25,9 +25,12 @@
 //! list stays current.
 
 mod ahead;
+mod network;
+mod recheck;
 mod watch_hub;
 
 pub use ahead::ListAhead;
+pub use recheck::server_reconnected;
 
 use parking_lot::Mutex;
 use rust_i18n::t;
@@ -42,6 +45,7 @@ use crate::entry::Entry;
 use crate::fs::{Change, ChangeEvent, DirIter, Fs, Listed, Outdated};
 use crate::model::Delta;
 use crate::net::{FailKind, NetProbe};
+use crate::pace::Pace;
 use crate::sort::SortSpec;
 
 /// Request generation; bumped by every navigation so stale results can be dropped.
@@ -153,7 +157,7 @@ pub struct DirService {
     probe: Option<Arc<dyn NetProbe>>,
     cache: Arc<Mutex<NetCache>>,
     /// Recheck trigger for the current network folder ([`DirService::recheck`]).
-    recheck: Arc<Mutex<Option<flume::Sender<()>>>>,
+    recheck: Arc<Mutex<Option<Arc<recheck::Recheck>>>>,
     /// The current folder's watch, to stop when it is left.
     watch_stop: Arc<Mutex<Option<watch_hub::WatchId>>>,
     /// The listing this service came with, if it began as a [`ListAhead`].
@@ -175,9 +179,20 @@ const NET_RECHECK_COST_FACTOR: u32 = 10;
 /// Recently listed network folders (memory only).
 #[derive(Default)]
 struct NetCache {
+    // Resolved by the listing thread, including mapped drives. Never query
+    // a network provider to identify a host on the UI thread.
+    last: Option<(PathBuf, String, Option<Instant>)>,
+    // The OS subscription outlives an F5 generation but not navigation.
+    watch: Option<NetworkWatch>,
     dirs: HashMap<String, Cached>,
     /// Oldest first.
     order: VecDeque<String>,
+}
+
+struct NetworkWatch {
+    dir: PathBuf,
+    route: Arc<AtomicU64>,
+    _guard: Box<dyn Send>,
 }
 
 struct Cached {
@@ -267,8 +282,8 @@ impl DirService {
     /// If the current folder is on the network, relists it and sends differences (call when
     /// Arke regains focus). Returns without touching the network; listing runs in the background.
     pub fn recheck(&self) {
-        if let Some(tx) = self.recheck.lock().as_ref() {
-            let _ = tx.try_send(());
+        if let Some(task) = self.recheck.lock().clone() {
+            task.request();
         }
     }
 
@@ -282,6 +297,13 @@ impl DirService {
     /// Generation of the latest [`Self::navigate`]; events with other generations are stale.
     pub fn current_gen(&self) -> Gen {
         self.current.load(Ordering::Acquire)
+    }
+
+    /// Reprioritize this tree's waiting network refreshes. Returns false
+    /// when all of its reads have already started or finished.
+    pub fn prioritize_refresh<'a>(views: impl Iterator<Item=(&'a Self,bool)>) -> bool {
+        let changes=views.map(|(svc,visible)|(Arc::as_ptr(&svc.current) as usize,visible)).collect();
+        network::REFRESH.prioritize(&changes)
     }
 
     /// Starts listing `path`. Returns the new generation immediately and does no I/O itself.
@@ -308,26 +330,37 @@ impl DirService {
             outcome: Arc::new(AtomicU8::new(OUTCOME_PENDING)),
         };
         let requested_at = Instant::now();
-        let spawn = std::thread::Builder::new()
-            .name(format!("list-{generation}"))
-            .spawn(move || {
-                // A bug in background work must not take down the app: a panic becomes a listing
-                // failure.
-                let failed = job.clone();
-                let shown = path.clone();
-                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    job.list_dir(path, opts, requested_at);
-                }));
-                if result.is_err() {
-                    failed.send(IoEvent::ListFailed {
-                        generation,
-                        path: shown,
-                        error: t!("io.internal").into_owned(),
-                        kind: FailKind::Other,
-                    });
-                }
-            });
-        if let Err(err) = spawn {
+        let refresh = {
+            let mut cache = self.cache.lock();
+            if !opts.watch || cache.watch.as_ref().is_some_and(|w| w.dir != path) {
+                cache.watch = None;
+            }
+            cache.last.as_mut().filter(|(dir, _, _)| dir == &path).map(|(_, host, previous)| {
+                let rapid = previous.replace(requested_at).is_some_and(|then| requested_at.saturating_duration_since(then) < Duration::from_millis(350));
+                (host.clone(), if rapid { requested_at + Duration::from_millis(225) } else { requested_at })
+            })
+        };
+        let run = move || {
+            if job.is_stale() { return; }
+            // A bug in background work must not take down the app: a panic becomes a listing
+            // failure.
+            let failed = job.clone();
+            let shown = path.clone();
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                job.list_dir(path, opts, requested_at);
+            }));
+            if result.is_err() {
+                failed.send(IoEvent::ListFailed {
+                    generation,
+                    path: shown,
+                    error: t!("io.internal").into_owned(),
+                    kind: FailKind::Other,
+                });
+            }
+        };
+        if let Some((host, due)) = refresh {
+            network::REFRESH.submit(Arc::as_ptr(&self.current) as usize, host, due, run);
+        } else if let Err(err) = std::thread::Builder::new().name(format!("list-{generation}")).spawn(run) {
             log::error!("failed to spawn listing thread: {err}");
         }
         generation
@@ -350,12 +383,12 @@ impl DirService {
     pub fn cancel(&self) {
         self.current.fetch_add(1, Ordering::AcqRel);
         self.stop_threads();
+        self.cache.lock().watch = None;
     }
 
-    /// Stops the previous folder's watch and wakes its recheck thread to quit (call after bumping
+    /// Stops the previous watch and cancels queued rechecks (call after bumping
     /// the generation: a watch that registers later sees it is stale and stops by itself).
     fn stop_threads(&self) {
-        // Dropping the sender ends the recheck thread's wait.
         drop(self.recheck.lock().take());
         let stop = self.watch_stop.lock().take();
         if let Some(id) = stop
@@ -386,7 +419,7 @@ struct Job {
     sink: Sink,
     probe: Option<Arc<dyn NetProbe>>,
     cache: Arc<Mutex<NetCache>>,
-    recheck: Arc<Mutex<Option<flume::Sender<()>>>>,
+    recheck: Arc<Mutex<Option<Arc<recheck::Recheck>>>>,
     watch_stop: Arc<Mutex<Option<watch_hub::WatchId>>>,
     #[cfg(test)]
     wakeups: Arc<std::sync::atomic::AtomicUsize>,
@@ -432,6 +465,7 @@ impl Job {
             )
             .is_ok();
         if first {
+            self.cancel_watch();
             self.send(IoEvent::ListFailed {
                 generation: self.generation,
                 path,
@@ -530,10 +564,9 @@ impl Job {
         if let (Some(probe), Some(server)) = (self.probe.clone(), crate::net::server_of(unc)) {
             let job = self.clone();
             let path = path.to_path_buf();
-            let _ = std::thread::Builder::new()
-                .name(format!("probe-{}", self.generation))
-                .spawn(move || {
-                    if !crate::net::probe_trusted(&server) {
+            network::PROBE.submit(Arc::as_ptr(&job.current) as usize, server.clone(), Instant::now(), move || {
+                    if job.is_stale() || job.outcome.load(Ordering::Acquire) != OUTCOME_PENDING
+                        || !crate::net::probe_trusted(&server) {
                         return;
                     }
                     let reach = probe.reach(&server);
@@ -561,7 +594,7 @@ impl Job {
     /// Starts listing `path`: its entries, or for `\\server` its shares (there is no folder to
     /// list; the bool says so). On failure reports it (or that `path` is a file) and returns
     /// `None`.
-    fn open_listing(&self, path: &Path, network: bool) -> Option<(Listed, bool)> {
+    fn open_listing(&self, path: &Path, network: bool, previously_populated: bool) -> Option<(Listed, bool)> {
         let server = self.probe.as_ref().zip(crate::net::share_server(path));
         let listed = if let Some((probe, server)) = server {
             probe.shares(server).map(|shares| {
@@ -570,9 +603,36 @@ impl Job {
                 Listed::from(entries)
             })
         } else {
-            let job = self.clone();
-            self.fs
-                .read_dir_until(path, Box::new(move || job.is_stale()))
+            let read = || {
+                let job = self.clone();
+                self.fs.read_dir_until(path, Box::new(move || job.is_stale()))
+            };
+            let mut first = read();
+            if network {
+                // Peek only before publishing any items. Replay the first item on success.
+                let retry = match &mut first {
+                    Err(err) => transient_listing_error(err),
+                    Ok(list) => {
+                        let mut entries = std::mem::replace(&mut list.entries, Box::new(std::iter::empty())).peekable();
+                        let retry = match entries.peek() {
+                            None => previously_populated,
+                            Some(Err(err)) => transient_listing_error(err),
+                            Some(Ok(_)) => false,
+                        };
+                        list.entries = Box::new(entries);
+                        retry
+                    }
+                };
+                if retry {
+                    drop(first);
+                    std::thread::sleep(std::time::Duration::from_millis(120));
+                    if self.is_stale() || self.outcome.load(Ordering::Acquire) == OUTCOME_FAILED {
+                        return None;
+                    }
+                    first = read();
+                }
+            }
+            first
         };
         match listed {
             Ok(listed) => Some((listed, server.is_some())),
@@ -601,11 +661,7 @@ impl Job {
         {
             return false;
         }
-        if let Some(id) = self.watch_stop.lock().take()
-            && let Some(hub) = watch_hub::hub()
-        {
-            let _ = hub.send(watch_hub::Msg::Stop(id));
-        }
+        self.cancel_watch();
         if !self.is_stale() {
             self.send(IoEvent::FolderShortcut {
                 generation: self.generation,
@@ -623,6 +679,13 @@ impl Job {
         let generation = self.generation;
         let unc = self.probe.as_ref().and_then(|p| p.unc(&path));
         let network = unc.is_some();
+        {
+            let mut cache = self.cache.lock();
+            if self.is_stale() { return; }
+            if cache.last.as_ref().is_none_or(|(dir, _, _)| dir != &path) || !network {
+                cache.last = unc.as_deref().map(|p| (path.clone(), crate::net::server_of(p).unwrap_or_default(), None));
+            }
+        }
         let showed_cache = unc
             .as_deref()
             .is_some_and(|unc| self.start_network(&path, unc, opts, requested_at));
@@ -632,7 +695,20 @@ impl Job {
             self.fail(path, error, kind);
             return;
         }
-        let Some((listed, shares)) = self.open_listing(&path, network) else {
+        let previously_populated = showed_cache && self.cache.lock().get(&path, opts.show_hidden)
+            .is_some_and(|(items, _, _)| !items.is_empty());
+        // On SMB even opening the iterator may capture the directory contents.
+        // Arm before that read, but never hold up a listing for a stalled watcher.
+        let host = unc.as_deref().and_then(crate::net::server_of)
+            .filter(|_| opts.watch && crate::net::share_server(&path).is_none()
+                && !crate::archive_path::in_archive(&path));
+        let prewatch = host.is_some();
+        let late = host.and_then(|host| self.arm_before_read(host, path.clone(), opts.show_hidden));
+        if self.is_stale() || self.outcome.load(Ordering::Acquire) == OUTCOME_FAILED {
+            return;
+        }
+        let Some((listed, shares)) = self.open_listing(&path, network, previously_populated) else {
+            if prewatch { self.cancel_watch(); }
             return;
         };
         if self.is_stale() {
@@ -654,13 +730,19 @@ impl Job {
 
         // Start watching during the listing so changes made meanwhile aren't missed
         // (the UI queues them until the full snapshot arrives).
-        if opts.watch {
+        if opts.watch && !prewatch {
             let job = self.clone();
             let dir = path.clone();
             let outdated = listed.outdated;
-            let _ = std::thread::Builder::new()
-                .name(format!("watch-{generation}"))
-                .spawn(move || job.watch_dir(&dir, opts.show_hidden, outdated));
+            if let Some(host) = unc.as_deref().and_then(crate::net::server_of) {
+                network::WATCH.submit(Arc::as_ptr(&job.current) as usize, host, Instant::now(), move || {
+                    job.watch_dir(&dir, opts.show_hidden, outdated, false);
+                });
+            } else {
+                let _ = std::thread::Builder::new()
+                    .name(format!("watch-{generation}"))
+                    .spawn(move || job.watch_dir(&dir, opts.show_hidden, outdated, false));
+            }
         }
 
         let mut markers = 0u8;
@@ -739,6 +821,11 @@ impl Job {
             crate::remote::Logged(&path)
         );
         if network {
+            if !self.is_stale()
+                && let Some(host) = unc.as_deref().and_then(crate::net::server_of)
+            {
+                server_reconnected(&host);
+            }
             self.remember_network(&path, &entries, opts, hidden_count);
         }
         self.send(IoEvent::Listing {
@@ -755,6 +842,78 @@ impl Job {
             },
             cached: false,
         });
+        if let Some(late) = late {
+            self.bridge_watch_gap(&late, 1);
+        }
+    }
+
+    // Only the listing worker waits. A slow or queued registration can finish
+    // on either side of the snapshot, so the second finisher schedules one diff.
+    fn arm_before_read(
+        &self,
+        host: String,
+        dir: PathBuf,
+        show_hidden: bool,
+    ) -> Option<Arc<AtomicU8>> {
+        // Rebind the existing stream before enumerating. A rescan or disconnect
+        // invalidates the route so that a dead subscription is never reused.
+        if let Some(hub) = watch_hub::hub() {
+            let mut cache = self.cache.lock();
+            if let Some(watch) = &cache.watch && watch.dir == dir {
+                let mut stop = self.watch_stop.lock();
+                if self.is_stale() || self.outcome.load(Ordering::Acquire)==OUTCOME_FAILED { return None; }
+                let id = watch_hub::next_id();
+                let watched = watch_hub::Watched::new(self.clone(), dir.clone(), show_hidden);
+                let _ = hub.send(watch_hub::Msg::Add(id, Box::new(watched)));
+                if watch.route.try_update(Ordering::AcqRel, Ordering::Acquire, |old| (old != 0).then_some(id)).is_ok() {
+                    *stop = Some(id);
+                    return None;
+                }
+                let _ = hub.send(watch_hub::Msg::Stop(id));
+                cache.watch = None;
+            }
+        }
+        let (armed, ready) = flume::bounded(1);
+        let late = Arc::new(AtomicU8::new(0));
+        let finished = Arc::clone(&late);
+        let job = self.clone();
+        network::WATCH.submit(Arc::as_ptr(&job.current) as usize, host, Instant::now(), move || {
+            if job.clone().watch_dir(&dir, show_hidden, None, true) {
+                let _ = armed.send(());
+                job.bridge_watch_gap(&finished,2);
+            }else{
+                job.bridge_watch_gap(&finished,3);
+            }
+        });
+        ready.recv_timeout(Duration::from_millis(40)).is_err().then_some(late)
+    }
+
+    // The listing (1) and watch registration (2 succeeded, 3 failed)
+    // can finish in either order. Only the second side may schedule work.
+    fn bridge_watch_gap(&self, finished: &AtomicU8, side: u8) {
+        let previous = finished.swap(side, Ordering::AcqRel);
+        if previous == 0 {
+            return;
+        }
+        let task = self.recheck.lock().clone();
+        if let Some(task) = task
+            && !self.is_stale()
+        {
+            if side == 3 || previous == 3 {
+                task.retry_watch(0);
+            } else {
+                task.request();
+            }
+        }
+    }
+
+    fn cancel_watch(&self) {
+        let mut cache = self.cache.lock();
+        if !self.is_stale() { cache.watch = None; }
+        let mut stop = self.watch_stop.lock();
+        if !self.is_stale() && let Some(id) = stop.take() && let Some(hub) = watch_hub::hub() {
+            let _ = hub.send(watch_hub::Msg::Stop(id));
+        }
     }
 
     #[cfg(test)]
@@ -772,40 +931,65 @@ impl Job {
     /// A folder in an archive is listed from the state its file was in before this: if that is
     /// `outdated` once the watch is open, nothing told of the change, and the folder is listed
     /// again as if the watch had.
-    fn watch_dir(self, dir: &Path, show_hidden: bool, outdated: Option<Outdated>) {
+    fn watch_dir(self, dir: &Path, show_hidden: bool, outdated: Option<Outdated>, network: bool) -> bool {
         let Some(hub) = watch_hub::hub() else {
-            return;
+            return false;
         };
         let id = watch_hub::next_id();
         {
             // Checked under the lock, so a navigation either sees this watch or runs before the
             // check.
             let mut stop = self.watch_stop.lock();
-            if self.is_stale() {
-                return;
+            if self.is_stale() || self.outcome.load(Ordering::Acquire)==OUTCOME_FAILED {
+                return false;
             }
             *stop = Some(id);
         }
         let fs = Arc::clone(&self.fs);
-        let watched = watch_hub::Watched::new(self, dir.to_path_buf(), show_hidden);
+        let watched = watch_hub::Watched::new(self.clone(), dir.to_path_buf(), show_hidden);
         let _ = hub.send(watch_hub::Msg::Add(id, Box::new(watched)));
         let events = hub.clone();
+        let route = network.then(|| Arc::new(AtomicU64::new(id)));
+        let target = route.clone();
         let opened = fs.watch_changes(
             dir,
             Box::new(move |event| {
-                let _ = events.send(watch_hub::Msg::Event(id, event));
+                let id = target.as_ref().map_or(id, |route| {
+                    if matches!(event, ChangeEvent::Rescan) { route.swap(0,Ordering::AcqRel) }
+                    else { route.load(Ordering::Acquire) }
+                });
+                if id != 0 { let _ = events.send(watch_hub::Msg::Event(id, event)); }
             }),
         );
         match opened {
             Ok(guard) => {
-                let _ = hub.send(watch_hub::Msg::Armed(id, guard));
+                if let Some(route) = route {
+                    let mut cache = self.cache.lock();
+                    if self.is_stale() || self.outcome.load(Ordering::Acquire)==OUTCOME_FAILED {
+                        let _=hub.send(watch_hub::Msg::Stop(id));
+                        return false;
+                    }
+                    cache.watch = Some(NetworkWatch {dir:dir.to_owned(), route, _guard:guard});
+                } else {
+                    let _ = hub.send(watch_hub::Msg::Armed(id, guard));
+                }
                 if outdated.is_some_and(|outdated| outdated()) {
                     let _ = hub.send(watch_hub::Msg::Event(id, ChangeEvent::Rescan));
                 }
+                true
             }
             Err(err) => {
                 log::warn!("cannot watch {}: {err}", crate::remote::Logged(dir));
+                if network && !self.is_stale() {
+                    let task = self.recheck.lock().clone();
+                    if let Some(task) = task
+                        && !self.is_stale()
+                    {
+                        task.watch_error(&err);
+                    }
+                }
                 let _ = hub.send(watch_hub::Msg::Stop(id));
+                false
             }
         }
     }
@@ -819,21 +1003,16 @@ impl Job {
         hidden_count: usize,
     ) {
         if opts.watch {
-            let (tx, rx) = flume::bounded(1);
-            {
-                // Under the lock: a navigation since then has already cleared the slot.
-                let mut slot = self.recheck.lock();
-                if self.is_stale() {
-                    return;
-                }
-                *slot = Some(tx);
+            let mut slot = self.recheck.lock();
+            if self.is_stale() {
+                return;
             }
-            let job = self.clone();
-            let dir = path.to_path_buf();
-            let seen = Arc::clone(entries);
-            let _ = std::thread::Builder::new()
-                .name(format!("recheck-{}", self.generation))
-                .spawn(move || job.recheck_dir(&dir, seen, opts.show_hidden, &rx));
+            *slot = Some(recheck::Recheck::new(
+                self.clone(),
+                path.to_path_buf(),
+                Arc::clone(entries),
+                opts.show_hidden,
+            ));
         }
         if entries.len() <= NET_CACHE_MAX_ENTRIES {
             self.cache.lock().put(
@@ -849,104 +1028,15 @@ impl Job {
         }
     }
 
-    /// Network folder recheck: on each signal, relist once and send only differences, as often as
-    /// [`NET_RECHECK_COST_FACTOR`] allows. Skipped while the server is unreachable (the view is
-    /// not cleared).
-    fn recheck_dir(
-        self,
-        dir: &Path,
-        first: Arc<Vec<Entry>>,
-        show_hidden: bool,
-        wake: &flume::Receiver<()>,
-    ) {
-        type Fingerprint = (EntryKindKey, u64, Option<std::time::SystemTime>, u32);
-        type EntryKindKey = u8;
-        let fingerprint = |e: &Entry| -> Fingerprint {
-            let kind = match e.kind {
-                crate::entry::EntryKind::Dir => 0,
-                crate::entry::EntryKind::File => 1,
-                crate::entry::EntryKind::Link { .. } => 2,
-            };
-            (kind, e.size, e.modified, e.attributes)
-        };
-        // Made at the first signal: most folders are left before one comes.
-        let mut first = Some(first);
-        let mut last: HashMap<Arc<str>, Fingerprint> = HashMap::new();
-        // When the folder may be listed again.
-        let mut due = Instant::now();
-        loop {
-            // Wait for a signal; leaving the folder drops the sender, which ends the wait.
-            let signal = wake.recv();
-            self.woke();
-            if signal.is_err() || self.is_stale() {
-                return;
-            }
-            // Soon after the last time, it waits until then; more signals ask for the same.
-            while let Some(wait) = due.checked_duration_since(Instant::now()) {
-                match wake.recv_timeout(wait) {
-                    Ok(()) => {}
-                    Err(flume::RecvTimeoutError::Timeout) => break,
-                    Err(flume::RecvTimeoutError::Disconnected) => return,
-                }
-            }
-            if let Some(first) = first.take() {
-                last = first
-                    .iter()
-                    .map(|e| (Arc::clone(&e.name), fingerprint(e)))
-                    .collect();
-            }
-            let started = Instant::now();
-            let Ok(iter) = self.fs.read_dir(dir) else {
-                continue;
-            };
-            let mut now: HashMap<Arc<str>, Fingerprint> = HashMap::with_capacity(last.len());
-            let mut upserts = Vec::new();
-            let mut broken = false;
-            for entry in iter {
-                if self.is_stale() {
-                    return;
-                }
-                let Ok(entry) = entry else {
-                    broken = true;
-                    break;
-                };
-                if entry.concealed(show_hidden) {
-                    continue;
-                }
-                let fp = fingerprint(&entry);
-                let (name, old) = last
-                    .remove_entry(&entry.name)
-                    .map_or_else(|| (Arc::clone(&entry.name), None), |(n, fp)| (n, Some(fp)));
-                if old != Some(fp) {
-                    upserts.push(entry);
-                }
-                now.insert(name, fp);
-            }
-            let removed: Vec<Arc<str>> = if broken {
-                // The connection was lost on the way: what wasn't read yet isn't gone.
-                last.extend(now);
-                Vec::new()
-            } else {
-                due = Instant::now() + started.elapsed().saturating_mul(NET_RECHECK_COST_FACTOR);
-                std::mem::replace(&mut last, now).into_keys().collect()
-            };
-            if upserts.is_empty() && removed.is_empty() {
-                continue;
-            }
-            self.send(IoEvent::Delta {
-                generation: self.generation,
-                delta: Delta { upserts, removed },
-            });
-        }
-    }
-
     /// Sends the delta for `changes` in `dir`, if there is one. Stats only the changes the
-    /// notification didn't describe.
-    fn send_delta(&self, dir: &Path, changes: Vec<Change>, show_hidden: bool) {
+    /// notification didn't describe. Returns whether one of those is gone and was named by what
+    /// looks like its short name: only a relist tells which listed item it was ([`gone_unnamed`]).
+    fn send_delta(&self, dir: &Path, changes: Vec<Change>, show_hidden: bool) -> bool {
         let mut delta = Delta {
             upserts: Vec::new(),
             removed: Vec::new(),
         };
+        let mut unnamed = false;
         for change in changes {
             match change {
                 Change::Present(_, entry) if entry.concealed(show_hidden) => {
@@ -960,21 +1050,27 @@ impl Job {
                 }
                 Change::Unknown(path) => {
                     if let Some(name) = path.file_name() {
-                        self.stat_into(&dir.join(name), show_hidden, &mut delta);
+                        let there = self.stat_into(&dir.join(name), show_hidden, &mut delta);
+                        unnamed |= !there && gone_unnamed(name);
                     }
                 }
             }
         }
         if !delta.is_empty() {
+            if let Some(task) = self.recheck.lock().clone() && !self.is_stale() {
+                task.watched(&delta);
+            }
             self.send(IoEvent::Delta {
                 generation: self.generation,
                 delta,
             });
         }
+        unnamed
     }
 
-    /// Adds what `full` is now to `delta`: the entry, or its removal if gone or hidden.
-    fn stat_into(&self, full: &Path, show_hidden: bool, delta: &mut Delta) {
+    /// Adds what `full` is now to `delta`: the entry, or its removal if gone or hidden. Returns
+    /// whether it is there.
+    fn stat_into(&self, full: &Path, show_hidden: bool, delta: &mut Delta) -> bool {
         let name = full
             .file_name()
             .map_or_default(|n| n.to_string_lossy().into_owned());
@@ -989,11 +1085,22 @@ impl Job {
                     }
                     None => delta.upserts.push(entry),
                 }
+                true
             }
             // Gone, or now hidden: remove from the list.
-            _ => delta.removed.push(name.into()),
+            found => {
+                delta.removed.push(name.into());
+                found.is_ok()
+            }
         }
     }
+}
+
+/// Whether the item a notification says is gone as `name` may be listed under another name: a
+/// program that opens a file by its 8.3 short name and deletes it (file shredders do, #3068) has
+/// it reported as that, and with the file gone nothing says any more which long name it had.
+fn gone_unnamed(name: &std::ffi::OsStr) -> bool {
+    crate::path::short_name_like(&name.to_string_lossy())
 }
 
 /// From this many entries on, how much room a list has matters: it grows as [`make_room`] says and
@@ -1037,6 +1144,14 @@ pub fn resort(entries: &[Entry], spec: SortSpec) -> Vec<Entry> {
     let mut v = entries.to_vec();
     spec.sort(&mut v);
     v
+}
+
+/// [`resort`] on the UI thread; `None` when there are too many entries for that: list the folder
+/// again in the new order instead.
+pub fn resort_at_once(entries: &[Entry], spec: SortSpec) -> Option<Vec<Entry>> {
+    static PACE: Pace = Pace::new(2_000);
+    PACE.fits(entries.len())
+        .then(|| PACE.time(entries.len(), || resort(entries, spec)))
 }
 
 #[cfg(test)]
@@ -1392,6 +1507,124 @@ mod tests {
 
     /// No watch events for network folders and no polling: recheck (Arke regains focus) relists
     /// and sends both additions and removals.
+    #[test]
+    fn empty_network_revisit_retries_once_without_duplicate_items() {
+        let fs = FakeFs::new();
+        let path = PathBuf::from(r"\\retry-nas\share\docs");
+        let (svc, events, _) = network_service(Arc::clone(&fs) as Arc<dyn Fs>, crate::net::Reach::Up);
+        for (size, calls) in [(0,1), (3,2), (0,4)] {
+            if calls == 4 {
+                for n in 0..3 { fs.remove(&path, &format!("file_{n:06}.txt")); }
+            } else {
+                fs.insert_many(&path, size);
+            }
+            let generation = svc.navigate(path.clone(), opts(false));
+            assert!(wait_for(&events, Duration::from_secs(3), |e| matches!(e,
+                IoEvent::Listing { generation:g, complete:true, entries,.. } if *g==generation && entries.len()==size
+            )));
+            assert_eq!(fs.listings_of(&path),calls);
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn network_recheck_pauses_only_on_confirmed_disconnect_and_resumes() {
+        let fs = FakeFs::new();
+        let path = PathBuf::from(r"\\recheck-test\share\dir");
+        fs.insert_many(&path, 1);
+        let (svc, events, probe) =
+            network_service(Arc::clone(&fs) as Arc<dyn Fs>, crate::net::Reach::Up);
+        svc.navigate(path.clone(), opts(true));
+        assert!(wait_for(&events, Duration::from_secs(3), |e| matches!(
+            e,
+            IoEvent::Listing { complete: true, .. }
+        )));
+        let task = svc.recheck.lock().clone().unwrap();
+        *probe.0.lock() = crate::net::Reach::Down;
+        task.watch_error(&std::io::Error::from_raw_os_error(5));
+        fs.add_file(&path, "allowed", 1);
+        svc.recheck();
+        assert!(wait_for(
+            &events,
+            Duration::from_secs(3),
+            |e| matches!(e,IoEvent::Delta{delta,..} if delta.upserts.iter().any(|x|x.name.as_ref()=="allowed"))
+        ));
+        task.watch_error(&std::io::Error::from_raw_os_error(53));
+        let baseline = fs.read_dir_calls();
+        fs.add_file(&path, "resumed", 1);
+        for _ in 0..288 {
+            svc.recheck();
+        }
+        server_reconnected("other-host");
+        std::thread::sleep(Duration::from_millis(80));
+        assert_eq!(baseline, fs.read_dir_calls());
+        *probe.0.lock() = crate::net::Reach::Up;
+        server_reconnected("RECHECK-TEST");
+        assert!(wait_for(
+            &events,
+            Duration::from_secs(3),
+            |e| matches!(e,IoEvent::Delta{delta,..} if delta.upserts.iter().any(|x|x.name.as_ref()=="resumed"))
+        ));
+    }
+
+    #[test]
+    fn recheck_shared_queue_recovers_missed_changes_in_many_folders() {
+        let fs = FakeFs::new();
+        let mut folders = Vec::new();
+        for i in 0..100 {
+            let path = PathBuf::from(format!(r"\\nas\share\d{i}"));
+            fs.insert_dir(&path, vec![Entry::new("old", EntryKind::File, 1, None, 0)]);
+            let (svc, events, _) =
+                network_service(Arc::clone(&fs) as Arc<dyn Fs>, crate::net::Reach::Up);
+            svc.navigate(path.clone(), opts(true));
+            folders.push((path, svc, events));
+        }
+        for (path, _, events) in &folders {
+            assert!(wait_for(events, Duration::from_secs(5), |e| matches!(
+                e,
+                IoEvent::Listing { complete: true, .. }
+            )));
+            fs.remove(path, "old");
+            fs.add_file(path, "missed", 17);
+        }
+        for (_, svc, _) in &folders {
+            svc.recheck();
+        }
+        for (_, _, events) in &folders {
+            assert!(wait_for(
+                events,
+                Duration::from_secs(5),
+                |e| matches!(e, IoEvent::Delta { delta, .. }
+                if delta.upserts.iter().any(|u| &*u.name == "missed")
+                    && delta.removed.iter().any(|r| &**r == "old"))
+            ));
+        }
+    }
+
+    #[test]
+    #[cfg_attr(not(windows), ignore = "UNC paths")]
+    fn refresh_reuses_the_watch_until_cancel_and_delivers_to_new_generation(){
+        let fs=FakeFs::new();
+        let path=PathBuf::from(r"\\nas\share\reuse");
+        fs.insert_many(&path,2);
+        let (svc,events,_)=network_service(Arc::clone(&fs) as Arc<dyn Fs>,crate::net::Reach::Up);
+        svc.navigate(path.clone(),opts(true));
+        let end=Instant::now()+Duration::from_secs(3);
+        while svc.cache.lock().watch.is_none() && Instant::now()<end {std::thread::sleep(Duration::from_millis(5));}
+        let route=Arc::clone(&svc.cache.lock().watch.as_ref().unwrap().route);
+        let g=svc.navigate(path.clone(),opts(true));
+        assert!(wait_for(&events,Duration::from_secs(3),|ev| matches!(ev,
+            IoEvent::Listing{generation,complete:true,cached:false,..} if *generation==g)));
+        assert!(Arc::ptr_eq(&route,&svc.cache.lock().watch.as_ref().unwrap().route));
+        assert_eq!(fs.watcher_count(&path),1);
+        fs.add_file(&path,"added",1);
+        fs.emit_changed(&path,&["added"]);
+        assert!(wait_for(&events,Duration::from_secs(2),|ev|matches!(ev,
+            IoEvent::Delta{generation,delta} if *generation==g && delta.upserts.iter().any(|e|e.name.as_ref()=="added"))));
+        svc.cancel();
+        assert_eq!(fs.watcher_count(&path),0);
+    }
+
     #[test]
     fn network_folders_are_rechecked_on_request() {
         let fs = FakeFs::new();
@@ -1926,7 +2159,7 @@ mod tests {
         let (svc, events) = service(FakeFs::new());
         let svc = svc.with_probe(Arc::new(HungProbe));
         let started = Instant::now();
-        let generation = svc.navigate(PathBuf::from(r"\\sleeping-nas"), opts(false));
+        let generation = svc.navigate(PathBuf::from(r"\\sleeping-nas-shares"), opts(false));
         assert!(wait_for(&events, Duration::from_secs(3), |e| matches!(
             e,
             IoEvent::ListFailed { generation: g, kind: FailKind::Offline, .. } if *g == generation
@@ -2168,6 +2401,78 @@ mod tests {
         svc.cancel();
     }
 
+    fn asks_for_relist(events: &Events) -> bool {
+        wait_for(events, Duration::from_secs(2), |e| {
+            matches!(e, IoEvent::NeedsRescan { .. })
+        })
+    }
+
+    /// An item reported gone by its short name, described or not, has the folder listed again;
+    /// one gone by a name that can't be a short one doesn't (#3068).
+    #[test]
+    #[cfg_attr(not(windows), ignore = "written with Windows paths")]
+    fn an_item_gone_by_its_short_name_asks_for_a_relist() {
+        let dir = PathBuf::from(r"C:\w");
+        let change = |change: &dyn Fn(PathBuf) -> Change, name: &str| {
+            let fake = FakeFs::new();
+            fake.insert_many(&dir, 2);
+            let fs = Arc::new(Describing {
+                inner: fake,
+                stats: std::sync::atomic::AtomicUsize::new(0),
+                on_change: Mutex::new(None),
+            });
+            let (svc, events) = service(Arc::clone(&fs) as Arc<dyn Fs>);
+            svc.navigate(dir.clone(), opts(true));
+            fs.send(vec![change(dir.join(name))]);
+            (svc, events)
+        };
+        for described in [Change::Removed, Change::Unknown] {
+            let (_svc, events) = change(&described, "ALONGN~1.TXT");
+            assert!(asks_for_relist(&events), "{:?}", events.lock());
+            let (_svc, events) = change(&described, "~$file_000000.txt");
+            let sent = |e: &IoEvent| matches!(e, IoEvent::Delta { .. });
+            assert!(wait_for(&events, Duration::from_secs(2), sent));
+            assert!(
+                !events
+                    .lock()
+                    .iter()
+                    .any(|e| matches!(e, IoEvent::NeedsRescan { .. }))
+            );
+        }
+    }
+
+    /// The real thing: a program overwrites a file, empties it and deletes it, all by its 8.3
+    /// path, as file shredders do (#3068).
+    #[test]
+    #[cfg(windows)]
+    fn a_file_shredded_by_its_short_path_asks_for_a_relist() {
+        use std::os::windows::ffi::OsStringExt as _;
+        use windows::Win32::Storage::FileSystem::GetShortPathNameW;
+        use windows::core::PCWSTR;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a long name of a file.txt");
+        std::fs::write(&file, "secret").unwrap();
+        let long = crate::wide(file.as_os_str());
+        let mut buf = [0u16; crate::path::MAX_PATH];
+        // SAFETY: both buffers live through the call.
+        let len = unsafe { GetShortPathNameW(PCWSTR(long.as_ptr()), Some(&mut buf)) } as usize;
+        let short = PathBuf::from(std::ffi::OsString::from_wide(&buf[..len]));
+        if short.file_name() == file.file_name() {
+            return; // This drive keeps no short names.
+        }
+        let (svc, events) = service(Arc::new(RealFs));
+        svc.navigate(dir.path().to_path_buf(), opts(true));
+        assert!(shows(&events, &["a long name of a file.txt"]));
+        // Once the folder is watched, a new file shows.
+        std::fs::write(dir.path().join("other.txt"), "x").unwrap();
+        assert!(shows(&events, &["a long name of a file.txt", "other.txt"]));
+        std::fs::write(&short, "000000").unwrap();
+        std::fs::write(&short, "").unwrap();
+        std::fs::remove_file(&short).unwrap();
+        assert!(asks_for_relist(&events), "{:?}", events.lock());
+        svc.cancel();
+    }
+
     /// Many folders watched at once (tabs, panes, the tree) each get their own deltas from the
     /// shared watch thread, and leaving one stops only its watch.
     #[test]
@@ -2282,4 +2587,18 @@ mod tests {
             IoEvent::Listing { generation: g, complete: true, .. } if *g == generation
         )));
     }
+}
+
+fn transient_listing_error(err: &std::io::Error) -> bool {
+    use std::io::ErrorKind;
+    matches!(err.kind(), ErrorKind::Interrupted | ErrorKind::TimedOut | ErrorKind::WouldBlock
+        | ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted)
+        || cfg!(windows) && matches!(err.raw_os_error(), Some(54 | 59 | 64 | 121 | 1237))
+}
+
+#[test]
+fn network_retry_is_limited_to_transient_errors() {
+    use std::io::ErrorKind::*;
+    for k in [TimedOut, ConnectionReset, Interrupted] { assert!(transient_listing_error(&k.into())); }
+    for k in [PermissionDenied, NotFound, InvalidInput] { assert!(!transient_listing_error(&k.into())); }
 }

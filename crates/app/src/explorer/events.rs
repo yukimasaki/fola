@@ -226,6 +226,7 @@ impl Explorer {
             } => self.handle_op_finished(verb, result, *follow, cx),
             AppEvent::ConflictAsk(ask) => self.handle_conflict_ask(ask, cx),
             AppEvent::BinAsk(ask) => self.handle_bin_ask(ask, cx),
+            AppEvent::SafetyAsk(ask) => self.handle_safety_ask(ask, cx),
             AppEvent::Notice(Ok(msg)) => {
                 self.notice.text = Some(msg);
                 cx.notify();
@@ -241,8 +242,8 @@ impl Explorer {
             AppEvent::ExtractProgress { job, progress } => {
                 self.handle_extract_progress(job, progress, cx);
             }
-            AppEvent::FolderSize { dir, name, bytes } => {
-                self.handle_folder_size(&dir, name, bytes, cx);
+            AppEvent::FolderSize { queue, name, bytes } => {
+                self.handle_folder_size(&queue, name, bytes, cx);
             }
             AppEvent::AskedFolderSize { dir, name, bytes } => {
                 self.handle_asked_size(&dir, name, bytes, cx);
@@ -306,6 +307,12 @@ impl Explorer {
         }
     }
 
+    pub(super) fn watched_change(&self, cx: &mut Context<Self>) {
+        if crate::plugins::TAB_ACTIONS.active(cx) {
+            cx.emit(ExplorerEvent::WatchedChange);
+        }
+    }
+
     pub(super) fn handle_io(&mut self, event: IoEvent, cx: &mut Context<Self>) {
         let current = self.dir_service.current_gen();
         match event {
@@ -324,6 +331,7 @@ impl Explorer {
                     let kind = pending.kind;
                     let stepped = self.commit_navigation(pending, &path, sorted_by);
                     self.folder_view_on_commit(folder_view, cx);
+                    self.refresh_local_options(cx);
                     // A shortcut may resolve to a different directory than the request.
                     let actual = self.display.visibility.shows(&path);
                     if actual != self.display.show_hidden {
@@ -385,8 +393,8 @@ impl Explorer {
                 self.list_failed(path, error, kind, cx);
             }
             IoEvent::Delta { generation, delta } if generation == current => {
-                if !delta.is_empty() && crate::plugins::TAB_ACTIONS.active(cx) {
-                    cx.emit(ExplorerEvent::WatchedChange);
+                if !delta.is_empty() {
+                    self.watched_change(cx);
                 }
                 self.folder_contents_changed(cx);
                 self.apply_folder_delta(generation, delta, cx);

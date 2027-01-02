@@ -138,6 +138,9 @@ impl Render for Workspace {
         let rows_h = self.top_rows_height(cx);
         // What the sidebar draws from the window, as of this frame: it redraws only if that
         // changed.
+        self.title_layout.tint = self.tools.window_color.map(|color| {
+            crate::plugins::title::Tint::individual(color, window.is_window_active(), cx)
+        });
         let props = self.sidebar_props(window, cx);
         self.sidebar.update(cx, |s, cx| s.set_props(props, cx));
         self.begin_layout_frame(cx);
@@ -427,7 +430,7 @@ impl Render for Workspace {
             .children(place_menu)
             .children(questions)
             // One note at a time in the corner.
-            .map(|d| match Self::render_unsaved_note(cx) {
+            .map(|d| match Self::render_unsaved_note(window, cx) {
                 Some(note) => d.child(note),
                 None => d
                     .children(self.render_welcome_tip(cx))
@@ -632,7 +635,7 @@ impl Workspace {
             .flex()
             .flex_1()
             .min_h_0()
-            .children(crate::plugins::title::highlight(window, cx))
+            .children(crate::plugins::title::highlight(window, self.title_layout.tint, cx))
             .child(left)
             .child(content)
             .when(!gone, |d| d.children(self.render_sidebar_edge(cx)))
@@ -755,6 +758,17 @@ impl Workspace {
             .find(|&ix| self.shown_on_strip(ix))
             .unwrap_or(part.tabs.start);
         // Its highlight travels to the new one when it changes (#605).
+        let backdrop = self.title_layout.tint
+            .filter(|_| in_title)
+            .and_then(|tint| tint.backdrop(part.is_right()));
+        let title_strength = crate::plugins::tab_style::title_strength(in_title, theme::is_dark());
+        let active_backdrop = if title_strength.is_some() {
+            backdrop.or_else(|| Some(crate::plugins::title::default_tab_backdrop(
+                self.title_layout.tint.is_none() && window.is_window_active(), part.is_right(), cx,
+            )))
+        } else {
+            backdrop
+        };
         let shown_id = self.tabs.get(shown).map(|t| t.id);
         self.sidebar.read(cx).tabs_glide[side].target(shown_id.as_ref());
 
@@ -997,8 +1011,13 @@ impl Workspace {
                     })
                     .child({
                         let strip_close = self.strip_close_shown(ix);
-                        self.sidebar
-                            .update(cx, |s, cx| s.render_tab(ix, strip_close, cx))
+                        let base = if ix == self.active { active_backdrop } else { backdrop };
+                        let edge = self.title_layout.tint
+                            .filter(|_| ix == self.active && title_strength.is_some())
+                            .and_then(|tint| tint.underline_backdrop(part.is_right()));
+                        self.sidebar.update(cx, |s, cx| {
+                            s.render_tab(ix, strip_close, base, title_strength, edge, cx)
+                        })
                     })
                     .into_any_element()
             })

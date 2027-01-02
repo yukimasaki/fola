@@ -83,6 +83,8 @@ pub(crate) struct Loaded<T> {
     pub(crate) value: T,
     /// There was no file.
     pub(crate) first: bool,
+    /// Copying unreadable input aside does not make a partial read complete.
+    pub(crate) complete: bool,
     /// Not all of it was understood and it couldn't be copied aside: it isn't to be written over
     /// before it is ([`copy_first`]).
     pub(crate) uncopied: bool,
@@ -103,10 +105,58 @@ pub(crate) fn understood<T: Default>(
     bytes: Option<&[u8]>,
     parse: impl FnOnce(&[u8]) -> Option<Parsed<T>>,
 ) -> Loaded<T> {
+    parse_document(path, bytes, parse, false)
+}
+
+/// Protected settings remain in place after a partial read. A fresh copy at
+/// every start would grow without bound. Check only the newest matching backup,
+/// and only on a failed decode. Never trust the timestamp or length alone.
+fn already_preserved(path: &Path, raw: &[u8]) -> bool {
+    let (Some(name), Some(dir)) = (path.file_name(), path.parent()) else {
+        return false;
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    let prefix = format!("{}.unreadable-", name.to_string_lossy());
+    let latest = entries
+        .flatten()
+        .filter_map(|e| {
+            let stamp = e
+                .file_name()
+                .to_str()?
+                .strip_prefix(&prefix)?
+                .parse::<u64>()
+                .ok()?;
+            Some((stamp, e))
+        })
+        .max_by_key(|(stamp, _)| *stamp);
+    latest.is_some_and(|(_, e)| {
+        e.metadata()
+            .is_ok_and(|m| m.is_file() && m.len() == raw.len() as u64)
+            && std::fs::read(e.path()).is_ok_and(|data| data == raw)
+    })
+}
+
+pub(crate) fn profile_document<T: Default>(
+    path: &Path,
+    bytes: Option<&[u8]>,
+    parse: impl FnOnce(&[u8]) -> Option<Parsed<T>>,
+) -> Loaded<T> {
+    parse_document(path, bytes, parse, true)
+}
+
+fn parse_document<T: Default>(
+    path: &Path,
+    bytes: Option<&[u8]>,
+    parse: impl FnOnce(&[u8]) -> Option<Parsed<T>>,
+    protected: bool,
+) -> Loaded<T> {
     let Some(bytes) = bytes else {
         return Loaded {
             value: T::default(),
             first: true,
+            complete: true,
             uncopied: false,
         };
     };
@@ -117,7 +167,10 @@ pub(crate) fn understood<T: Default>(
     Loaded {
         value: parsed.value,
         first: false,
-        uncopied: !parsed.whole && keep_aside(path).is_err(),
+        complete: parsed.whole,
+        uncopied: !parsed.whole
+            && !(protected && already_preserved(path, bytes))
+            && keep_aside(path).is_err(),
     }
 }
 
@@ -311,10 +364,17 @@ pub(crate) trait JsonStore: Sized + 'static {
     const SAVE_DELAY: Option<Duration>;
     /// The first window opens with it when it is read by then.
     const BEFORE_WINDOW: bool = false;
+    const PROTECT_PARTIAL: bool = false;
+    fn decode(bytes: &[u8], path: &Path) -> Option<Parsed<Self::Read>> {
+        object(bytes, path).map(Self::parse)
+    }
     /// What its file holds.
     type Read: Default + Send + 'static;
     /// The file as it is written.
     type Written: Serialize + Send + 'static;
+    fn persist(path: &Path, document: &Self::Written) -> io::Result<()> {
+        write(path, document)
+    }
 
     /// The contents of its file. On the reading thread.
     fn parse(file: Map<String, Value>) -> Parsed<Self::Read>;
@@ -335,6 +395,8 @@ pub(crate) struct JsonFile<W> {
     loaded: bool,
     /// Changed since it was last given to the writer.
     changed: bool,
+    blocked: bool,
+    report: Option<flume::Sender<bool>>,
     /// See [`Loaded::uncopied`].
     uncopied: bool,
     /// Asks for another try at reading it at once.
@@ -352,6 +414,8 @@ impl<W> Default for JsonFile<W> {
             path: None,
             loaded: true,
             changed: false,
+            blocked: false,
+            report: None,
             uncopied: false,
             again: None,
             writer: None,
@@ -379,17 +443,13 @@ impl<W> JsonFile<W> {
     }
 }
 
-/// Reads `store`'s file at `path` in the background and keeps it up to date from then on. Without
-/// a path it stays in memory.
-pub(crate) fn open<S: JsonStore>(store: &Entity<S>, path: Option<PathBuf>, cx: &mut App) {
-    let Some(path) = path else {
-        return;
-    };
-    let from = path.clone();
-    let reading = read_on_thread(&format!("{}-load", S::NAME), move |_| {
-        read(&from, |bytes| object(bytes, &from).map(S::parse))
-    });
-    let again = reading.again();
+/// Register the shared writer, quit hook and delayed-read retry handle.
+pub(crate) fn register<S: JsonStore>(
+    store: &Entity<S>,
+    path: PathBuf,
+    again: flume::Sender<()>,
+    cx: &mut App,
+) {
     store.update(cx, |store, cx| {
         *store.file() = JsonFile {
             path: Some(path),
@@ -405,13 +465,40 @@ pub(crate) fn open<S: JsonStore>(store: &Entity<S>, path: Option<PathBuf>, cx: &
         .push(Rc::new(move |cx: &mut App| {
             let _ = weak.update(cx, |store, _| hand_over(store, None));
         }));
+}
+
+pub(crate) fn report_writes<S: JsonStore>(
+    store: &Entity<S>,
+    sender: flume::Sender<bool>,
+    cx: &mut App,
+) {
+    store.update(cx, |store, _| store.file().report = Some(sender));
+}
+
+pub(crate) fn deliver<S: JsonStore>(store: &mut S, read: Loaded<S::Read>, cx: &mut Context<S>) {
+    store.file().blocked = S::PROTECT_PARTIAL && !read.complete;
+    store.file().uncopied = read.uncopied;
+    store.was_read(read.value, cx);
+}
+
+/// Reads `store`'s file at `path` in the background and keeps it up to date from then on. Without
+/// a path it stays in memory.
+pub(crate) fn open<S: JsonStore>(store: &Entity<S>, path: Option<PathBuf>, cx: &mut App) {
+    let Some(path) = path else {
+        return;
+    };
+    let from = path.clone();
+    let reading = read_on_thread(&format!("{}-load", S::NAME), move |_| {
+        read(&from, |bytes| S::decode(bytes, &from))
+    });
+    let again = reading.again();
+    register(store, path, again, cx);
     reading.follow(
         store,
         S::BEFORE_WINDOW,
         |store, step, cx| {
             if let Step::Read(read) = step {
-                store.file().uncopied = read.uncopied;
-                store.was_read(read.value, cx);
+                deliver(store, read, cx);
             }
         },
         cx,
@@ -434,7 +521,7 @@ pub(crate) fn loaded<S: JsonStore>(store: &mut S, cx: &mut Context<S>) {
 pub(crate) fn changed<S: JsonStore>(store: &mut S, cx: &mut Context<S>) {
     let file = store.file();
     file.changed = true;
-    if file.path.is_none() {
+    if file.blocked || file.path.is_none() {
         return;
     }
     if !file.loaded {
@@ -459,15 +546,76 @@ pub(crate) fn save_now<S: JsonStore>(store: &mut S) {
 /// Quitting: what changed is written before the process ends, and a write under way finished.
 fn save_before_quit<S: JsonStore>(
     store: &mut S,
-    _: &mut Context<S>,
+    cx: &mut Context<S>,
 ) -> impl Future<Output = ()> + use<S> {
-    let (done, written) = flume::bounded::<()>(1);
+    let (done, written) = flume::bounded(1);
+    let file = store.file();
+    let path = file.report.as_ref().and(file.path.clone());
     let sent = hand_over(store, Some(done));
+    let clearing = clearing_flags(cx);
+    let pool = cx.background_executor().clone();
     async move {
-        if sent {
-            let _ = written.recv_async().await;
+        if sent
+            && !written.recv_async().await.unwrap_or(false)
+            && let Some(path) = path
+        {
+            if let Some(wait) = clearing {
+                let _ = wait.recv_async().await;
+            }
+            pool.spawn(async move { mark_failed_exit(&path) }).await;
         }
     }
+}
+
+/// A closing window cannot display a notice. Leave only a short flag in
+/// this profile, never the settings themselves. Called on background threads.
+const SAVE_FLAG: &[u8] = b"Flutto: last save failed\n";
+
+pub(crate) fn mark_failed_exit(path: &Path) {
+    use std::io::Write as _;
+    if let Err(err) = std::fs::File::create_new(path.with_extension("json.save-failed"))
+        .and_then(|mut file| file.write_all(SAVE_FLAG))
+    {
+        log::warn!("could not record save failure: {err}");
+    }
+}
+
+pub(crate) fn has_failed_exit(path: &Path) -> bool {
+    let flag = path.with_extension("json.save-failed");
+    std::fs::metadata(&flag).is_ok_and(|m| m.len() == SAVE_FLAG.len() as u64)
+        && std::fs::read(&flag).is_ok_and(|bytes| bytes == SAVE_FLAG)
+}
+
+// One cleanup per profile launch, after a visible frame. A simultaneous quit
+// must not let that cleanup delete the marker for a NEW failure.
+struct ClearingFlags(flume::Receiver<()>);
+impl Global for ClearingFlags {}
+
+pub(crate) fn clear_shown_flags(paths: Vec<PathBuf>, cx: &mut App) {
+    if paths.is_empty() {
+        return;
+    }
+    let (done, wait) = flume::bounded::<()>(1);
+    cx.set_global(ClearingFlags(wait));
+    cx.background_executor().spawn(async move {
+        for path in paths {
+            take_failed_exit(&path);
+        }
+        drop(done);
+    }).detach();
+}
+
+pub(crate) fn clearing_flags(cx: &App) -> Option<flume::Receiver<()>> {
+    cx.try_global::<ClearingFlags>().map(|f| f.0.clone())
+}
+
+pub(crate) fn take_failed_exit(path: &Path) -> bool {
+    if has_failed_exit(path) {
+        let flag = path.with_extension("json.save-failed");
+        let _ = std::fs::remove_file(flag);
+        return true;
+    }
+    false
 }
 
 /// One store's save.
@@ -502,8 +650,11 @@ impl<W> JsonFile<W> {
 
 /// Gives the writer what changed since it last got something; it also writes what it couldn't
 /// before. `done` hears once that is over. Returns whether anything was sent.
-fn hand_over<S: JsonStore>(store: &mut S, done: Option<flume::Sender<()>>) -> bool {
+fn hand_over<S: JsonStore>(store: &mut S, done: Option<flume::Sender<bool>>) -> bool {
     let file = store.file();
+    if file.blocked {
+        return false;
+    }
     let Some(path) = file.path.clone() else {
         return false;
     };
@@ -521,9 +672,9 @@ fn hand_over<S: JsonStore>(store: &mut S, done: Option<flume::Sender<()>>) -> bo
         return false;
     }
     let uncopied = file.uncopied;
-    let writer = file
-        .writer
-        .get_or_insert_with(|| start_writer(S::NAME, path, uncopied));
+    let writer = file.writer.get_or_insert_with(|| {
+        start_writer(S::NAME, path, uncopied, S::persist, file.report.clone())
+    });
     let job = Job {
         document,
         first: file.before_next.take(),
@@ -548,7 +699,7 @@ struct Job<W> {
     /// The newest state; `None` to only try again what couldn't be written.
     document: Option<W>,
     first: Option<BeforeWrite>,
-    done: Option<flume::Sender<()>>,
+    done: Option<flume::Sender<bool>>,
 }
 
 /// Starts the thread that writes the file at `path`. One thread writes everything in order, so an
@@ -557,11 +708,14 @@ fn start_writer<W: Serialize + Send + 'static>(
     name: &str,
     path: PathBuf,
     mut uncopied: bool,
+    persist: fn(&Path, &W) -> io::Result<()>,
+    report: Option<flume::Sender<bool>>,
 ) -> flume::Sender<Job<W>> {
     let (tx, rx) = flume::unbounded::<Job<W>>();
     crate::explorer::spawn_thread(&format!("{name}-save"), move || {
         // Kept until it is in the file.
         let mut unwritten: Option<W> = None;
+        let mut failed = false;
         while let Ok(job) = rx.recv() {
             let mut waiting = Vec::new();
             for job in std::iter::once(job).chain(rx.try_iter()) {
@@ -576,14 +730,20 @@ fn start_writer<W: Serialize + Send + 'static>(
             }
             if let Some(document) = unwritten.take() {
                 let written =
-                    copy_first(&path, &mut uncopied).and_then(|()| write(&path, &document));
+                    copy_first(&path, &mut uncopied).and_then(|()| persist(&path, &document));
                 if let Err(err) = written {
                     log::warn!("could not write {}: {err}", path.display());
                     unwritten = Some(document);
                 }
             }
+            if failed != unwritten.is_some() {
+                failed = unwritten.is_some();
+                if let Some(sender) = &report {
+                    let _ = sender.send(failed);
+                }
+            }
             for done in waiting {
-                let _ = done.send(());
+                let _ = done.send(!failed);
             }
         }
     });
@@ -701,6 +861,37 @@ mod tests {
         assert!(slow.steps.recv().is_err(), "nothing after it was read");
     }
 
+    #[test]
+    fn repeated_partial_read_reuses_only_an_identical_copy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("folder_views.json");
+        let saved = tmp.path().join("folder_views.json.unreadable-123");
+        std::fs::write(&path, b"{bad").unwrap();
+        std::fs::write(&saved, b"{bad").unwrap();
+        let first = profile_document(&path, Some(b"{bad"), numbers);
+        assert!(!first.complete && !first.uncopied);
+        assert_eq!(copies(tmp.path()).len(), 1);
+        std::fs::write(&path, b"{new").unwrap();
+        let second = profile_document(&path, Some(b"{new"), numbers);
+        assert!(!second.complete && !second.uncopied);
+        assert_eq!(copies(tmp.path()).len(), 2);
+        assert_eq!(std::fs::read(saved).unwrap(), b"{bad");
+    }
+
+    #[test]
+    fn failed_exit_notice_is_local_and_consumed_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("settings.json");
+        mark_failed_exit(&file);
+        assert!(take_failed_exit(&file));
+        assert!(!take_failed_exit(&file));
+        let unrelated = file.with_extension("json.save-failed");
+        std::fs::write(&unrelated, b"other").unwrap();
+        mark_failed_exit(&file);
+        assert!(!take_failed_exit(&file));
+        assert_eq!(std::fs::read(unrelated).unwrap(), b"other");
+    }
+
     /// Sends `job` and waits until it is over.
     fn send(writer: &flume::Sender<Job<Vec<u32>>>, document: Option<Vec<u32>>) {
         let (done, over) = flume::bounded(1);
@@ -719,7 +910,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("n.json");
         std::fs::create_dir(&path).unwrap();
-        let writer = start_writer::<Vec<u32>>("test", path.clone(), false);
+        let writer = start_writer::<Vec<u32>>("test", path.clone(), false, write, None);
         send(&writer, Some(vec![1, 2]));
         assert!(path.is_dir(), "can't be written");
         std::fs::remove_dir(&path).unwrap();
@@ -736,7 +927,7 @@ mod tests {
         std::fs::create_dir(&path).unwrap();
         let broken = understood(&path, Some(b"{ broken"), numbers);
         assert!(broken.uncopied, "a folder can't be copied as a file");
-        let writer = start_writer::<Vec<u32>>("test", path.clone(), broken.uncopied);
+        let writer = start_writer::<Vec<u32>>("test", path.clone(), broken.uncopied, write, None);
         send(&writer, Some(vec![1]));
         assert!(path.is_dir());
         std::fs::remove_dir(&path).unwrap();
